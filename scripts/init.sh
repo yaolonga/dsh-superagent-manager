@@ -83,7 +83,7 @@ say ""
 
 # ---------- 0. system prerequisites ----------
 say "== 检查系统基础工具 =="
-for sysbin in python3 git curl tar tmux; do
+for sysbin in python3 git curl tar xz tmux; do
   if command -v "$sysbin" >/dev/null 2>&1; then
     ok "$sysbin ($(command -v "$sysbin"))"
   else

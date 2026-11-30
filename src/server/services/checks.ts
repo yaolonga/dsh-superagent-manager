@@ -70,13 +70,21 @@ async function collect(runtime: string, options: { perProfile: boolean; only?: s
 
   /* ---------- parallel runtime & disk & identity probes ---------- */
   const larkPath = posix.join(paths.lark, 'bin', 'lark-cli')
+  const pnpmEntry = rtExists(posix.join(paths.dsh, 'bin', 'pnpm'))
+    ? posix.join(paths.dsh, 'bin', 'pnpm')
+    : rtExists(posix.join(paths.dsh, 'lib', 'node_modules', 'pnpm', 'bin', 'pnpm.cjs'))
+      ? posix.join(paths.dsh, 'lib', 'node_modules', 'pnpm', 'bin', 'pnpm.cjs')
+      : posix.join(paths.dsh, 'lib', 'node_modules', 'pnpm', 'bin', 'pnpm.mjs')
   const archiveDir = posix.join(paths.root, '_archive')
-  const [pyRes, tmuxRes, nodeRes, dshRes, gitRes, ghRes, larkRes, authRes, archiveSizeRes, diskRes, listening] =
+  const [pyRes, tmuxRes, nodeRes, dshRes, pnpmRes, gitRes, ghRes, larkRes, authRes, archiveSizeRes, diskRes, listening] =
     await Promise.all([
       run('python3', ['--version'], 15_000, env),
       run('tmux', ['-V'], 15_000, env),
       run(posix.join(paths.node, 'bin', 'node'), ['--version'], 15_000, env),
       run(posix.join(paths.dsh, 'bin', 'dsh'), ['--version'], 15_000, env),
+      rtExists(pnpmEntry)
+        ? run(posix.join(paths.node, 'bin', 'node'), [pnpmEntry, '--version'], 15_000, env)
+        : Promise.resolve({ ok: false, code: 1, stdout: '', stderr: '' }),
       run('git', ['--version'], 15_000, env),
       run(posix.join(paths.gh, 'bin', 'gh'), ['--version'], 15_000, env),
       rtExists(larkPath)
@@ -119,6 +127,21 @@ async function collect(runtime: string, options: { perProfile: boolean; only?: s
     if (!compatible) dshDetail += '（版本墙：原型钉 0.2.1 线，升级会让它坏掉）'
   }
   add('runtime-dsh', 'DSH CLI', dshStatus, dshDetail)
+  const pnpmVersion = pnpmRes.stdout.split('\n').pop()?.trim() ?? ''
+  add(
+    'runtime-pnpm',
+    '内置 pnpm（插件安装与构建依赖）',
+    pnpmVersion ? 'ok' : 'fail',
+    pnpmVersion ? `v${pnpmVersion.replace(/^v/, '')}` : '缺少内置 pnpm，请运行「一键初始化运行环境」',
+  )
+  const bundleLib = posix.join(paths.root, 'bundles', 'dsh-superagent', 'lib', 'index.js')
+  add(
+    'runtime-superagent-bundle',
+    'DSH SuperAgent 插件产物',
+    rtExists(bundleLib) ? 'ok' : 'fail',
+    rtExists(bundleLib) ? '已拉取并构建（lib/index.js 就绪）' : '尚未拉取或构建，创建 profile 会失败',
+    rtExists(bundleLib) ? undefined : '在「安装引导」页点击「一键初始化运行环境」自动构建',
+  )
   add(
     'runtime-git',
     'git',
