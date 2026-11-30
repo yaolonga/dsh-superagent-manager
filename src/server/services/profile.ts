@@ -1,0 +1,863 @@
+import { randomBytes } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
+import { join } from 'node:path'
+import type {
+  CreateJobState,
+  CreateJobStep,
+  OverviewResponse,
+  PlatformInfoResponse,
+  ProfileDetailResponse,
+  ScopeConflict,
+  SharedModelsInfo,
+} from '../../shared/types.js'
+import {
+  health,
+  keyFromEnv,
+  listDir,
+  management,
+  panelToken,
+  readOverlay,
+  readProfilePackage,
+  readProject,
+} from '../infra/dsh-client.js'
+import {
+  LOGS,
+  MODELS,
+  PATHS,
+  PORT,
+  PROFILES,
+  PROJECTS,
+  RUNTIME,
+  isPortListening,
+  isWsl,
+  run,
+  runStreaming,
+} from '../infra/exec.js'
+import { extractArchive } from './archive.js'
+import { clearProfileModel, downloadPlugins, listDownloaded, specName, writeProfileModel } from './catalog.js'
+
+export function readModels(): SharedModelsInfo {
+  if (!existsSync(MODELS)) return { provider: null, model: null, providers: [] }
+  const text = readFileSync(MODELS, 'utf8')
+  const block = /- id:\s*agent-default-model[\s\S]*?(?=\n- id: |\n# |$)/.exec(text)?.[0] ?? ''
+  const provider = /^\s*provider:\s*(.+)$/m.exec(block)?.[1]?.trim() ?? null
+  const model = /^\s*model:\s*(.+)$/m.exec(block)?.[1]?.trim() ?? null
+  const providers = [...text.matchAll(/^ {6}([a-z0-9-]+):$/gm)].map((m) => m[1])
+  return { provider, model, providers: [...new Set(providers)] }
+}
+
+export function writeDefaultModel(provider: string, model: string): void {
+  const text = readFileSync(MODELS, 'utf8')
+  const pattern = /(- id:\s*agent-default-model[\s\S]*?config:\s*\n)([\s\S]*?)(?=\n- id: |\n# |$)/
+  if (!pattern.test(text)) throw new Error('agent-default-model block not found in models.patch.yml')
+  const next = text.replace(
+    pattern,
+    (_match, head) => `${head}    provider: ${provider}\n    model: ${model}\n`,
+  )
+  writeFileSync(MODELS, next)
+}
+
+export async function detail(name: string): Promise<ProfileDetailResponse> {
+  const overlay = readOverlay(name)
+  const project = readProject(name)
+  const pkg = readProfilePackage(name)
+  const client = overlay.port ? await management(overlay.port).catch(() => undefined) : undefined
+  const result: ProfileDetailResponse = {
+    name,
+    alias: project.alias ?? null,
+    port: overlay.port,
+    feishu: overlay.feishu === true,
+    panelUrl: client ? `http://127.0.0.1:${overlay.port}/?token=${client.token}` : null,
+    repo: project.repo ?? null,
+    branch: project.branch ?? null,
+    allow: project.allow ?? null,
+    clone: project.clone ?? null,
+    model: project.model ?? null,
+    dependencies: pkg.dependencies,
+    bundles: pkg.bundles,
+    state: null,
+    settings: null,
+    sources: null,
+    error: null,
+  }
+  if (!client) {
+    result.error = '这个 profile 还没有可用的面板 token（先启动一次）'
+    return result
+  }
+  try {
+    result.state = await client.get('state')
+  } catch (error: any) {
+    result.error = String(error?.message ?? error)
+  }
+  try {
+    result.settings = await client.get('settings')
+  } catch {
+    /* optional */
+  }
+  try {
+    result.sources = await client.get('sources')
+  } catch {
+    /* optional */
+  }
+  return result
+}
+
+export async function fetchProviderModels(
+  baseURL: string,
+  apiKeyEnv: string,
+  key: string,
+  api = 'openai-completions',
+) {
+  const base = baseURL.replace(/\/+$/, '')
+  if (!/^https?:\/\//.test(base)) throw new Error('baseURL 需要是 http(s) 地址')
+  const fromEnv = key ? '' : keyFromEnv(apiKeyEnv)
+  const token = key || fromEnv
+  const keySource = key ? 'form' : fromEnv ? 'env.local' : 'none'
+  const url = `${base}/models`
+
+  const anthropicStyle = api === 'anthropic-messages'
+  const headerSets: Record<string, string>[] = anthropicStyle
+    ? [{ 'x-api-key': token, 'anthropic-version': '2023-06-01' }, { authorization: `Bearer ${token}` }]
+    : [{ authorization: `Bearer ${token}` }, { 'x-api-key': token, 'anthropic-version': '2023-06-01' }]
+
+  const attempts: string[] = []
+  for (const style of headerSets) {
+    const headers: Record<string, string> = { accept: 'application/json', ...style }
+    if (!token) {
+      delete headers.authorization
+      delete headers['x-api-key']
+    }
+    try {
+      const response = await fetch(url, { headers, signal: AbortSignal.timeout(20_000) })
+      if (response.ok) {
+        const body = (await response.json()) as any
+        const list = Array.isArray(body?.data) ? body.data : Array.isArray(body?.models) ? body.models : []
+        const models: string[] = list
+          .map((item: any) => (typeof item === 'string' ? item : (item?.id ?? item?.name)))
+          .filter(Boolean)
+        return {
+          models: [...new Set(models)],
+          errors: [],
+          keySource,
+          usedKey: Boolean(token),
+          authStyle: headers.authorization ? 'bearer' : headers['x-api-key'] ? 'x-api-key' : 'none',
+          retried: attempts.length > 0,
+        }
+      }
+      attempts.push(
+        `${url} → HTTP ${response.status}${response.status === 401 ? (token ? '（密钥被拒绝）' : '（没有可用密钥）') : ''}`,
+      )
+    } catch (error: any) {
+      attempts.push(`${url} → ${String(error?.message ?? error).slice(0, 120)}`)
+    }
+  }
+  return { models: [], errors: attempts, keySource, usedKey: Boolean(token) }
+}
+
+/** OS-aware platform facts: only shows WSL2 / Windows interop when actually inside WSL. */
+export async function platformInfo(): Promise<PlatformInfoResponse> {
+  const inWsl = isWsl()
+  const distro = process.env.WSL_DISTRO_NAME ?? null
+  const wslExe = '/mnt/c/Windows/System32/wsl.exe'
+  const nodeVersion = process.version
+  const checks: { id: string; label: string; value: string; ok: boolean }[] = [
+    {
+      id: 'platform',
+      label: '运行平台',
+      value: inWsl ? `WSL${distro ? `（${distro}）` : ''}` : process.platform,
+      ok: inWsl || process.platform === 'linux' || process.platform === 'darwin',
+    },
+  ]
+  if (inWsl) {
+    checks.push({
+      id: 'windows-interop',
+      label: 'Windows 互通',
+      value: existsSync(wslExe) ? '可用' : '不可用',
+      ok: existsSync(wslExe),
+    })
+  }
+  checks.push({ id: 'zip', label: '压缩包解压', value: '内置（纯 Node，支持 zip / tar.gz）', ok: true })
+  checks.push({ id: 'node', label: 'Node', value: nodeVersion, ok: true })
+
+  const binaries = ['node', 'dsh', 'gh', 'lark-cli'].map((bin) => ({
+    bin,
+    ok:
+      existsSync(join(PATHS.bin, bin)) ||
+      existsSync(join(PATHS.node, 'bin', bin)) ||
+      existsSync(join(PATHS.lark, 'bin', bin)),
+  }))
+
+  const steps: { id: string; title: string; done: boolean; hint: string }[] = []
+  if (inWsl) {
+    steps.push({
+      id: 'wsl',
+      title: 'WSL2（Windows 必需）',
+      done: true,
+      hint: 'Windows 上通过 WSL2 运行 Linux 版 DSH 运行时',
+    })
+  }
+  steps.push(
+    {
+      id: 'node',
+      title: '运行时（node / pnpm / dsh / gh）',
+      done: existsSync(join(PATHS.dsh, 'bin', 'dsh')),
+      hint: '运行 bash bin/init 安装到 toolchain/，不污染系统',
+    },
+    {
+      id: 'lark',
+      title: '飞书 CLI（可选）',
+      done: existsSync(join(PATHS.lark, 'bin', 'lark-cli')),
+      hint: '只有启用飞书来源才需要',
+    },
+  )
+
+  return {
+    inWsl,
+    distro,
+    platform: process.platform,
+    runtime: RUNTIME,
+    steps,
+    binaries,
+    checks,
+  }
+}
+
+export async function uploadPlugin(filename: string, buffer: Buffer) {
+  const safe =
+    String(filename ?? '')
+      .replace(/[^A-Za-z0-9._-]/g, '_')
+      .slice(0, 80) || 'plugin.tar.gz'
+  const dest = join(PATHS.pluginStore, 'vendor', safe.replace(/\.(zip|tar\.gz|tgz)$/i, ''))
+  await rm(dest, { recursive: true, force: true })
+  const extracted = extractArchive(buffer, safe, dest)
+
+  const findManifest = (dir: string): string | undefined => {
+    if (existsSync(join(dir, 'package.json'))) return dir
+    for (const entry of readdirSync(dir, { withFileTypes: true }).filter((item) => item.isDirectory())) {
+      const nested = join(dir, entry.name)
+      if (existsSync(join(nested, 'package.json'))) return nested
+    }
+    return undefined
+  }
+  const root = findManifest(dest)
+  if (!root) throw new Error('压缩包里没有找到 package.json')
+  const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
+  if (!pkg.name) throw new Error('package.json 缺少 name')
+  const result = await downloadPlugins(RUNTIME, [`link:${root}`], 'upload')
+  return {
+    ...extracted,
+    name: pkg.name,
+    version: pkg.version ?? 'local',
+    path: root,
+    isDshPlugin: Boolean(pkg.dsh),
+    ...result,
+  }
+}
+
+export function setFeishuRow(name: string, on: boolean): { enabled: boolean; changed: boolean } {
+  const path = join(PROJECTS, name, 'machine.patch.yml')
+  if (!existsSync(path)) throw new Error(`${name} 没有 machine 覆盖层`)
+  let text = readFileSync(path, 'utf8')
+  const has = /- id:\s*dsh-superagent-feishu/.test(text)
+  let changed = false
+  if (on && !has) {
+    text = `${text.trimEnd()}\n- id: dsh-superagent-feishu\n  disabled: false\n`
+    writeFileSync(path, text)
+    changed = true
+  } else if (!on && has) {
+    text = text.replace(/\n- id:\s*dsh-superagent-feishu[\s\S]*?(?=\n- id: |\n# |$)/, '')
+    writeFileSync(path, text)
+    changed = true
+  }
+  return { enabled: on, changed }
+}
+
+export async function saveFeishuSyncChat(_name: string, port: number | undefined, syncChat: string) {
+  const client = port ? await management(port) : undefined
+  if (!client) throw new Error('这个 profile 的管理 API 不可用，先启动服务')
+  const value = String(syncChat ?? '').trim()
+  if (value && !/^oc_[A-Za-z0-9]+$/.test(value)) throw new Error('同步群要以 oc_ 开头')
+
+  const view = await client.get('settings')
+  const policy = (view.blocks ?? {}).policy
+  if (!policy) throw new Error('读不到 policy 配置块')
+  const next = JSON.parse(JSON.stringify(policy.value ?? {}))
+  next.sources ??= {}
+  next.sources.feishu = { ...(next.sources.feishu ?? {}), syncChat: value }
+  if (!Array.isArray(next.sources.feishu.allowed)) next.sources.feishu.allowed = []
+
+  const response = await fetch(`${client.base}/orchestrator/api/settings/policy`, {
+    method: 'PUT',
+    headers: {
+      'x-orchestrator-request': '1',
+      origin: client.base,
+      cookie: client.cookie,
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({ value: next, revision: policy.revision }),
+    signal: AbortSignal.timeout(15_000),
+  })
+  const body = (await response.json().catch(() => ({}))) as any
+  if (!response.ok) throw new Error(body.error ?? `HTTP ${response.status}`)
+  return { syncChat: value, saved: true }
+}
+
+export async function profileSource(name: string, port: number | undefined, payload?: any) {
+  const client = port ? await management(port) : undefined
+  if (!client) throw new Error('这个 profile 的管理 API 不可用，先启动服务')
+  const project = readProject(name)
+
+  if (!payload) {
+    const view = await client.get('settings').catch(() => undefined)
+    const sources = (view?.sources ?? []).map((source: any) => ({
+      id: source.id,
+      enabled: source.enabled,
+      revision: source.revision,
+    }))
+    return { sources, project, reachable: Boolean(view) }
+  }
+
+  const id = String(payload.id ?? '')
+  if (!id) throw new Error('缺少来源 id')
+  if (id === 'feishu' && payload.value?.config) {
+    const config = payload.value.config
+    if (!(config.chats ?? []).length && config.otherChats !== 'mentions') {
+      throw new Error('飞书来源至少要选一个群；要接收所有群的 @ 请显式开启该选项')
+    }
+  }
+  const view = await client.get('settings')
+  const entry = (view.sources ?? []).find((source: any) => source.id === id)
+  if (!entry) throw new Error(`这个 profile 里没有 ${id} 来源（插件未安装或已停用）`)
+
+  const response = await fetch(`${client.base}/orchestrator/api/settings/source:${id}`, {
+    method: 'PUT',
+    headers: {
+      'x-orchestrator-request': '1',
+      origin: client.base,
+      cookie: client.cookie,
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({ value: payload.value, revision: entry.revision }),
+    signal: AbortSignal.timeout(15_000),
+  })
+  const body = (await response.json().catch(() => ({}))) as any
+  if (!response.ok) throw new Error(body.error ?? `HTTP ${response.status}`)
+
+  const next = { ...project }
+  if (payload.meta) Object.assign(next, payload.meta)
+  writeFileSync(join(PROJECTS, name, 'project.json'), `${JSON.stringify(next, null, 2)}\n`)
+  return body
+}
+
+export async function restartIdleProfiles(affected?: string[]) {
+  const names = existsSync(PROFILES)
+    ? readdirSync(PROFILES, { withFileTypes: true })
+        .filter((e) => e.isDirectory())
+        .map((e) => e.name)
+    : []
+  const shared = readModels()
+  const changed = Array.isArray(affected) && affected.length ? affected : null
+  const restarted: string[] = []
+  const skipped: { name: string; reason: string }[] = []
+  for (const name of names) {
+    try {
+      const overlay = readOverlay(name)
+      if (!overlay.port) {
+        skipped.push({ name, reason: '未运行' })
+        continue
+      }
+      const uses = readProject(name).model?.provider ?? shared?.provider ?? null
+      if (changed && uses && !changed.includes(uses)) {
+        skipped.push({ name, reason: `用的是 ${uses}，与本次改动无关` })
+        continue
+      }
+      const client = await management(overlay.port).catch(() => undefined)
+      if (!client) {
+        skipped.push({ name, reason: '管理 API 不可用' })
+        continue
+      }
+      const state = await client.get('state').catch(() => undefined)
+      const running = state?.load?.running ?? 0
+      if (running > 0) {
+        skipped.push({ name, reason: `有 ${running} 个任务在跑` })
+        continue
+      }
+      const result = await serviceAction(name, 'restart')
+      if (result.ok) restarted.push(name)
+      else skipped.push({ name, reason: '重启失败' })
+    } catch (error: any) {
+      skipped.push({ name, reason: String(error?.message ?? error).slice(0, 80) })
+    }
+  }
+  return { restarted, skipped }
+}
+
+export async function waitReady(name: string, timeoutMs = 90_000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    try {
+      const state = await detail(name)
+      if (state?.state?.health?.runtime?.state === 'ready') return true
+    } catch {
+      /* booting */
+    }
+    await new Promise((resolve) => setTimeout(resolve, 2000))
+  }
+  return false
+}
+
+export async function sourceConflicts(): Promise<ScopeConflict[]> {
+  const names = existsSync(PROJECTS)
+    ? readdirSync(PROJECTS, { withFileTypes: true })
+        .filter((e) => e.isDirectory())
+        .map((e) => e.name)
+    : []
+  const buckets: Record<'repo' | 'clone' | 'feishu-chat' | 'port', Map<string | number, string[]>> = {
+    repo: new Map(),
+    clone: new Map(),
+    'feishu-chat': new Map(),
+    port: new Map(),
+  }
+  const push = (
+    map: Map<string | number, string[]>,
+    value: string | number | undefined | null,
+    name: string,
+  ) => {
+    if (!value) return
+    const list = map.get(value) ?? []
+    list.push(name)
+    map.set(value, list)
+  }
+  for (const name of names) {
+    const project = readProject(name)
+    push(buckets.repo, project.repo, name)
+    push(buckets.clone, project.clone, name)
+    push(buckets['feishu-chat'], project.feishu?.chatId, name)
+    push(buckets.port, readOverlay(name).port, name)
+  }
+  const out: ScopeConflict[] = []
+  for (const [kind, map] of Object.entries(buckets) as [
+    'repo' | 'clone' | 'feishu-chat' | 'port',
+    Map<string | number, string[]>,
+  ][]) {
+    for (const [value, owners] of map) {
+      if (owners.length > 1) out.push({ kind, value, profiles: owners })
+    }
+  }
+  const broad = names.filter((name) => readProject(name).feishu?.otherChats === 'mentions')
+  if (broad.length > 1) out.push({ kind: 'feishu-broad', value: '所有群 @', profiles: broad })
+  return out
+}
+
+export async function overview(): Promise<OverviewResponse> {
+  const names = listDir(PROFILES)
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+    .sort()
+  const profiles = await Promise.all(
+    names.map(async (name) => {
+      const overlay = readOverlay(name)
+      const project = readProject(name)
+      const pkg = readProfilePackage(name)
+      const found = panelToken(overlay.port)
+      const orphan = !existsSync(join(PROJECTS, name, 'project.json'))
+      return {
+        name,
+        alias: project.alias ?? null,
+        orphan,
+        port: overlay.port,
+        panelUrl: found ? `http://127.0.0.1:${overlay.port}/?token=${found.token}` : null,
+        feishu: overlay.feishu === true,
+        repo: project.repo ?? null,
+        branch: project.branch ?? null,
+        allow: project.allow ?? null,
+        baseClone: project.clone ?? null,
+        model: project.model ?? null,
+        plugins: Object.keys(pkg.dependencies).length,
+        bundles: pkg.bundles.length,
+        health: orphan
+          ? { state: 'orphan', detail: '缺少 project.json：像是删除只完成了一半，删掉它重新创建即可' }
+          : await health(overlay.port, found),
+      }
+    }),
+  )
+  return {
+    runtime: RUNTIME,
+    port: PORT,
+    models: readModels(),
+    profiles,
+  }
+}
+
+/* ---------- create job ---------- */
+
+interface InternalCreateJob {
+  id: string
+  name: string
+  status: 'running' | 'done' | 'failed'
+  steps: CreateJobStep[]
+  log: string
+  startedAt: string
+  finishedAt?: string
+  error: string | null
+  result: unknown
+}
+
+const createJobs = new Map<string, InternalCreateJob>()
+
+function reportStep(job: InternalCreateJob | undefined, key: string, title: string) {
+  if (!job) return
+  const active = job.steps.find((step) => step.status === 'active')
+  if (active) active.status = 'done'
+  job.steps.push({ key, title, status: 'active' })
+}
+
+export function startCreateProfile(body: any): { id: string } {
+  const id = randomBytes(6).toString('hex')
+  const job: InternalCreateJob = {
+    id,
+    name: String(body.name ?? ''),
+    status: 'running',
+    steps: [],
+    log: '',
+    startedAt: new Date().toISOString(),
+    error: null,
+    result: null,
+  }
+  createJobs.set(id, job)
+  setTimeout(() => {
+    if (createJobs.size > 20) createJobs.delete(id)
+  }, 30 * 60_000)
+  ;(async () => {
+    try {
+      job.result = await createProfile(body, job)
+      job.status = 'done'
+      for (const step of job.steps) if (step.status !== 'failed') step.status = 'done'
+    } catch (error: any) {
+      job.status = 'failed'
+      job.error = error?.message ?? String(error)
+      const active = job.steps.find((step) => step.status === 'active')
+      if (active) active.status = 'failed'
+    } finally {
+      job.finishedAt = new Date().toISOString()
+    }
+  })()
+  return { id }
+}
+
+export function readCreateJob(id: string): CreateJobState {
+  const job = createJobs.get(id)
+  if (!job) return { status: 'unknown' }
+  return {
+    id: job.id,
+    name: job.name,
+    status: job.status,
+    steps: job.steps.map((step) => ({ key: step.key, title: step.title, status: step.status })),
+    log: job.log.slice(-6000),
+    error: job.error,
+    result: job.result,
+    startedAt: job.startedAt,
+    finishedAt: job.finishedAt ?? null,
+  }
+}
+
+export async function createProfile(body: any, job?: InternalCreateJob) {
+  const name = String(body.name ?? '').trim()
+  const alias =
+    String(body.alias ?? '')
+      .trim()
+      .slice(0, 60) || null
+  const port = Number(body.port)
+  const repo = String(body.repo ?? '').trim()
+  const branch = String(body.branch ?? '').trim() || 'HEAD'
+  const allow = String(body.allow ?? '').trim() || repo.split('/')[0] || ''
+  const coreNames = new Set(
+    listDownloaded(RUNTIME)
+      .filter((item) => item.core)
+      .map((item) => item.name),
+  )
+  const plugins: string[] = (Array.isArray(body.plugins) ? body.plugins.map(String) : []).filter(
+    (spec: string) => !coreNames.has(specName(spec)),
+  )
+  const provider = body.provider ? String(body.provider) : ''
+  const model = body.model ? String(body.model) : ''
+  if (!/^[a-z][a-z0-9-]*$/.test(name))
+    throw new Error('profile 名只能是「小写字母开头 + 小写字母/数字/横线」')
+  if (!Number.isInteger(port) || port < 1024 || port > 65535)
+    throw new Error('端口需要 1024-65535 之间的整数')
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) throw new Error('仓库要写成 owner/name')
+  if (existsSync(join(PROFILES, name))) throw new Error(`profile ${name} 已存在`)
+  reportStep(job, 'validate', '校验参数与作用域')
+
+  const available = new Set(listDownloaded(RUNTIME).map((item) => item.name))
+  const missing = plugins.filter((spec) => !available.has(specName(spec)))
+  if (missing.length)
+    throw new Error(`这些插件还没下载，请先在「插件 → 已下载」里添加：${missing.join('、')}`)
+
+  const existingNames = existsSync(PROJECTS)
+    ? readdirSync(PROJECTS, { withFileTypes: true })
+        .filter((e) => e.isDirectory())
+        .map((e) => e.name)
+    : []
+  const owners = existingNames.filter((other) => readProject(other).repo === repo)
+  if (owners.length) {
+    throw new Error(`仓库 ${repo} 已被 ${owners.join('、')} 使用；一个仓库只能对应一个 profile`)
+  }
+
+  const customClone = String(body.clone ?? '').trim()
+  let cloneDir = join(PROJECTS, name, 'repo')
+  if (customClone) {
+    if (!customClone.startsWith('/') || customClone.includes('..')) {
+      throw new Error('本地仓库目录必须是以 / 开头的绝对路径且不能包含 ..')
+    }
+    cloneDir = customClone
+  }
+
+  const portOwners = existingNames.filter((other) => readOverlay(other).port === port)
+  if (portOwners.length) throw new Error(`端口 ${port} 已被 ${portOwners.join('、')} 使用，请换一个`)
+  if (isPortListening(port)) throw new Error(`端口 ${port} 已被别的进程占用`)
+
+  reportStep(job, 'new-project', 'new-project 开始执行')
+  const result = await runStreaming(
+    join(PATHS.bin, 'new-project'),
+    [name, String(port), repo, branch],
+    15 * 60_000,
+    { PLUGINS: plugins.join(' '), CLONE_DIR: cloneDir, ALLOW: allow },
+    (chunk) => {
+      if (!job) return
+      job.log = (job.log + chunk).slice(-40000)
+      const section = /^==\s*(\d+)\.\s*(.+?)\s*==\s*$/gm
+      let match: RegExpExecArray | null
+      while ((match = section.exec(chunk)) !== null) {
+        reportStep(job, `s${match[1]}`, `${match[1]}. ${match[2]}`)
+      }
+    },
+  )
+  if (!result.ok) {
+    await discardProfile(name)
+    throw new Error(`new-project 失败（已回滚）：${(result.stderr || result.stdout).slice(-1500)}`)
+  }
+
+  reportStep(job, 'metadata', '写入 profile 元数据')
+  mkdirSync(join(PROJECTS, name), { recursive: true })
+  writeFileSync(
+    join(PROJECTS, name, 'project.json'),
+    JSON.stringify(
+      {
+        alias,
+        repo,
+        branch,
+        allow,
+        clone: cloneDir,
+        createdBy: 'profile-manager',
+        plugins,
+        model: provider && model ? { provider, model } : null,
+        createdAt: new Date().toISOString(),
+      },
+      null,
+      2,
+    ),
+  )
+  if (provider && model) {
+    reportStep(job, 'model', `应用模型 ${provider} / ${model}`)
+    writeProfileModel(RUNTIME, name, provider, model)
+    await serviceAction(name, 'restart')
+  }
+  reportStep(job, 'done', '完成')
+  return { name, plugins, model: provider && model ? { provider, model } : null, output: result.stdout }
+}
+
+export async function discardProfile(name: string): Promise<void> {
+  try {
+    const overlay = readOverlay(name)
+    if (overlay.port) {
+      run(
+        'python3',
+        [
+          join(PATHS.root, 'bundles', 'dsh-superagent', 'scripts', 'dsh-superagent'),
+          '--profile',
+          name,
+          '--url',
+          `http://127.0.0.1:${overlay.port}`,
+          'stop',
+        ],
+        60_000,
+      ).catch(() => {})
+    }
+  } catch {
+    /* ignore */
+  }
+  for (const target of [
+    join(PROFILES, name),
+    join(PROJECTS, name),
+    join(PATHS.bin, `superagent-cli-${name}`),
+    join(PATHS.bin, `superagent-service-${name}`),
+  ]) {
+    try {
+      await rm(target, { recursive: true, force: true })
+    } catch {
+      /* best effort */
+    }
+  }
+}
+
+export function pruneLogs(keep = 30): number {
+  try {
+    if (!existsSync(LOGS)) return 0
+    const files = readdirSync(LOGS)
+      .filter((name) => name.endsWith('.log'))
+      .map((name) => ({ name, at: statSync(join(LOGS, name)).mtimeMs }))
+      .sort((a, b) => b.at - a.at)
+    let removed = 0
+    for (const file of files.slice(keep)) {
+      try {
+        rmSync(join(LOGS, file.name), { force: true })
+        removed++
+      } catch {
+        /* ignore */
+      }
+    }
+    return removed
+  } catch {
+    return 0
+  }
+}
+
+export async function serviceAction(name: string, action: string) {
+  if (!['start', 'stop', 'restart', 'status'].includes(action)) throw new Error('unknown action')
+  const overlay = readOverlay(name)
+  if (!overlay.port) throw new Error('这台设备的 machine 覆盖层里没有端口')
+  const result = await run(
+    'python3',
+    [
+      join(PATHS.root, 'bundles', 'dsh-superagent', 'scripts', 'dsh-superagent'),
+      '--profile',
+      name,
+      '--url',
+      `http://127.0.0.1:${overlay.port}`,
+      action,
+    ],
+    6 * 60_000,
+  )
+  const output = (result.stdout || result.stderr).slice(-4000)
+  if (result.ok) return { action, ok: true, output }
+
+  const desired = action === 'stop' ? ['down', 'stopped'] : ['ready']
+  const deadline = Date.now() + 45_000
+  let state = await health(overlay.port)
+  while (Date.now() < deadline && !desired.includes(state.state)) {
+    await new Promise((resolve) => setTimeout(resolve, 2000))
+    state = await health(overlay.port)
+  }
+  if (desired.includes(state.state)) {
+    return { action, ok: true, output, verified: true, state: state.state }
+  }
+  return { action, ok: false, output, state: state.state }
+}
+
+export async function syncPlugins(name: string, reference?: string) {
+  let specs: string[]
+  let source: string
+  if (reference) {
+    const ref = readProfilePackage(reference)
+    source = reference
+    specs = Object.entries(ref.dependencies)
+      .filter(([dep]) => dep !== 'dsh-superagent')
+      .map(([dep, version]) =>
+        String(version).startsWith('link:') ? `link:${String(version).slice(5)}` : `${dep}@${version}`,
+      )
+  } else {
+    source = 'downloaded'
+    specs = listDownloaded(RUNTIME).map((item) => item.spec)
+  }
+  if (!specs.length) throw new Error(reference ? `${reference} 没有可同步的插件` : '还没有已下载的插件')
+  const result = await run(
+    join(PATHS.dsh, 'bin', 'dsh'),
+    ['plugin', '--profile', name, 'add', ...specs],
+    10 * 60_000,
+  )
+  return { source, specs, ok: result.ok, output: (result.stdout || result.stderr).slice(-4000) }
+}
+
+export async function removeProfile(name: string, confirm: string) {
+  if (confirm !== name) throw new Error('删除需要在 confirm 里原样填写 profile 名')
+  const overlay = readOverlay(name)
+  if (overlay.port) await serviceAction(name, 'stop')
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+  const archive = join(PATHS.archive, `${name}-${stamp}`)
+  mkdirSync(archive, { recursive: true })
+  for (const [source, target] of [
+    [join(PROJECTS, name), 'project'],
+    [join(PROFILES, name), 'profile'],
+  ]) {
+    if (!existsSync(source)) continue
+    const result = await run('mv', [source, join(archive, target)])
+    if (!result.ok) {
+      await run('cp', ['-a', source, join(archive, target)])
+    }
+    if (existsSync(source)) await rm(source, { recursive: true, force: true })
+  }
+  for (const wrapper of [
+    join(PATHS.bin, `superagent-cli-${name}`),
+    join(PATHS.bin, `superagent-service-${name}`),
+  ]) {
+    if (existsSync(wrapper)) rmSync(wrapper, { force: true })
+  }
+  return { archived: archive }
+}
+
+export function saveProfileModel(name: string, provider?: string, model?: string) {
+  const p = String(provider ?? '').trim()
+  const m = String(model ?? '').trim()
+  const project = readProject(name)
+  if (!p && !m) {
+    clearProfileModel(RUNTIME, name)
+    writeFileSync(
+      join(PROJECTS, name, 'project.json'),
+      `${JSON.stringify({ ...project, model: null }, null, 2)}\n`,
+    )
+    return { saved: true, model: null }
+  }
+  if (!p || !m) throw new Error('单独指定模型时，provider 和 model 都要填')
+  writeProfileModel(RUNTIME, name, p, m)
+  writeFileSync(
+    join(PROJECTS, name, 'project.json'),
+    `${JSON.stringify({ ...project, model: { provider: p, model: m } }, null, 2)}\n`,
+  )
+  return { saved: true, model: { provider: p, model: m } }
+}
+
+export function saveProfileAlias(name: string, alias?: string) {
+  const dir = join(PROJECTS, name)
+  if (!existsSync(dir)) throw new Error(`profile ${name} 不存在`)
+  const value =
+    String(alias ?? '')
+      .trim()
+      .slice(0, 60) || null
+  const project = readProject(name)
+  writeFileSync(join(dir, 'project.json'), `${JSON.stringify({ ...project, alias: value }, null, 2)}\n`)
+  return { saved: true, name, alias: value }
+}
+
+export async function pruneArchive(days = 7) {
+  const maxAgeDays = Math.max(0, Number(days) || 7)
+  const cutoff = Date.now() - maxAgeDays * 86_400_000
+  const entries = listDir(PATHS.archive).filter((entry) => entry.isDirectory())
+  let removed = 0
+  let kept = 0
+  for (const entry of entries) {
+    const full = join(PATHS.archive, entry.name)
+    try {
+      if (statSync(full).mtimeMs < cutoff) {
+        await rm(full, { recursive: true, force: true })
+        removed++
+      } else {
+        kept++
+      }
+    } catch {
+      kept++
+    }
+  }
+  return { removed, kept, days: maxAgeDays }
+}

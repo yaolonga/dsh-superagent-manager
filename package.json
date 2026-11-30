@@ -1,20 +1,13 @@
 {
   "name": "dsh-profile-manager",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "本地 Web 应用：可视化管理 DeepSeek Harness 的 profile、公共插件库与公共模型 provider",
   "type": "module",
   "bin": {
-    "dsh-profile-manager": "cli.mjs"
+    "dsh-profile-manager": "dist/server/cli.mjs"
   },
   "files": [
-    "cli.mjs",
-    "server.mjs",
-    "catalog.mjs",
-    "checks.mjs",
-    "config.mjs",
-    "archive.mjs",
-    "src/",
-    "public/",
+    "dist/",
     "bin/init",
     "bin/gen-shims",
     "bin/sync-web",
@@ -22,6 +15,7 @@
     "bin/migrate-layout",
     "templates/",
     "run.sh",
+    "start.bat",
     "README.md",
     "DESIGN.md",
     "HANDOVER.md"
@@ -30,10 +24,32 @@
     "node": ">=20.11"
   },
   "scripts": {
-    "start": "node cli.mjs",
+    "dev": "vite",
+    "build": "npm run build:server && npm run build:web",
+    "build:server": "tsup",
+    "build:web": "vite build",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome check src",
+    "format": "biome format --write src",
+    "test": "vitest run",
+    "start": "node dist/server/cli.mjs",
     "init": "bash bin/init",
-    "upgrade": "bash bin/init --upgrade",
-    "check": "bash tools/check-all.sh"
+    "upgrade": "bash bin/init --upgrade"
+  },
+  "dependencies": {
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^1.9.4",
+    "@types/node": "^22.10.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "tsup": "^8.3.5",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.5",
+    "vitest": "^2.1.8"
   },
   "keywords": [
     "dsh",

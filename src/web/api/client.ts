@@ -1,0 +1,160 @@
+import type {
+  CatalogResponse,
+  CreateJobState,
+  DeviceFlowState,
+  DoctorResponse,
+  FeishuChatsResponse,
+  FeishuProbeResponse,
+  IdentityResponse,
+  MarketResponse,
+  OverviewResponse,
+  PlatformInfoResponse,
+  ProfileDetailResponse,
+  ProfileLogsResponse,
+  ProfileSourceResponse,
+  RestartSummary,
+  ScopeConflict,
+} from '@shared/types'
+
+export async function api<T = any>(path: string, options?: RequestInit): Promise<T> {
+  const response = await fetch(path, {
+    headers: { 'content-type': 'application/json', ...(options?.headers ?? {}) },
+    ...options,
+  })
+  const body = await response.json().catch(() => ({ error: `HTTP ${response.status}` }))
+  if (!response.ok) throw new Error(body.error || `HTTP ${response.status}`)
+  return body as T
+}
+
+export const client = {
+  overview: () => api<OverviewResponse>('/api/overview'),
+  catalog: () => api<CatalogResponse>('/api/catalog'),
+  conflicts: () => api<{ conflicts: ScopeConflict[] }>('/api/conflicts'),
+  doctor: () => api<DoctorResponse>('/api/doctor'),
+  platform: () => api<PlatformInfoResponse>('/api/platform'),
+  identity: (fresh = false) => api<IdentityResponse>(`/api/identity${fresh ? '?fresh=1' : ''}`),
+  market: (q = '', limit = 40) =>
+    api<MarketResponse>(`/api/market?q=${encodeURIComponent(q)}&limit=${limit}`),
+  feishuChats: () => api<FeishuChatsResponse>('/api/feishu/chats'),
+  feishuProbe: () => api<FeishuProbeResponse>('/api/feishu/probe'),
+
+  saveGithubToken: (token: string) =>
+    api<{ ok: boolean; detail: string }>('/api/identity/github', {
+      method: 'POST',
+      body: JSON.stringify({ token }),
+    }),
+  checkGithubRepo: (repo: string) =>
+    api<{ ok: boolean; push: boolean; repo: string; detail: string }>('/api/github/check-repo', {
+      method: 'POST',
+      body: JSON.stringify({ repo }),
+    }),
+  startGithubDevice: () => api<DeviceFlowState>('/api/identity/github/device', { method: 'POST' }),
+  githubDeviceStatus: (id: string) => api<DeviceFlowState>(`/api/identity/github/device/${id}`),
+  cancelGithubDevice: (id: string) => api(`/api/identity/github/device/${id}`, { method: 'DELETE' }),
+
+  saveFeishuApp: (appId: string, appSecret: string) =>
+    api<{ ok: boolean; detail: string }>('/api/identity/feishu', {
+      method: 'POST',
+      body: JSON.stringify({ appId, appSecret }),
+    }),
+  startFeishuDevice: () => api<DeviceFlowState>('/api/identity/feishu/device', { method: 'POST' }),
+  feishuDeviceStatus: (id: string) => api<DeviceFlowState>(`/api/identity/feishu/device/${id}`),
+  cancelFeishuDevice: (id: string) => api(`/api/identity/feishu/device/${id}`, { method: 'DELETE' }),
+
+  validatePlugins: (specs: string[]) =>
+    api<{ checks: any[] }>('/api/plugin/validate', { method: 'POST', body: JSON.stringify({ specs }) }),
+  downloadPlugins: (specs: string[], source = 'manual') =>
+    api<any>('/api/plugin/download', { method: 'POST', body: JSON.stringify({ specs, source }) }),
+  removePlugin: (name: string) =>
+    api('/api/plugin/remove', { method: 'POST', body: JSON.stringify({ name }) }),
+  setMarketIndexes: (indexes: string[]) =>
+    api('/api/catalog/market', { method: 'POST', body: JSON.stringify({ indexes }) }),
+
+  saveDefaultModel: (provider: string, model: string) =>
+    api<{ saved: boolean; provider: string; model: string } & RestartSummary>('/api/models', {
+      method: 'POST',
+      body: JSON.stringify({ provider, model }),
+    }),
+  saveProvider: (provider: any, key: string) =>
+    api<any & RestartSummary>('/api/provider', { method: 'POST', body: JSON.stringify({ provider, key }) }),
+  removeProvider: (name: string) =>
+    api<any & RestartSummary>('/api/provider/remove', { method: 'POST', body: JSON.stringify({ name }) }),
+  fetchProviderModels: (payload: { baseURL: string; apiKeyEnv: string; key: string; api: string }) =>
+    api<{ models: string[]; errors: string[]; keySource: string }>('/api/provider/models', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  startCreateProfile: (payload: any) =>
+    api<{ id: string }>('/api/profile/jobs', { method: 'POST', body: JSON.stringify(payload) }),
+  readCreateJob: (id: string) => api<CreateJobState>(`/api/profile/jobs/${id}`),
+  profileDetail: (name: string) =>
+    api<ProfileDetailResponse>(`/api/profile/${encodeURIComponent(name)}/detail`),
+  profileDoctor: (name: string) => api<DoctorResponse>(`/api/profile/${encodeURIComponent(name)}/doctor`),
+  profileSource: (name: string) =>
+    api<ProfileSourceResponse>(`/api/profile/${encodeURIComponent(name)}/source`),
+  saveProfileSource: (name: string, payload: any) =>
+    api<any>(`/api/profile/${encodeURIComponent(name)}/source`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  saveFeishuSync: (name: string, syncChat: string) =>
+    api<any>(`/api/profile/${encodeURIComponent(name)}/feishu-sync`, {
+      method: 'POST',
+      body: JSON.stringify({ syncChat }),
+    }),
+  profileService: (name: string, action: 'start' | 'stop' | 'restart' | 'status') =>
+    api<{ ok: boolean; output?: string }>(`/api/profile/${encodeURIComponent(name)}/service`, {
+      method: 'POST',
+      body: JSON.stringify({ action }),
+    }),
+  syncProfilePlugins: (name: string) =>
+    api<{ ok: boolean; specs?: string[]; output?: string }>(
+      `/api/profile/${encodeURIComponent(name)}/plugins`,
+      {
+        method: 'POST',
+        body: JSON.stringify({}),
+      },
+    ),
+  removeProfile: (name: string, confirm: string) =>
+    api<{ archived: string }>(`/api/profile/${encodeURIComponent(name)}/remove`, {
+      method: 'POST',
+      body: JSON.stringify({ confirm }),
+    }),
+  saveProfileModel: (name: string, provider: string, model: string) =>
+    api(`/api/profile/${encodeURIComponent(name)}/model`, {
+      method: 'POST',
+      body: JSON.stringify({ provider, model }),
+    }),
+  saveProfileAlias: (name: string, alias: string) =>
+    api(`/api/profile/${encodeURIComponent(name)}/alias`, {
+      method: 'POST',
+      body: JSON.stringify({ alias }),
+    }),
+  profileLogs: (name: string, file?: string) =>
+    api<ProfileLogsResponse>(
+      `/api/profile/${encodeURIComponent(name)}/logs${file ? `?file=${encodeURIComponent(file)}` : ''}`,
+    ),
+  pruneArchive: (days = 7) =>
+    api<{ removed: number; kept: number; days: number }>('/api/archive/prune', {
+      method: 'POST',
+      body: JSON.stringify({ days }),
+    }),
+}
+
+export async function copyToClipboard(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text)
+    return true
+  } catch {
+    const area = document.createElement('textarea')
+    area.value = text
+    area.style.position = 'fixed'
+    area.style.opacity = '0'
+    document.body.append(area)
+    area.select()
+    const ok = document.execCommand('copy')
+    area.remove()
+    return ok
+  }
+}

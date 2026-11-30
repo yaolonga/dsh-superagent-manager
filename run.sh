@@ -1,9 +1,5 @@
 #!/usr/bin/env bash
-# Deploys the manager into the root's web/ and starts it in tmux (loopback only).
-#
-#   ./run.sh                 # 默认端口 3090
-#   PORT=3091 ./run.sh
-#   DSH_SAM_ROOT=/other ./run.sh
+# Deploys the built manager into <root>/web and starts it in tmux (loopback only).
 set -euo pipefail
 
 ROOT="${DSH_SAM_ROOT:-$HOME/.dsh-super-agent-manager}"
@@ -22,19 +18,17 @@ if [ ! -x "$NODE" ]; then
 fi
 
 mkdir -p "$DEST" "$ROOT/state" "$ROOT/logs"
-# Only runtime code goes in: sync-web also clears anything stray left there.
 bash "$SRC/bin/sync-web" --root "$ROOT"
 
 if [ ! -s "$TOKEN_FILE" ]; then
   "$NODE" -e 'process.stdout.write(require("node:crypto").randomBytes(18).toString("base64url"))' > "$TOKEN_FILE"
   chmod 600 "$TOKEN_FILE"
 fi
-TOKEN="$(cat "$TOKEN_FILE")"
 
 tmux has-session -t "$SESSION" 2>/dev/null && tmux kill-session -t "$SESSION"
 : > "$LOG"
 tmux new-session -d -s "$SESSION" -c "$DEST" \
-  "DSH_SA_BASE=$ROOT $NODE $DEST/cli.mjs --port $PORT >> $LOG 2>&1"
+  "DSH_SA_BASE=$ROOT $NODE $DEST/server/cli.mjs --port $PORT >> $LOG 2>&1"
 
 for _ in $(seq 1 25); do
   if grep -q "dsh-profile-manager: http" "$LOG" 2>/dev/null; then break; fi

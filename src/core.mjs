@@ -1,17 +1,32 @@
 import { execFile, execFileSync, spawn } from 'node:child_process'
-import { rm } from 'node:fs/promises'
 import { randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { runChecks, runProfileChecks } from '../checks.mjs'
 import { extractArchive } from '../archive.mjs'
 import {
-  DEFAULT_MARKET_INDEX, catalogPath, clearProfileModel, downloadPlugins, envHasKey, listDownloaded,
-  readCatalog, readProviders, removeDownloaded, removeProvider, saveProvider, searchMarket,
-  setMarketIndexes, setProviderKey, storePath, specName, validateSpec, writeProfileModel,
+  DEFAULT_MARKET_INDEX,
+  catalogPath,
+  clearProfileModel,
+  downloadPlugins,
+  envHasKey,
+  listDownloaded,
+  readCatalog,
+  readProviders,
+  removeDownloaded,
+  removeProvider,
+  saveProvider,
+  searchMarket,
+  setMarketIndexes,
+  setProviderKey,
+  specName,
+  storePath,
+  validateSpec,
+  writeProfileModel,
 } from '../catalog.mjs'
+import { runChecks, runProfileChecks } from '../checks.mjs'
 import { layout, resolveRoot } from '../config.mjs'
 
 export {
@@ -93,21 +108,31 @@ const CHILD_ENV = {
   PATH: `${PATHS.bin}:${join(PATHS.node, 'bin')}:${join(PATHS.dsh, 'bin')}:/usr/local/bin:/usr/bin:/bin`,
 }
 
-const run = (cmd, args, timeout = 180_000, extraEnv = {}) => new Promise(resolve => {
-  execFile(cmd, args, { env: { ...CHILD_ENV, ...extraEnv }, timeout, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
-    resolve({
-      ok: !error,
-      code: error?.code ?? 0,
-      stdout: String(stdout || '').trim(),
-      stderr: String(stderr || '').trim(),
-    })
+const run = (cmd, args, timeout = 180_000, extraEnv = {}) =>
+  new Promise((resolve) => {
+    execFile(
+      cmd,
+      args,
+      { env: { ...CHILD_ENV, ...extraEnv }, timeout, maxBuffer: 4 * 1024 * 1024 },
+      (error, stdout, stderr) => {
+        resolve({
+          ok: !error,
+          code: error?.code ?? 0,
+          stdout: String(stdout || '').trim(),
+          stderr: String(stderr || '').trim(),
+        })
+      },
+    )
   })
-})
 
 /* ---------- reading the deployment ---------- */
 
-const list = dir => {
-  try { return readdirSync(dir, { withFileTypes: true }) } catch { return [] }
+const list = (dir) => {
+  try {
+    return readdirSync(dir, { withFileTypes: true })
+  } catch {
+    return []
+  }
 }
 
 /** Reads a couple of keys out of the machine overlay without pulling in a YAML parser. */
@@ -125,7 +150,11 @@ function readOverlay(profile) {
 function readProject(profile) {
   const path = join(PROJECTS, profile, 'project.json')
   if (!existsSync(path)) return {}
-  try { return JSON.parse(readFileSync(path, 'utf8')) } catch { return {} }
+  try {
+    return JSON.parse(readFileSync(path, 'utf8'))
+  } catch {
+    return {}
+  }
 }
 
 function readProfilePackage(profile) {
@@ -137,7 +166,9 @@ function readProfilePackage(profile) {
       dependencies: pkg.dependencies ?? {},
       bundles: pkg.dsh?.profile?.bundles ?? [],
     }
-  } catch { return { dependencies: {}, bundles: [] } }
+  } catch {
+    return { dependencies: {}, bundles: [] }
+  }
 }
 
 /** Newest startup log that carries a panel token for this port. */
@@ -157,14 +188,17 @@ function panelToken(port) {
   if (panelTokenCache.byPort.has(port)) return panelTokenCache.byPort.get(port)
 
   const logs = list(LOGS)
-    .filter(entry => entry.isFile() && entry.name.endsWith('.log'))
-    .map(entry => ({ name: entry.name, at: statSync(join(LOGS, entry.name)).mtimeMs }))
+    .filter((entry) => entry.isFile() && entry.name.endsWith('.log'))
+    .map((entry) => ({ name: entry.name, at: statSync(join(LOGS, entry.name)).mtimeMs }))
     .sort((a, b) => b.at - a.at)
   let found
   for (const log of logs) {
     const text = readFileSync(join(LOGS, log.name), 'utf8')
     const hit = new RegExp(`http://127\\.0\\.0\\.1:${port}/\\?token=([A-Za-z0-9_-]+)`).exec(text)
-    if (hit) { found = { token: hit[1], log: log.name }; break }
+    if (hit) {
+      found = { token: hit[1], log: log.name }
+      break
+    }
   }
   panelTokenCache.byPort.set(port, found)
   return found
@@ -177,8 +211,11 @@ async function health(port, known) {
   if (!found) return { state: 'stopped', detail: 'no startup log with a token for this port' }
   const base = `http://127.0.0.1:${port}`
   try {
-    const login = await fetch(`${base}/?token=${found.token}`, { redirect: 'manual', signal: AbortSignal.timeout(3000) })
-    const cookie = (login.headers.getSetCookie?.() ?? []).map(c => c.split(';')[0]).join('; ')
+    const login = await fetch(`${base}/?token=${found.token}`, {
+      redirect: 'manual',
+      signal: AbortSignal.timeout(3000),
+    })
+    const cookie = (login.headers.getSetCookie?.() ?? []).map((c) => c.split(';')[0]).join('; ')
     const response = await fetch(`${base}/orchestrator/api/state`, {
       headers: { 'x-orchestrator-request': '1', origin: base, cookie },
       signal: AbortSignal.timeout(3000),
@@ -212,7 +249,7 @@ function readModels() {
   const block = /- id:\s*agent-default-model[\s\S]*?(?=\n- id: |\n# |$)/.exec(text)?.[0] ?? ''
   const provider = /^\s*provider:\s*(.+)$/m.exec(block)?.[1]?.trim() ?? null
   const model = /^\s*model:\s*(.+)$/m.exec(block)?.[1]?.trim() ?? null
-  const providers = [...text.matchAll(/^ {6}([a-z0-9-]+):$/gm)].map(m => m[1])
+  const providers = [...text.matchAll(/^ {6}([a-z0-9-]+):$/gm)].map((m) => m[1])
   return { provider, model, providers: [...new Set(providers)] }
 }
 
@@ -221,7 +258,10 @@ function writeDefaultModel(provider, model) {
   const text = readFileSync(MODELS, 'utf8')
   const pattern = /(- id:\s*agent-default-model[\s\S]*?config:\s*\n)([\s\S]*?)(?=\n- id: |\n# |$)/
   if (!pattern.test(text)) throw new Error('agent-default-model block not found in models.patch.yml')
-  const next = text.replace(pattern, (_match, head) => `${head}    provider: ${provider}\n    model: ${model}\n`)
+  const next = text.replace(
+    pattern,
+    (_match, head) => `${head}    provider: ${provider}\n    model: ${model}\n`,
+  )
   writeFileSync(MODELS, next)
 }
 
@@ -230,9 +270,12 @@ async function management(port) {
   const found = port ? panelToken(port) : undefined
   if (!found) return undefined
   const base = `http://127.0.0.1:${port}`
-  const login = await fetch(`${base}/?token=${found.token}`, { redirect: 'manual', signal: AbortSignal.timeout(8000) })
-  const cookie = (login.headers.getSetCookie?.() ?? []).map(c => c.split(';')[0]).join('; ')
-  const get = async path => {
+  const login = await fetch(`${base}/?token=${found.token}`, {
+    redirect: 'manual',
+    signal: AbortSignal.timeout(8000),
+  })
+  const cookie = (login.headers.getSetCookie?.() ?? []).map((c) => c.split(';')[0]).join('; ')
+  const get = async (path) => {
     const response = await fetch(`${base}/orchestrator/api/${path}`, {
       headers: { 'x-orchestrator-request': '1', origin: base, cookie },
       signal: AbortSignal.timeout(8000),
@@ -250,38 +293,62 @@ async function detail(name) {
   const pkg = readProfilePackage(name)
   const client = overlay.port ? await management(overlay.port) : undefined
   const result = {
-    name, alias: project.alias ?? null, port: overlay.port, feishu: overlay.feishu === true,
+    name,
+    alias: project.alias ?? null,
+    port: overlay.port,
+    feishu: overlay.feishu === true,
     panelUrl: client ? `http://127.0.0.1:${overlay.port}/?token=${client.token}` : null,
-    repo: project.repo ?? null, branch: project.branch ?? null, allow: project.allow ?? null,
-    clone: project.clone ?? null, model: project.model ?? null,
-    dependencies: pkg.dependencies, bundles: pkg.bundles,
-    state: null, settings: null, sources: null, error: null,
+    repo: project.repo ?? null,
+    branch: project.branch ?? null,
+    allow: project.allow ?? null,
+    clone: project.clone ?? null,
+    model: project.model ?? null,
+    dependencies: pkg.dependencies,
+    bundles: pkg.bundles,
+    state: null,
+    settings: null,
+    sources: null,
+    error: null,
   }
   if (!client) {
     result.error = '这个 profile 还没有可用的面板 token（先启动一次）'
     return result
   }
-  try { result.state = await client.get('state') } catch (error) { result.error = String(error.message ?? error) }
-  try { result.settings = await client.get('settings') } catch { /* optional */ }
-  try { result.sources = await client.get('sources') } catch { /* optional */ }
+  try {
+    result.state = await client.get('state')
+  } catch (error) {
+    result.error = String(error.message ?? error)
+  }
+  try {
+    result.settings = await client.get('settings')
+  } catch {
+    /* optional */
+  }
+  try {
+    result.sources = await client.get('sources')
+  } catch {
+    /* optional */
+  }
   return result
 }
 
 /** Keys copied out of YAML/JSON often keep a trailing comma or quotes; strip both. */
-const normalizeKey = value => String(value ?? '')
-  .trim()
-  .replace(/^['"]+/, '')
-  .replace(/['"]+$/, '')
-  .replace(/[,;]+\s*$/, '')
-  .trim()
+const normalizeKey = (value) =>
+  String(value ?? '')
+    .trim()
+    .replace(/^['"]+/, '')
+    .replace(/['"]+$/, '')
+    .replace(/[,;]+\s*$/, '')
+    .trim()
 
 /** Reads a key from env.local when the form did not supply one. */
 function keyFromEnv(name) {
   if (!name || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return ''
   const path = PATHS.envFile
   if (!existsSync(path)) return ''
-  const hit = new RegExp(`^\\s*(?:export\\s+)?${name}=['"]?([^'"\\n]+)['"]?\\s*$`, 'm')
-    .exec(readFileSync(path, 'utf8'))
+  const hit = new RegExp(`^\\s*(?:export\\s+)?${name}=['"]?([^'"\\n]+)['"]?\\s*$`, 'm').exec(
+    readFileSync(path, 'utf8'),
+  )
   return normalizeKey(hit?.[1])
 }
 
@@ -308,20 +375,30 @@ async function fetchProviderModels(baseURL, apiKeyEnv, key, api = 'openai-comple
   const attempts = []
   for (const style of headerSets) {
     const headers = { accept: 'application/json', ...style }
-    if (!token) { delete headers.authorization; delete headers['x-api-key'] }
+    if (!token) {
+      delete headers.authorization
+      delete headers['x-api-key']
+    }
     try {
       const response = await fetch(url, { headers, signal: AbortSignal.timeout(20_000) })
       if (response.ok) {
         const body = await response.json()
         const list = Array.isArray(body?.data) ? body.data : Array.isArray(body?.models) ? body.models : []
-        const models = list.map(item => (typeof item === 'string' ? item : item?.id ?? item?.name)).filter(Boolean)
+        const models = list
+          .map((item) => (typeof item === 'string' ? item : (item?.id ?? item?.name)))
+          .filter(Boolean)
         return {
-          models: [...new Set(models)], errors: [], keySource, usedKey: Boolean(token),
+          models: [...new Set(models)],
+          errors: [],
+          keySource,
+          usedKey: Boolean(token),
           authStyle: headers.authorization ? 'bearer' : headers['x-api-key'] ? 'x-api-key' : 'none',
           retried: attempts.length > 0,
         }
       }
-      attempts.push(`${url} → HTTP ${response.status}${response.status === 401 ? (token ? '（密钥被拒绝）' : '（没有可用密钥）') : ''}`)
+      attempts.push(
+        `${url} → HTTP ${response.status}${response.status === 401 ? (token ? '（密钥被拒绝）' : '（没有可用密钥）') : ''}`,
+      )
     } catch (error) {
       attempts.push(`${url} → ${String(error?.message ?? error).slice(0, 120)}`)
     }
@@ -345,16 +422,42 @@ async function platformInfo() {
     value: inWsl ? `WSL${distro ? `（${distro}）` : ''}` : process.platform,
     ok: inWsl || process.platform === 'linux',
   })
-  checks.push({ id: 'windows-interop', label: 'Windows 互通', value: existsSync(wslExe) ? '可用' : '不可用', ok: existsSync(wslExe) })
+  checks.push({
+    id: 'windows-interop',
+    label: 'Windows 互通',
+    value: existsSync(wslExe) ? '可用' : '不可用',
+    ok: existsSync(wslExe),
+  })
   checks.push({ id: 'zip', label: '压缩包解压', value: '内置（纯 Node，支持 zip / tar.gz）', ok: true })
   checks.push({ id: 'node', label: 'Node', value: nodeVersion, ok: true })
-  const installed = ['node', 'dsh', 'gh', 'lark-cli'].map(bin => ({ bin, ok: existsSync(join(PATHS.bin, bin)) || existsSync(join(PATHS.node, 'bin', bin)) }))
+  const installed = ['node', 'dsh', 'gh', 'lark-cli'].map((bin) => ({
+    bin,
+    ok: existsSync(join(PATHS.bin, bin)) || existsSync(join(PATHS.node, 'bin', bin)),
+  }))
   return {
-    inWsl, distro, platform: process.platform, runtime: RUNTIME,
+    inWsl,
+    distro,
+    platform: process.platform,
+    runtime: RUNTIME,
     steps: [
-      { id: 'wsl', title: 'WSL2（Windows 必需）', done: inWsl, hint: 'Windows 上先在 PowerShell 以管理员运行 wsl --install，重启后进入 Ubuntu' },
-      { id: 'node', title: '运行时（node / pnpm / dsh / gh）', done: existsSync(join(PATHS.dsh, 'bin', 'dsh')), hint: '运行 bin/init 安装到 toolchain/，不污染系统' },
-      { id: 'lark', title: '飞书 CLI（可选）', done: existsSync(join(PATHS.lark, 'bin', 'lark-cli')), hint: '只有启用飞书来源才需要' },
+      {
+        id: 'wsl',
+        title: 'WSL2（Windows 必需）',
+        done: inWsl,
+        hint: 'Windows 上先在 PowerShell 以管理员运行 wsl --install，重启后进入 Ubuntu',
+      },
+      {
+        id: 'node',
+        title: '运行时（node / pnpm / dsh / gh）',
+        done: existsSync(join(PATHS.dsh, 'bin', 'dsh')),
+        hint: '运行 bin/init 安装到 toolchain/，不污染系统',
+      },
+      {
+        id: 'lark',
+        title: '飞书 CLI（可选）',
+        done: existsSync(join(PATHS.lark, 'bin', 'lark-cli')),
+        hint: '只有启用飞书来源才需要',
+      },
     ],
     binaries: installed,
     checks,
@@ -363,15 +466,18 @@ async function platformInfo() {
 
 /** Extracts an uploaded plugin archive (pure Node) and registers it as a downloaded plugin. */
 async function uploadPlugin(filename, buffer) {
-  const safe = String(filename ?? '').replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 80) || 'plugin.tar.gz'
+  const safe =
+    String(filename ?? '')
+      .replace(/[^A-Za-z0-9._-]/g, '_')
+      .slice(0, 80) || 'plugin.tar.gz'
   const dest = join(PATHS.pluginStore, 'vendor', safe.replace(/\.(zip|tar\.gz|tgz)$/i, ''))
   await rm(dest, { recursive: true, force: true })
   const extracted = extractArchive(buffer, safe, dest)
 
   // The manifest may sit at the root or inside a single top-level directory.
-  const findManifest = dir => {
+  const findManifest = (dir) => {
     if (existsSync(join(dir, 'package.json'))) return dir
-    for (const entry of readdirSync(dir, { withFileTypes: true }).filter(item => item.isDirectory())) {
+    for (const entry of readdirSync(dir, { withFileTypes: true }).filter((item) => item.isDirectory())) {
       const nested = join(dir, entry.name)
       if (existsSync(join(nested, 'package.json'))) return nested
     }
@@ -383,8 +489,12 @@ async function uploadPlugin(filename, buffer) {
   if (!pkg.name) throw new Error('package.json 缺少 name')
   const result = await downloadPlugins(RUNTIME, [`link:${root}`], 'upload')
   return {
-    ...extracted, name: pkg.name, version: pkg.version ?? 'local',
-    path: root, isDshPlugin: Boolean(pkg.dsh), ...result,
+    ...extracted,
+    name: pkg.name,
+    version: pkg.version ?? 'local',
+    path: root,
+    isDshPlugin: Boolean(pkg.dsh),
+    ...result,
   }
 }
 
@@ -431,7 +541,9 @@ async function saveFeishuSyncChat(name, port, syncChat) {
   const response = await fetch(`${client.base}/orchestrator/api/settings/policy`, {
     method: 'PUT',
     headers: {
-      'x-orchestrator-request': '1', origin: client.base, cookie: client.cookie,
+      'x-orchestrator-request': '1',
+      origin: client.base,
+      cookie: client.cookie,
       'content-type': 'application/json',
     },
     body: JSON.stringify({ value: next, revision: policy.revision }),
@@ -452,7 +564,11 @@ async function profileSource(name, port, payload) {
 
   if (!payload) {
     const view = await client.get('settings').catch(() => undefined)
-    const sources = (view?.sources ?? []).map(source => ({ id: source.id, enabled: source.enabled, revision: source.revision }))
+    const sources = (view?.sources ?? []).map((source) => ({
+      id: source.id,
+      enabled: source.enabled,
+      revision: source.revision,
+    }))
     return { sources, project, reachable: Boolean(view) }
   }
 
@@ -466,13 +582,15 @@ async function profileSource(name, port, payload) {
     }
   }
   const view = await client.get('settings')
-  const entry = (view.sources ?? []).find(source => source.id === id)
+  const entry = (view.sources ?? []).find((source) => source.id === id)
   if (!entry) throw new Error(`这个 profile 里没有 ${id} 来源（插件未安装或已停用）`)
 
   const response = await fetch(`${client.base}/orchestrator/api/settings/source:${id}`, {
     method: 'PUT',
     headers: {
-      'x-orchestrator-request': '1', origin: client.base, cookie: client.cookie,
+      'x-orchestrator-request': '1',
+      origin: client.base,
+      cookie: client.cookie,
       'content-type': 'application/json',
     },
     body: JSON.stringify({ value: payload.value, revision: entry.revision }),
@@ -493,7 +611,9 @@ async function profileSource(name, port, payload) {
  */
 async function restartIdleProfiles(affected) {
   const names = existsSync(PROFILES)
-    ? readdirSync(PROFILES, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => entry.name)
+    ? readdirSync(PROFILES, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => entry.name)
     : []
   const shared = readModels()
   const changed = Array.isArray(affected) && affected.length ? affected : null
@@ -502,16 +622,26 @@ async function restartIdleProfiles(affected) {
   for (const name of names) {
     try {
       const overlay = readOverlay(name)
-      if (!overlay.port) { skipped.push({ name, reason: '未运行' }); continue }
+      if (!overlay.port) {
+        skipped.push({ name, reason: '未运行' })
+        continue
+      }
       const uses = readProject(name).model?.provider ?? shared?.provider ?? null
       if (changed && uses && !changed.includes(uses)) {
-        skipped.push({ name, reason: `用的是 ${uses}，与本次改动无关` }); continue
+        skipped.push({ name, reason: `用的是 ${uses}，与本次改动无关` })
+        continue
       }
       const client = await management(overlay.port).catch(() => undefined)
-      if (!client) { skipped.push({ name, reason: '管理 API 不可用' }); continue }
+      if (!client) {
+        skipped.push({ name, reason: '管理 API 不可用' })
+        continue
+      }
       const state = await client.get('state').catch(() => undefined)
       const running = state?.load?.running ?? 0
-      if (running > 0) { skipped.push({ name, reason: `有 ${running} 个任务在跑` }); continue }
+      if (running > 0) {
+        skipped.push({ name, reason: `有 ${running} 个任务在跑` })
+        continue
+      }
       const result = await serviceAction(name, 'restart')
       if (result.ok) restarted.push(name)
       else skipped.push({ name, reason: '重启失败' })
@@ -523,12 +653,18 @@ async function restartIdleProfiles(affected) {
 }
 
 /** Runs a command with stdin content (gh auth login --with-token needs it). */
-const runWithInput = (cmd, args, input, timeout = 60_000) => new Promise(resolve => {
-  const child = execFile(cmd, args, { env: CHILD_ENV, timeout, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
-    resolve({ ok: !error, stdout: String(stdout || '').trim(), stderr: String(stderr || '').trim() })
+const runWithInput = (cmd, args, input, timeout = 60_000) =>
+  new Promise((resolve) => {
+    const child = execFile(
+      cmd,
+      args,
+      { env: CHILD_ENV, timeout, maxBuffer: 1024 * 1024 },
+      (error, stdout, stderr) => {
+        resolve({ ok: !error, stdout: String(stdout || '').trim(), stderr: String(stderr || '').trim() })
+      },
+    )
+    child.stdin?.end(input)
   })
-  child.stdin?.end(input)
-})
 
 /* ---------- bot identities ---------- */
 
@@ -573,7 +709,9 @@ async function collectIdentity() {
       feishu.appId = config.apps?.[0]?.appId ?? null
       feishu.configured = Boolean(feishu.appId)
       feishu.strictMode = config.strictMode ?? null
-    } catch { /* unreadable config */ }
+    } catch {
+      /* unreadable config */
+    }
   }
   if (existsSync(larkBot) && feishu.configured) {
     const status = await run(larkBot, ['auth', 'status'], 45_000)
@@ -634,30 +772,47 @@ async function saveFeishuApp(appId, appSecret, brand = 'feishu') {
 
   const larkFile = join(LARK_CONFIG_DIR, 'config.json')
   if (existsSync(larkFile)) {
-    try { writeFileSync(`${larkFile}.bak`, readFileSync(larkFile), { mode: 0o600 }) } catch { /* ignore */ }
+    try {
+      writeFileSync(`${larkFile}.bak`, readFileSync(larkFile), { mode: 0o600 })
+    } catch {
+      /* ignore */
+    }
   }
   const secretDir = join(homedir(), '.local', 'share', 'lark-cli')
   const secretBackup = new Map()
   if (existsSync(secretDir)) {
     for (const entry of list(secretDir)) {
       if (entry.isFile() && entry.name.startsWith('appsecret_') && entry.name.endsWith('.enc')) {
-        try { secretBackup.set(entry.name, readFileSync(join(secretDir, entry.name))) } catch { /* ignore */ }
+        try {
+          secretBackup.set(entry.name, readFileSync(join(secretDir, entry.name)))
+        } catch {
+          /* ignore */
+        }
       }
     }
   }
 
-  const init = await runWithInput(larkBot, [
-    'config', 'init',
-    '--app-id', id,
-    '--app-secret-stdin',
-    '--brand', brand === 'lark' ? 'lark' : 'feishu',
-    '--force-init',
-  ], secret + '\n', 120_000)
+  const init = await runWithInput(
+    larkBot,
+    [
+      'config',
+      'init',
+      '--app-id',
+      id,
+      '--app-secret-stdin',
+      '--brand',
+      brand === 'lark' ? 'lark' : 'feishu',
+      '--force-init',
+    ],
+    secret + '\n',
+    120_000,
+  )
   if (!init.ok) {
     // config init writes/deletes secrets before it validates; restore both config.json
     // and the encrypted secret files in ~/.local/share/lark-cli/.
     try {
-      if (existsSync(`${larkFile}.bak`)) writeFileSync(larkFile, readFileSync(`${larkFile}.bak`), { mode: 0o600 })
+      if (existsSync(`${larkFile}.bak`))
+        writeFileSync(larkFile, readFileSync(`${larkFile}.bak`), { mode: 0o600 })
       for (const [file, data] of secretBackup) {
         writeFileSync(join(secretDir, file), data, { mode: 0o600 })
       }
@@ -665,7 +820,9 @@ async function saveFeishuApp(appId, appSecret, brand = 'feishu') {
       if (!secretBackup.has(bogus) && existsSync(join(secretDir, bogus))) {
         rmSync(join(secretDir, bogus), { force: true })
       }
-    } catch { /* best effort */ }
+    } catch {
+      /* best effort */
+    }
     throw new Error((init.stderr || init.stdout).slice(0, 600) || 'lark-cli config init 失败（已回滚）')
   }
   // Bot-only identity is what the source expects at setup time.
@@ -685,8 +842,10 @@ async function waitReady(name, timeoutMs = 90_000) {
     try {
       const state = await detail(name)
       if (state?.state?.health?.runtime?.state === 'ready') return true
-    } catch { /* service still booting */ }
-    await new Promise(resolve => setTimeout(resolve, 2000))
+    } catch {
+      /* service still booting */
+    }
+    await new Promise((resolve) => setTimeout(resolve, 2000))
   }
   return false
 }
@@ -700,7 +859,9 @@ function proxyEnv() {
     if (!gateway) return {}
     const proxy = `http://${gateway}:7897`
     return { HTTPS_PROXY: proxy, HTTP_PROXY: proxy, ALL_PROXY: proxy, NO_PROXY: '127.0.0.1,localhost' }
-  } catch { return {} }
+  } catch {
+    return {}
+  }
 }
 
 /**
@@ -716,17 +877,23 @@ async function startGithubDeviceFlow() {
   if (!existsSync(ghAgent)) throw new Error('gh-agent 未安装')
 
   const id = randomBytes(6).toString('hex')
-  const child = spawn(ghAgent,
+  const child = spawn(
+    ghAgent,
     ['auth', 'login', '--hostname', 'github.com', '--git-protocol', 'https', '--web'],
-    { env: { ...CHILD_ENV, ...proxyEnv(), GH_BROWSER: 'echo', GH_PROMPT_DISABLED: '1' } })
+    { env: { ...CHILD_ENV, ...proxyEnv(), GH_BROWSER: 'echo', GH_PROMPT_DISABLED: '1' } },
+  )
 
   const flow = { id, child, output: '', status: 'starting', code: null, url: null, startedAt: Date.now() }
   flow.ttl = setTimeout(() => {
-    try { child.kill() } catch { /* already gone */ }
+    try {
+      child.kill()
+    } catch {
+      /* already gone */
+    }
   }, DEVICE_FLOW_TTL_MS)
   deviceFlows.set(id, flow)
 
-  const collect = chunk => {
+  const collect = (chunk) => {
     flow.output = (flow.output + chunk.toString()).slice(-8000)
     const code = /\b([0-9A-Z]{4}-[0-9A-Z]{4})\b/.exec(flow.output)?.[1]
     const url = /(https:\/\/github\.com\/login\/device)/.exec(flow.output)?.[1]
@@ -737,7 +904,7 @@ async function startGithubDeviceFlow() {
   child.stdout.on('data', collect)
   child.stderr.on('data', collect)
   child.stdin?.end()
-  child.on('exit', async code => {
+  child.on('exit', async (code) => {
     clearTimeout(flow.ttl)
     flow.status = code === 0 ? 'done' : 'error'
     flow.exitCode = code ?? -1
@@ -753,7 +920,7 @@ async function startGithubDeviceFlow() {
   // Wait until gh printed the code (it needs a moment to reach GitHub through the proxy).
   const deadline = Date.now() + 30_000
   while (Date.now() < deadline && !(flow.code && flow.url)) {
-    await new Promise(resolve => setTimeout(resolve, 400))
+    await new Promise((resolve) => setTimeout(resolve, 400))
   }
   if (!flow.code) {
     flow.status = 'error'
@@ -778,7 +945,11 @@ function cancelGithubDeviceFlow(id) {
   const flow = deviceFlows.get(id)
   if (!flow) return { cancelled: false }
   clearTimeout(flow.ttl)
-  try { flow.child.kill() } catch { /* already gone */ }
+  try {
+    flow.child.kill()
+  } catch {
+    /* already gone */
+  }
   deviceFlows.delete(id)
   return { cancelled: true }
 }
@@ -796,18 +967,34 @@ async function startFeishuDeviceFlow() {
   if (!existsSync(larkBot)) throw new Error('lark-bot 未安装')
 
   const id = randomBytes(6).toString('hex')
-  const child = spawn(larkBot, ['config', 'init', '--new', '--force-init'],
-    { env: { ...CHILD_ENV, ...proxyEnv(), LARKSUITE_CLI_NO_UPDATE_NOTIFIER: '1' } })
+  const child = spawn(larkBot, ['config', 'init', '--new', '--force-init'], {
+    env: { ...CHILD_ENV, ...proxyEnv(), LARKSUITE_CLI_NO_UPDATE_NOTIFIER: '1' },
+  })
 
-  const flow = { id, kind: 'feishu', child, output: '', status: 'starting', code: null, url: null, startedAt: Date.now() }
+  const flow = {
+    id,
+    kind: 'feishu',
+    child,
+    output: '',
+    status: 'starting',
+    code: null,
+    url: null,
+    startedAt: Date.now(),
+  }
   flow.ttl = setTimeout(() => {
-    try { child.kill() } catch { /* already gone */ }
+    try {
+      child.kill()
+    } catch {
+      /* already gone */
+    }
   }, DEVICE_FLOW_TTL_MS)
   deviceFlows.set(id, flow)
 
-  const collect = chunk => {
+  const collect = (chunk) => {
     flow.output = (flow.output + chunk.toString()).slice(-20000)
-    const page = /(https:\/\/open\.(?:feishu|lar[k]?s?)\.[a-z.]+\/\S*user_code=[A-Za-z0-9-]+)/.exec(flow.output)?.[1]
+    const page = /(https:\/\/open\.(?:feishu|lar[k]?s?)\.[a-z.]+\/\S*user_code=[A-Za-z0-9-]+)/.exec(
+      flow.output,
+    )?.[1]
     const generic = /(https:\/\/open\.[a-z.]+\/[^\s"']+user_code=[A-Za-z0-9-]+)/.exec(flow.output)?.[1]
     const userCode = /user_code=([A-Za-z0-9-]+)/.exec(flow.output)?.[1]
     if (page || generic) flow.url = page ?? generic
@@ -817,7 +1004,7 @@ async function startFeishuDeviceFlow() {
   child.stdout.on('data', collect)
   child.stderr.on('data', collect)
   child.stdin?.end()
-  child.on('exit', async exitCode => {
+  child.on('exit', async (exitCode) => {
     clearTimeout(flow.ttl)
     flow.exitCode = exitCode ?? -1
     if (exitCode === 0) {
@@ -836,7 +1023,7 @@ async function startFeishuDeviceFlow() {
 
   const deadline = Date.now() + 45_000
   while (Date.now() < deadline && !flow.url) {
-    await new Promise(resolve => setTimeout(resolve, 500))
+    await new Promise((resolve) => setTimeout(resolve, 500))
   }
   if (!flow.url) {
     // The QR/URL takes a moment to appear; keep the flow alive so the UI can retry.
@@ -847,7 +1034,7 @@ async function startFeishuDeviceFlow() {
 
 /** Pulls the ASCII QR block out of the CLI output so the UI can show it verbatim. */
 function extractQr(text) {
-  const lines = text.split('\n').filter(line => /[█▀▄]/.test(line))
+  const lines = text.split('\n').filter((line) => /[█▀▄]/.test(line))
   return lines.length >= 5 ? lines.join('\n') : ''
 }
 
@@ -855,8 +1042,11 @@ function feishuDeviceStatus(id) {
   const flow = deviceFlows.get(id)
   if (!flow) return { status: 'unknown' }
   return {
-    status: flow.status, url: flow.url, code: flow.code,
-    output: flow.output.slice(-1500), detail: flow.detail ?? '',
+    status: flow.status,
+    url: flow.url,
+    code: flow.code,
+    output: flow.output.slice(-1500),
+    detail: flow.detail ?? '',
   }
 }
 
@@ -869,7 +1059,9 @@ function feishuDeviceStatus(id) {
  */
 async function sourceConflicts() {
   const names = existsSync(PROJECTS)
-    ? readdirSync(PROJECTS, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => entry.name)
+    ? readdirSync(PROJECTS, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => entry.name)
     : []
   const buckets = { repo: new Map(), clone: new Map(), 'feishu-chat': new Map(), port: new Map() }
   const push = (map, value, name) => {
@@ -892,7 +1084,7 @@ async function sourceConflicts() {
   }
   // "Any chat @mention" cannot be expressed as one chat id, so it needs its own check:
   // two profiles with it both receive the same message.
-  const broad = names.filter(name => readProject(name).feishu?.otherChats === 'mentions')
+  const broad = names.filter((name) => readProject(name).feishu?.otherChats === 'mentions')
   if (broad.length > 1) out.push({ kind: 'feishu-broad', value: '所有群 @', profiles: broad })
   return out
 }
@@ -902,7 +1094,9 @@ function isPortListening(port) {
   try {
     const output = execFileSync('ss', ['-ltn'], { encoding: 'utf8' })
     return new RegExp(`:${port}\\b`).test(output)
-  } catch { return false }
+  } catch {
+    return false
+  }
 }
 
 /**
@@ -915,7 +1109,9 @@ async function listFeishuChats() {
   const result = await run(larkBot, ['im', '+chat-list', '--json'], 60_000)
   const text = result.stdout || result.stderr
   let payload
-  try { payload = JSON.parse(text.slice(text.indexOf('{'))) } catch {
+  try {
+    payload = JSON.parse(text.slice(text.indexOf('{')))
+  } catch {
     return { ok: false, chats: [], error: text.slice(0, 400) || '输出不是 JSON' }
   }
   if (payload.ok === false) {
@@ -925,17 +1121,21 @@ async function listFeishuChats() {
   // Shape seen from lark-cli 1.0.90: { ok: true, data: { chats: [{ chat_id, name }] } }.
   // Accept the other obvious placements too so an upgrade cannot silently empty the list.
   const candidates = [
-    payload.data?.chats, payload.data?.items, payload.items, payload.chats,
-    payload.data, payload.result?.chats,
+    payload.data?.chats,
+    payload.data?.items,
+    payload.items,
+    payload.chats,
+    payload.data,
+    payload.result?.chats,
   ]
   const list = candidates.find(Array.isArray) ?? []
   const chats = list
-    .map(item => ({
+    .map((item) => ({
       chatId: item.chat_id ?? item.chatId ?? item.id ?? '',
       name: item.name ?? item.title ?? item.chat_name ?? '',
       members: item.user_count ?? item.member_count ?? null,
     }))
-    .filter(item => /^oc_[A-Za-z0-9]+$/.test(item.chatId))
+    .filter((item) => /^oc_[A-Za-z0-9]+$/.test(item.chatId))
   return { ok: true, chats, next: payload.page_token ?? payload.data?.page_token ?? null }
 }
 
@@ -966,7 +1166,8 @@ const FEISHU_REQUIRED_SCOPES = [
 const FEISHU_REQUIRED_EVENTS = ['im.message.receive_v1']
 
 const FEISHU_ERROR_HINTS = {
-  230027: '机器人缺权限：到飞书开放平台「权限管理」加上 im:message:readonly 与 im:message.group_msg，再「创建版本并发布」，管理员审批后才生效',
+  230027:
+    '机器人缺权限：到飞书开放平台「权限管理」加上 im:message:readonly 与 im:message.group_msg，再「创建版本并发布」，管理员审批后才生效',
   99991672: '应用未开通或已停用',
   230013: '机器人不在该群里：把应用加进这个群',
   99991663: '应用凭证无效：App ID / App Secret 需要重新配置',
@@ -980,36 +1181,70 @@ async function probeFeishu() {
   try {
     const shown = await run(larkBot, ['config', 'show'], 30_000)
     appId = /"appId":\s*"([^"]+)"/.exec(shown.stdout || '')?.[1] ?? null
-  } catch { /* ignore */ }
+  } catch {
+    /* ignore */
+  }
 
   const listed = await run(larkBot, ['im', '+chat-list', '--json'], 60_000)
   let payload
-  try { payload = JSON.parse((listed.stdout || listed.stderr).slice((listed.stdout || listed.stderr).indexOf('{'))) } catch {
-    return { ok: false, botOk: false, historyOk: false, appId, error: (listed.stdout || listed.stderr).slice(0, 300) }
+  try {
+    payload = JSON.parse(
+      (listed.stdout || listed.stderr).slice((listed.stdout || listed.stderr).indexOf('{')),
+    )
+  } catch {
+    return {
+      ok: false,
+      botOk: false,
+      historyOk: false,
+      appId,
+      error: (listed.stdout || listed.stderr).slice(0, 300),
+    }
   }
   if (payload.ok === false) {
     const error = payload.error ?? {}
     return {
-      ok: false, botOk: false, historyOk: false, appId,
-      code: error.code ?? null, error: error.message ?? 'list chats failed',
+      ok: false,
+      botOk: false,
+      historyOk: false,
+      appId,
+      code: error.code ?? null,
+      error: error.message ?? 'list chats failed',
       hint: FEISHU_ERROR_HINTS[error.code] ?? error.hint ?? '',
     }
   }
   const chats = (payload.data?.chats ?? payload.data?.items ?? payload.items ?? [])
-    .map(item => item.chat_id ?? item.chatId).filter(Boolean)
-  if (!chats.length) return { ok: true, botOk: true, historyOk: null, appId, chats: 0, note: '机器人还没加入任何群' }
+    .map((item) => item.chat_id ?? item.chatId)
+    .filter(Boolean)
+  if (!chats.length)
+    return { ok: true, botOk: true, historyOk: null, appId, chats: 0, note: '机器人还没加入任何群' }
 
   // One-message history read: the same endpoint 补收 uses.
-  const probe = await run(larkBot, ['api', 'GET', '/open-apis/im/v1/messages', '--params',
-    JSON.stringify({ container_id_type: 'chat', container_id: chats[0], page_size: 1 })], 60_000)
+  const probe = await run(
+    larkBot,
+    [
+      'api',
+      'GET',
+      '/open-apis/im/v1/messages',
+      '--params',
+      JSON.stringify({ container_id_type: 'chat', container_id: chats[0], page_size: 1 }),
+    ],
+    60_000,
+  )
   let history
-  try { history = JSON.parse((probe.stdout || probe.stderr).slice((probe.stdout || probe.stderr).indexOf('{'))) } catch {
+  try {
+    history = JSON.parse((probe.stdout || probe.stderr).slice((probe.stdout || probe.stderr).indexOf('{')))
+  } catch {
     history = { ok: false }
   }
   const code = history.error?.code ?? null
   return {
-    ok: Boolean(history.ok), botOk: true, historyOk: Boolean(history.ok), appId, chats: chats.length,
-    code, error: history.error?.message ?? (history.ok ? '' : 'history read failed'),
+    ok: Boolean(history.ok),
+    botOk: true,
+    historyOk: Boolean(history.ok),
+    appId,
+    chats: chats.length,
+    code,
+    error: history.error?.message ?? (history.ok ? '' : 'history read failed'),
     hint: code ? (FEISHU_ERROR_HINTS[code] ?? history.error?.hint ?? '') : '',
     requiredScopes: FEISHU_REQUIRED_SCOPES,
     requiredEvents: FEISHU_REQUIRED_EVENTS,
@@ -1029,40 +1264,47 @@ function sweepStrayFlows() {
     try {
       execFileSync('pkill', ['-f', pattern], { stdio: 'ignore' })
       killed.push(pattern)
-    } catch { /* nothing matched, which is the normal case */ }
+    } catch {
+      /* nothing matched, which is the normal case */
+    }
   }
   return killed
 }
 
 async function overview() {
-  const names = list(PROFILES).filter(entry => entry.isDirectory()).map(entry => entry.name).sort()
+  const names = list(PROFILES)
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+    .sort()
   // Health checks are independent HTTP calls: run them together instead of one by one.
-  const profiles = await Promise.all(names.map(async name => {
-    const overlay = readOverlay(name)
-    const project = readProject(name)
-    const pkg = readProfilePackage(name)
-    const found = panelToken(overlay.port)
-    // A profile dir without project.json is a half-deleted leftover, not a deployment.
-    const orphan = !existsSync(join(PROJECTS, name, 'project.json'))
-    return {
-      name,
-      alias: project.alias ?? null,
-      orphan,
-      port: overlay.port,
-      panelUrl: found ? `http://127.0.0.1:${overlay.port}/?token=${found.token}` : null,
-      feishu: overlay.feishu === true,
-      repo: project.repo ?? null,
-      branch: project.branch ?? null,
-      allow: project.allow ?? null,
-      baseClone: project.clone ?? null,
-      model: project.model ?? null,
-      plugins: Object.keys(pkg.dependencies).length,
-      bundles: pkg.bundles.length,
-      health: orphan
-        ? { state: 'orphan', detail: '缺少 project.json：像是删除只完成了一半，删掉它重新创建即可' }
-        : await health(overlay.port, found),
-    }
-  }))
+  const profiles = await Promise.all(
+    names.map(async (name) => {
+      const overlay = readOverlay(name)
+      const project = readProject(name)
+      const pkg = readProfilePackage(name)
+      const found = panelToken(overlay.port)
+      // A profile dir without project.json is a half-deleted leftover, not a deployment.
+      const orphan = !existsSync(join(PROJECTS, name, 'project.json'))
+      return {
+        name,
+        alias: project.alias ?? null,
+        orphan,
+        port: overlay.port,
+        panelUrl: found ? `http://127.0.0.1:${overlay.port}/?token=${found.token}` : null,
+        feishu: overlay.feishu === true,
+        repo: project.repo ?? null,
+        branch: project.branch ?? null,
+        allow: project.allow ?? null,
+        baseClone: project.clone ?? null,
+        model: project.model ?? null,
+        plugins: Object.keys(pkg.dependencies).length,
+        bundles: pkg.bundles.length,
+        health: orphan
+          ? { state: 'orphan', detail: '缺少 project.json：像是删除只完成了一半，删掉它重新创建即可' }
+          : await health(overlay.port, found),
+      }
+    }),
+  )
   return {
     runtime: RUNTIME,
     port: PORT,
@@ -1075,7 +1317,7 @@ async function overview() {
 
 /** Runs a command and streams its output chunks, so long steps can report progress. */
 function runStreaming(command, args, timeoutMs, extraEnv, onChunk) {
-  return new Promise(resolve => {
+  return new Promise((resolve) => {
     const child = spawn(command, args, { env: { ...CHILD_ENV, ...extraEnv } })
     let stdout = ''
     let stderr = ''
@@ -1083,27 +1325,36 @@ function runStreaming(command, args, timeoutMs, extraEnv, onChunk) {
     const timer = setTimeout(() => {
       if (settled) return
       settled = true
-      try { child.kill('SIGTERM') } catch { /* gone */ }
-      resolve({ ok: false, code: -1, stdout, stderr: `${stderr}\n[超时 ${Math.round(timeoutMs / 60000)} 分钟]` })
+      try {
+        child.kill('SIGTERM')
+      } catch {
+        /* gone */
+      }
+      resolve({
+        ok: false,
+        code: -1,
+        stdout,
+        stderr: `${stderr}\n[超时 ${Math.round(timeoutMs / 60000)} 分钟]`,
+      })
     }, timeoutMs)
-    const collect = chunk => {
+    const collect = (chunk) => {
       const text = chunk.toString()
       stdout += text
       onChunk?.(text)
     }
     child.stdout.on('data', collect)
-    child.stderr.on('data', chunk => {
+    child.stderr.on('data', (chunk) => {
       const text = chunk.toString()
       stderr += text
       onChunk?.(text)
     })
-    child.on('error', error => {
+    child.on('error', (error) => {
       if (settled) return
       settled = true
       clearTimeout(timer)
       resolve({ ok: false, code: -1, stdout, stderr: String(error?.message ?? error) })
     })
-    child.on('exit', code => {
+    child.on('exit', (code) => {
       if (settled) return
       settled = true
       clearTimeout(timer)
@@ -1122,21 +1373,31 @@ const createJobs = new Map()
 function startCreateProfile(body) {
   const id = randomBytes(6).toString('hex')
   const job = {
-    id, name: String(body.name ?? ''), status: 'running', steps: [], log: '',
-    startedAt: new Date().toISOString(), error: null, result: null,
+    id,
+    name: String(body.name ?? ''),
+    status: 'running',
+    steps: [],
+    log: '',
+    startedAt: new Date().toISOString(),
+    error: null,
+    result: null,
   }
   createJobs.set(id, job)
   // Keep the registry small; finished jobs are only interesting for a few minutes.
-  setTimeout(() => { if (createJobs.size > 20) createJobs.delete(id) }, 30 * 60_000)
+  setTimeout(() => {
+    if (createJobs.size > 20) createJobs.delete(id)
+  }, 30 * 60_000)
   ;(async () => {
     try {
       job.result = await createProfile(body, job)
       job.status = 'done'
-      job.steps.forEach(step => { if (step.status !== 'failed') step.status = 'done' })
+      job.steps.forEach((step) => {
+        if (step.status !== 'failed') step.status = 'done'
+      })
     } catch (error) {
       job.status = 'failed'
       job.error = error.message
-      const active = job.steps.find(step => step.status === 'active')
+      const active = job.steps.find((step) => step.status === 'active')
       if (active) active.status = 'failed'
     } finally {
       job.finishedAt = new Date().toISOString()
@@ -1149,49 +1410,69 @@ function readCreateJob(id) {
   const job = createJobs.get(id)
   if (!job) return { status: 'unknown' }
   return {
-    id: job.id, name: job.name, status: job.status,
-    steps: job.steps.map(step => ({ key: step.key, title: step.title, status: step.status })),
-    log: job.log.slice(-6000), error: job.error, result: job.result,
-    startedAt: job.startedAt, finishedAt: job.finishedAt ?? null,
+    id: job.id,
+    name: job.name,
+    status: job.status,
+    steps: job.steps.map((step) => ({ key: step.key, title: step.title, status: step.status })),
+    log: job.log.slice(-6000),
+    error: job.error,
+    result: job.result,
+    startedAt: job.startedAt,
+    finishedAt: job.finishedAt ?? null,
   }
 }
 
 /** Records one progress step on a job (no-op when creation is not being watched). */
 function reportStep(job, key, title) {
   if (!job) return
-  const active = job.steps.find(step => step.status === 'active')
+  const active = job.steps.find((step) => step.status === 'active')
   if (active) active.status = 'done'
   job.steps.push({ key, title, status: 'active' })
 }
 
 async function createProfile(body, job) {
   const name = String(body.name ?? '').trim()
-  const alias = String(body.alias ?? '').trim().slice(0, 60) || null
+  const alias =
+    String(body.alias ?? '')
+      .trim()
+      .slice(0, 60) || null
   const port = Number(body.port)
   const repo = String(body.repo ?? '').trim()
   const branch = String(body.branch ?? '').trim() || 'HEAD'
   const allow = String(body.allow ?? '').trim() || repo.split('/')[0] || ''
   // Core entries (the bundle) are installed by new-project itself; never pass them twice.
-  const coreNames = new Set(listDownloaded(RUNTIME).filter(item => item.core).map(item => item.name))
-  const plugins = (Array.isArray(body.plugins) ? body.plugins.map(String) : [])
-    .filter(spec => !coreNames.has(specName(spec)))
+  const coreNames = new Set(
+    listDownloaded(RUNTIME)
+      .filter((item) => item.core)
+      .map((item) => item.name),
+  )
+  const plugins = (Array.isArray(body.plugins) ? body.plugins.map(String) : []).filter(
+    (spec) => !coreNames.has(specName(spec)),
+  )
   const provider = body.provider ? String(body.provider) : ''
   const model = body.model ? String(body.model) : ''
-  if (!/^[a-z][a-z0-9-]*$/.test(name)) throw new Error('profile 名只能是「小写字母开头 + 小写字母/数字/横线」')
-  if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('端口需要 1024-65535 之间的整数')
+  if (!/^[a-z][a-z0-9-]*$/.test(name))
+    throw new Error('profile 名只能是「小写字母开头 + 小写字母/数字/横线」')
+  if (!Number.isInteger(port) || port < 1024 || port > 65535)
+    throw new Error('端口需要 1024-65535 之间的整数')
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) throw new Error('仓库要写成 owner/name')
   if (existsSync(join(PROFILES, name))) throw new Error(`profile ${name} 已存在`)
   reportStep(job, 'validate', '校验参数与作用域')
 
   // Only plugins that are already in the local store may be installed into a profile.
-  const available = new Set(listDownloaded(RUNTIME).map(item => item.name))
-  const missing = plugins.filter(spec => !available.has(specName(spec)))
-  if (missing.length) throw new Error(`这些插件还没下载，请先在「插件 → 已下载」里添加：${missing.join('、')}`)
+  const available = new Set(listDownloaded(RUNTIME).map((item) => item.name))
+  const missing = plugins.filter((spec) => !available.has(specName(spec)))
+  if (missing.length)
+    throw new Error(`这些插件还没下载，请先在「插件 → 已下载」里添加：${missing.join('、')}`)
 
   // The bot identity is global, so the repository is what keeps two profiles apart.
-  const owners = (existsSync(PROJECTS)
-    ? readdirSync(PROJECTS, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => entry.name)
-    : []).filter(other => readProject(other).repo === repo)
+  const owners = (
+    existsSync(PROJECTS)
+      ? readdirSync(PROJECTS, { withFileTypes: true })
+          .filter((entry) => entry.isDirectory())
+          .map((entry) => entry.name)
+      : []
+  ).filter((other) => readProject(other).repo === repo)
   if (owners.length) {
     throw new Error(`仓库 ${repo} 已被 ${owners.join('、')} 使用；一个仓库只能对应一个 profile`)
   }
@@ -1209,17 +1490,21 @@ async function createProfile(body, job) {
 
   // The port is part of the scope too: two profiles on one port must never happen.
   const existingNames = existsSync(PROJECTS)
-    ? readdirSync(PROJECTS, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => entry.name)
+    ? readdirSync(PROJECTS, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => entry.name)
     : []
-  const portOwners = existingNames.filter(other => readOverlay(other).port === port)
+  const portOwners = existingNames.filter((other) => readOverlay(other).port === port)
   if (portOwners.length) throw new Error(`端口 ${port} 已被 ${portOwners.join('、')} 使用，请换一个`)
   if (isPortListening(port)) throw new Error(`端口 ${port} 已被别的进程占用`)
 
   reportStep(job, 'new-project', 'new-project 开始执行')
   const result = await runStreaming(
-    join(PATHS.bin, 'new-project'), [name, String(port), repo, branch], 15 * 60_000,
+    join(PATHS.bin, 'new-project'),
+    [name, String(port), repo, branch],
+    15 * 60_000,
     { PLUGINS: plugins.join(' '), CLONE_DIR: cloneDir, ALLOW: allow },
-    chunk => {
+    (chunk) => {
       if (!job) return
       job.log = (job.log + chunk).slice(-40000)
       const section = /^==\s*(\d+)\.\s*(.+?)\s*==\s*$/gm
@@ -1227,7 +1512,8 @@ async function createProfile(body, job) {
       while ((match = section.exec(chunk)) !== null) {
         reportStep(job, `s${match[1]}`, `${match[1]}. ${match[2]}`)
       }
-    })
+    },
+  )
   if (!result.ok) {
     // Roll back: a half-provisioned profile would otherwise linger in the UI forever.
     await discardProfile(name)
@@ -1237,10 +1523,24 @@ async function createProfile(body, job) {
   // Metadata for this app, the allowlist choice, and an optional per-profile model.
   reportStep(job, 'metadata', '写入 profile 元数据')
   mkdirSync(join(PROJECTS, name), { recursive: true })
-  writeFileSync(join(PROJECTS, name, 'project.json'), JSON.stringify({
-    alias, repo, branch, allow, clone: cloneDir, createdBy: 'profile-manager',
-    plugins, model: provider && model ? { provider, model } : null, createdAt: new Date().toISOString(),
-  }, null, 2))
+  writeFileSync(
+    join(PROJECTS, name, 'project.json'),
+    JSON.stringify(
+      {
+        alias,
+        repo,
+        branch,
+        allow,
+        clone: cloneDir,
+        createdBy: 'profile-manager',
+        plugins,
+        model: provider && model ? { provider, model } : null,
+        createdAt: new Date().toISOString(),
+      },
+      null,
+      2,
+    ),
+  )
   if (provider && model) {
     reportStep(job, 'model', `应用模型 ${provider} / ${model}`)
     writeProfileModel(RUNTIME, name, provider, model)
@@ -1256,19 +1556,33 @@ async function discardProfile(name) {
   try {
     const overlay = readOverlay(name)
     if (overlay.port) {
-      run('python3', [
-        join(PATHS.root, 'bundles', 'dsh-superagent', 'scripts', 'dsh-superagent'),
-        '--profile', name, '--url', `http://127.0.0.1:${overlay.port}`, 'stop',
-      ], 60_000).catch(() => {})
+      run(
+        'python3',
+        [
+          join(PATHS.root, 'bundles', 'dsh-superagent', 'scripts', 'dsh-superagent'),
+          '--profile',
+          name,
+          '--url',
+          `http://127.0.0.1:${overlay.port}`,
+          'stop',
+        ],
+        60_000,
+      ).catch(() => {})
     }
-  } catch { /* overlay may not exist yet */ }
+  } catch {
+    /* overlay may not exist yet */
+  }
   for (const target of [
     join(PROFILES, name),
     join(PROJECTS, name),
     join(PATHS.bin, `superagent-cli-${name}`),
     join(PATHS.bin, `superagent-service-${name}`),
   ]) {
-    try { await rm(target, { recursive: true, force: true }) } catch { /* best effort */ }
+    try {
+      await rm(target, { recursive: true, force: true })
+    } catch {
+      /* best effort */
+    }
   }
 }
 
@@ -1277,25 +1591,40 @@ function pruneLogs(keep = 30) {
   try {
     if (!existsSync(LOGS)) return 0
     const files = readdirSync(LOGS)
-      .filter(name => name.endsWith('.log'))
-      .map(name => ({ name, at: statSync(join(LOGS, name)).mtimeMs }))
+      .filter((name) => name.endsWith('.log'))
+      .map((name) => ({ name, at: statSync(join(LOGS, name)).mtimeMs }))
       .sort((a, b) => b.at - a.at)
     let removed = 0
     for (const file of files.slice(keep)) {
-      try { rmSync(join(LOGS, file.name), { force: true }); removed++ } catch { /* ignore */ }
+      try {
+        rmSync(join(LOGS, file.name), { force: true })
+        removed++
+      } catch {
+        /* ignore */
+      }
     }
     return removed
-  } catch { return 0 }
+  } catch {
+    return 0
+  }
 }
 
 async function serviceAction(name, action) {
   if (!['start', 'stop', 'restart', 'status'].includes(action)) throw new Error('unknown action')
   const overlay = readOverlay(name)
   if (!overlay.port) throw new Error('这台设备的 machine 覆盖层里没有端口')
-  const result = await run('python3', [
-    join(PATHS.root, 'bundles', 'dsh-superagent', 'scripts', 'dsh-superagent'),
-    '--profile', name, '--url', `http://127.0.0.1:${overlay.port}`, action,
-  ], 6 * 60_000)
+  const result = await run(
+    'python3',
+    [
+      join(PATHS.root, 'bundles', 'dsh-superagent', 'scripts', 'dsh-superagent'),
+      '--profile',
+      name,
+      '--url',
+      `http://127.0.0.1:${overlay.port}`,
+      action,
+    ],
+    6 * 60_000,
+  )
   const output = (result.stdout || result.stderr).slice(-4000)
   if (result.ok) return { action, ok: true, output }
 
@@ -1306,7 +1635,7 @@ async function serviceAction(name, action) {
   const deadline = Date.now() + 45_000
   let state = await health(overlay.port)
   while (Date.now() < deadline && !desired.includes(state.state)) {
-    await new Promise(resolve => setTimeout(resolve, 2000))
+    await new Promise((resolve) => setTimeout(resolve, 2000))
     state = await health(overlay.port)
   }
   if (desired.includes(state.state)) {
@@ -1324,14 +1653,19 @@ async function syncPlugins(name, reference) {
     source = reference
     specs = Object.entries(ref.dependencies)
       .filter(([dep]) => dep !== 'dsh-superagent')
-      .map(([dep, version]) => (String(version).startsWith('link:') ? `link:${String(version).slice(5)}` : `${dep}@${version}`))
+      .map(([dep, version]) =>
+        String(version).startsWith('link:') ? `link:${String(version).slice(5)}` : `${dep}@${version}`,
+      )
   } else {
     source = 'downloaded'
-    specs = listDownloaded(RUNTIME).map(item => item.spec)
+    specs = listDownloaded(RUNTIME).map((item) => item.spec)
   }
   if (!specs.length) throw new Error(reference ? `${reference} 没有可同步的插件` : '还没有已下载的插件')
-  const result = await run(join(PATHS.dsh, 'bin', 'dsh'),
-    ['plugin', '--profile', name, 'add', ...specs], 10 * 60_000)
+  const result = await run(
+    join(PATHS.dsh, 'bin', 'dsh'),
+    ['plugin', '--profile', name, 'add', ...specs],
+    10 * 60_000,
+  )
   return { source, specs, ok: result.ok, output: (result.stdout || result.stderr).slice(-4000) }
 }
 
@@ -1344,7 +1678,10 @@ async function removeProfile(name, confirm) {
   const archive = join(PATHS.archive, `${name}-${stamp}`)
   mkdirSync(archive, { recursive: true })
   // Distinct targets: two `mv` into the same name would nest one inside the other.
-  for (const [source, target] of [[join(PROJECTS, name), 'project'], [join(PROFILES, name), 'profile']]) {
+  for (const [source, target] of [
+    [join(PROJECTS, name), 'project'],
+    [join(PROFILES, name), 'profile'],
+  ]) {
     if (!existsSync(source)) continue
     const result = await run('mv', [source, join(archive, target)])
     if (!result.ok) {
@@ -1355,7 +1692,10 @@ async function removeProfile(name, confirm) {
     // synchronous recursive remove would freeze the server (the UI stops loading).
     if (existsSync(source)) await rm(source, { recursive: true, force: true })
   }
-  for (const wrapper of [join(PATHS.bin, `superagent-cli-${name}`), join(PATHS.bin, `superagent-service-${name}`)]) {
+  for (const wrapper of [
+    join(PATHS.bin, `superagent-cli-${name}`),
+    join(PATHS.bin, `superagent-service-${name}`),
+  ]) {
     if (existsSync(wrapper)) rmSync(wrapper, { force: true })
   }
   return { archived: archive }
@@ -1369,7 +1709,12 @@ async function checkGithubRepo(repo) {
   }
   const ghAgent = join(PATHS.bin, 'gh-agent')
   if (!existsSync(ghAgent)) return { ok: false, push: false, repo: clean, detail: 'gh-agent 未安装' }
-  const result = await run(ghAgent, ['api', `repos/${clean}`, '--jq', '.permissions.push'], 20_000, proxyEnv())
+  const result = await run(
+    ghAgent,
+    ['api', `repos/${clean}`, '--jq', '.permissions.push'],
+    20_000,
+    proxyEnv(),
+  )
   const push = result.ok && result.stdout === 'true'
   const detail = push
     ? '机器人具备该仓库的写权限'
@@ -1386,12 +1731,18 @@ function saveProfileModel(name, provider, model) {
   const project = readProject(name)
   if (!p && !m) {
     clearProfileModel(RUNTIME, name)
-    writeFileSync(join(PROJECTS, name, 'project.json'), JSON.stringify({ ...project, model: null }, null, 2) + '\n')
+    writeFileSync(
+      join(PROJECTS, name, 'project.json'),
+      JSON.stringify({ ...project, model: null }, null, 2) + '\n',
+    )
     return { saved: true, model: null }
   }
   if (!p || !m) throw new Error('单独指定模型时，provider 和 model 都要填')
   writeProfileModel(RUNTIME, name, p, m)
-  writeFileSync(join(PROJECTS, name, 'project.json'), JSON.stringify({ ...project, model: { provider: p, model: m } }, null, 2) + '\n')
+  writeFileSync(
+    join(PROJECTS, name, 'project.json'),
+    JSON.stringify({ ...project, model: { provider: p, model: m } }, null, 2) + '\n',
+  )
   return { saved: true, model: { provider: p, model: m } }
 }
 
@@ -1399,7 +1750,10 @@ function saveProfileModel(name, provider, model) {
 function saveProfileAlias(name, alias) {
   const dir = join(PROJECTS, name)
   if (!existsSync(dir)) throw new Error(`profile ${name} 不存在`)
-  const value = String(alias ?? '').trim().slice(0, 60) || null
+  const value =
+    String(alias ?? '')
+      .trim()
+      .slice(0, 60) || null
   const project = readProject(name)
   writeFileSync(join(dir, 'project.json'), JSON.stringify({ ...project, alias: value }, null, 2) + '\n')
   return { saved: true, name, alias: value }
@@ -1409,7 +1763,7 @@ function saveProfileAlias(name, alias) {
 async function pruneArchive(days = 7) {
   const maxAgeDays = Math.max(0, Number(days) || 7)
   const cutoff = Date.now() - maxAgeDays * 86_400_000
-  const entries = list(PATHS.archive).filter(entry => entry.isDirectory())
+  const entries = list(PATHS.archive).filter((entry) => entry.isDirectory())
   let removed = 0
   let kept = 0
   for (const entry of entries) {
@@ -1421,8 +1775,9 @@ async function pruneArchive(days = 7) {
       } else {
         kept++
       }
-    } catch { kept++ }
+    } catch {
+      kept++
+    }
   }
   return { removed, kept, days: maxAgeDays }
 }
-
