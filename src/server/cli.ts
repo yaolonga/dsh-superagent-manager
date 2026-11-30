@@ -15,10 +15,10 @@ import { join } from 'node:path'
 import { layout, resolveRuntimeRoot } from './infra/config.js'
 import { IS_WIN_HOST, RUNTIME_HOME, rtExists, rtReadText, rtWriteText, WSL_INFO } from './infra/runtime.js'
 
-const HELP = `dsh-profile-manager — 管理 DeepSeek Harness profile 的本地 Web 应用
+const HELP = `dsh-superagent-manager — 管理 DeepSeek Harness profile 的本地 Web 应用
 
 用法:
-  dsh-profile-manager [选项]
+  dsh-superagent-manager [选项]
 
 选项:
   -p, --port <n>       监听端口（默认 3090，也可用 PORT）

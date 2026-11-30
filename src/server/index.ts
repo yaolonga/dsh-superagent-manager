@@ -487,7 +487,7 @@ process.on('uncaughtException', (error) => {
 })
 
 server.listen(PORT, '127.0.0.1', () => {
-  console.log(`dsh-profile-manager: http://127.0.0.1:${PORT}/?token=${TOKEN}`)
+  console.log(`dsh-superagent-manager: http://127.0.0.1:${PORT}/?token=${TOKEN}`)
   console.log(`runtime: ${RUNTIME}`)
   console.log(`web: ${WEB_DIR}`)
   const pruned = pruneLogs()

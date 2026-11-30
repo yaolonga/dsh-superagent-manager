@@ -20,7 +20,7 @@ describe('RuntimeAdapter', () => {
   })
 
   it('leaves already-Windows paths untouched', () => {
-    const winPath = 'H:\\projects\\AI\\dsh-profile-manager'
+    const winPath = 'H:\\projects\\AI\\dsh-superagent-manager'
     expect(toHostPath(winPath)).toBe(winPath)
   })
 })
