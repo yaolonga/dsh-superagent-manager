@@ -2,12 +2,13 @@ import { posix } from 'node:path'
 import type { DownloadedPlugin, MarketItem, MarketResponse, ProviderConfig, ProvidersState } from '../../shared/types.js'
 import { layout } from '../infra/config.js'
 import { normalizeKey, readJson } from '../infra/dsh-client.js'
-import { gatewayProxy, run } from '../infra/exec.js'
+import { getProxyConfig, proxyEnv, run } from '../infra/exec.js'
 import { rtExists, rtMkdir, rtReadBuffer, rtReadText, rtWriteBuffer, rtWriteText } from '../infra/runtime.js'
 
 export const DEFAULT_MARKET_INDEX = 'https://cdn.jsdelivr.net/npm/dsh-plugin-catalog/index.json'
 
 const runtimeEnv = (root: string): Record<string, string> => ({
+  ...proxyEnv(),
   PATH: `${posix.join(layout(root).node, 'bin')}:/usr/local/bin:/usr/bin:/bin`,
 })
 
@@ -237,21 +238,22 @@ const MARKET_TTL_MS = 10 * 60_000
 async function fetchIndex(url: string): Promise<any[]> {
   const cached = marketCache.get(url)
   if (cached && Date.now() - cached.at < MARKET_TTL_MS) return cached.plugins
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), 30_000)
+  const proxy = getProxyConfig().effective
   let text: string
-  try {
-    const response = await fetch(url, { signal: controller.signal, headers: { accept: 'application/json' } })
-    if (!response.ok) throw new Error(`HTTP ${response.status}`)
-    text = await response.text()
-  } catch (directError) {
-    const proxy = gatewayProxy()
-    if (!proxy) throw directError
+  if (proxy) {
     const res = await run('curl', ['-fsSL', '--max-time', '40', '-x', proxy, url], 45_000, {}, undefined, 128 * 1024 * 1024)
     if (!res.ok) throw new Error(res.stderr || 'curl proxy fetch failed')
     text = res.stdout
-  } finally {
-    clearTimeout(timer)
+  } else {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 30_000)
+    try {
+      const response = await fetch(url, { signal: controller.signal, headers: { accept: 'application/json' } })
+      if (!response.ok) throw new Error(`HTTP ${response.status}`)
+      text = await response.text()
+    } finally {
+      clearTimeout(timer)
+    }
   }
   const document = JSON.parse(text)
   const plugins = Array.isArray(document?.plugins) ? document.plugins : []
