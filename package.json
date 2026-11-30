@@ -11,8 +11,14 @@
     "scripts/",
     "templates/",
     "README.md",
+    "README.zh-CN.md",
+    "LICENSE",
     "DESIGN.md"
   ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/yaolonga/dsh-superagent-manager.git"
+  },
   "engines": {
     "node": ">=20.11"
   },
