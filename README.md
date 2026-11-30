@@ -10,7 +10,7 @@
 
 面向 **ds-superagent 原型（DeepSeek Harness SuperAgent）** 的跨平台本地 Web 多项目管理控制台。
 
-它专注于解决 **单个开发/运维环境同时跑多个 SuperAgent 项目** 的痛点：通过可视化界面**一键创建和管理多个独立 profile**，大幅**简化 SuperAgent 的 GitHub 与飞书配置**（机器人授权、仓库/飞书群绑定、允许名单、作用域防冲突），并统一维护公共插件库、共享模型 provider、环境体检与基于 GitHub Releases 的底座更新。
+它专注于解决 **单个开发/运维环境同时跑多个 SuperAgent 项目** 的痛点：通过可视化界面**一键创建和管理多个独立 profile**，大幅**简化 SuperAgent 的 GitHub 与飞书配置**（机器人授权、仓库/飞书群绑定、允许名单、作用域防冲突），并支持**插件库与模型 Provider 一次维护、多 profile 共享同步**，配合环境体检与基于 GitHub Releases 的底座更新。
 
 > **定位说明**：`dsh-superagent-manager` 是单用户本地运维控制台，只监听 `127.0.0.1`。它负责编排、隔离与可视化配置，不重造 DSH / SuperAgent 自身概念，底层运行语义仍完全由 DSH 与 SuperAgent 原型承担。
 
@@ -25,13 +25,13 @@
 - **大幅简化 SuperAgent 配置（GitHub / 飞书）**
   - **GitHub 一键接入**：可视化完成机器人账号登录（浏览器 Device Flow 授权或 PAT，独立隔离在 `gh-agent` 配置目录中），自动校验目标仓库写权限，表单式配置仓库、分支与允许名单。
   - **飞书快速配置**：统一维护全局飞书机器人身份（写入前自动预校验凭据有效性，并在初始化前备份/回滚 `.enc` 密钥文件）；单 profile 表单勾选启用飞书来源、选择/填写群 `chat_id`、接收策略（仅 `@` / 全部）与名单同步群（`syncChat`），免去手写复杂 YAML 补丁。
-- **公共插件库**
+- **公共插件库（多 Profile 同步）**
   - 支持接入 DSH 插件市场索引检索下载（默认内置索引涵盖 7,000+ 插件）。
   - 支持 `npm` 包名、本地 `link:` 目录以及直接上传 `.zip` / `.tar.gz` 压缩包（纯 Node 解压，内置路径穿越拦截与体积上限保护）。
-  - 创建 profile 时直接勾选预装，后续可按需显式同步到指定 profile（不静默重启服务）。
-- **共享模型与 Provider 管理**
+  - 公共库一次下载维护，创建 profile 时可直接勾选预装，也可随时**同步到多个已有 profile**（不静默重启服务，按需重启生效）。
+- **共享模型与 Provider 管理（多 Profile 同步）**
   - 在 `models.patch.yml` 统一维护 `openai-completions`、`openai-responses`、`anthropic-messages` 三类 provider，API Key 独立保存在 `env.local`（`0600` 权限）。
-  - 支持携带密钥拉取远端 `/models` 模型列表；所有 profile 默认继承共享模型，也支持为单个 profile 单独指定模型。
+  - 支持携带密钥拉取远端 `/models` 模型列表；**一次配置即在多 profile 间共享同步**，同时也支持为单个 profile 单独覆盖指定模型。
 - **环境体检与 GitHub Releases 更新**
   - 20+ 项并行健康检查：覆盖工具链、DSH 版本墙、机器人身份、模型密钥、磁盘与归档清理、工作区与会话目录一致性。
   - 统一通过 **GitHub Releases API** 检测管理台与 SuperAgent 底座更新；支持 `engines.dsh` 版本墙预检、构建失败自动回滚、一键回滚上一版，以及待重启横幅灰度生效。

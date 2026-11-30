@@ -10,7 +10,7 @@
 
 A cross-platform local web console for **multi-project management of the `ds-superagent` prototype (DeepSeek Harness SuperAgent)**.
 
-It focuses on running **multiple SuperAgent projects side by side** on one machine: visually **creating and managing multiple isolated profiles**, dramatically **simplifying GitHub and Feishu/Lark configuration** (bot authentication, repository/chat bindings, allowlists, and scope-conflict checks), and centrally managing shared plugins, model providers, health diagnostics, and GitHub Releases updates.
+It focuses on running **multiple SuperAgent projects side by side** on one machine: visually **creating and managing multiple isolated profiles**, dramatically **simplifying GitHub and Feishu/Lark configuration** (bot authentication, repository/chat bindings, allowlists, and scope-conflict checks), and **syncing plugins and model providers across multiple profiles** alongside health diagnostics and GitHub Releases updates.
 
 > **Scope**: `dsh-superagent-manager` is a single-user local operations console bound strictly to `127.0.0.1`. It handles orchestration, isolation, and visual configuration while delegating runtime semantics to DSH and the `ds-superagent` prototype.
 
@@ -25,13 +25,13 @@ It focuses on running **multiple SuperAgent projects side by side** on one machi
 - **Simplified SuperAgent Configuration (GitHub & Feishu / Lark)**
   - **Streamlined GitHub setup**: Authenticate the global bot account via browser Device Flow OAuth or PAT (isolated in `gh-agent`), automatically verify repository push permissions, and configure repository, branch, and allowlist via forms.
   - **Streamlined Feishu / Lark setup**: Manage global bot credentials with pre-validation and automatic `.enc` backup/rollback; enable Feishu per profile via forms to configure `chat_id`, listen mode (`@mentions` / all), and roster sync chat (`syncChat`) without hand-editing YAML patches.
-- **Shared Plugin Library**
+- **Shared Plugin Library (Multi-Profile Sync)**
   - Search and download plugins from DSH market indexes (default built-in index with 7,000+ plugins).
   - Supports `npm` specs, local `link:` paths, and direct `.zip` / `.tar.gz` uploads extracted in pure Node.js with path-traversal and size-cap protection.
-  - Pick plugins during profile creation or sync explicitly later without auto-restarting running services.
-- **Shared Model & Provider Management**
+  - Download once into the shared library, select during profile creation, or **sync across multiple existing profiles** without auto-restarting running services.
+- **Shared Model & Provider Management (Multi-Profile Sync)**
   - Centrally configure `openai-completions`, `openai-responses`, and `anthropic-messages` providers in `models.patch.yml`, with API keys stored separately in `env.local` (`0600`).
-  - Fetch remote model lists directly from provider `/models` endpoints; inherit the shared default model or override per profile.
+  - Fetch remote model lists directly from provider `/models` endpoints; **configure once and sync across profiles**, while still allowing per-profile model overrides.
 - **Environment Diagnostics & GitHub Releases Updates**
   - Parallel 20+ item health checks covering toolchains, DSH version walls, bot credentials, API keys, disk usage, archive pruning, and workspace/session consistency.
   - Unified **GitHub Releases API** update checker for both `dsh-superagent-manager` and the `dsh-superagent` bundle, with `engines.dsh` version-wall checks, automatic rollback on build failure, one-click rollback, and manual profile restart banners.
