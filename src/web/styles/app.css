@@ -796,6 +796,8 @@ pre {
   height: 32px;
   display: flex;
   align-items: center;
+  justify-content: flex-start;
+  text-align: left;
   gap: 6px;
   padding: 0 10px;
   border: 1px solid var(--dsw-alias-border-l3);
@@ -843,6 +845,8 @@ pre {
   height: 30px;
   display: flex;
   align-items: center;
+  justify-content: flex-start;
+  text-align: left;
   gap: 8px;
   padding: 0 8px;
   border: 0;

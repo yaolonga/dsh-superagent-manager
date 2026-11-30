@@ -20,6 +20,7 @@ import { rtReadText, rtStat, rtWriteText } from './infra/runtime.js'
 import {
   DEFAULT_MARKET_INDEX,
   catalogPath,
+  defaultApiKeyEnv,
   downloadPlugins,
   envHasKey,
   listDownloaded,
@@ -393,7 +394,13 @@ const server = createServer(async (req, res) => {
     }
     if (req.method === 'POST' && url.pathname === '/api/provider') {
       const input = await readBody(req)
-      const provider = input.provider ?? {}
+      const provider = { ...(input.provider ?? {}) }
+      const existing = readProviders(RUNTIME).providers.find((item) => item.name === provider.name)
+      const resolvedEnv =
+        String(provider.apiKeyEnv ?? '').trim() ||
+        existing?.apiKeyEnv ||
+        (provider.name ? defaultApiKeyEnv(String(provider.name)) : '')
+      if (resolvedEnv) provider.apiKeyEnv = resolvedEnv
       if (input.key && provider.apiKeyEnv) setProviderKey(RUNTIME, provider.apiKeyEnv, String(input.key))
       const providers = saveProvider(RUNTIME, provider)
       const restarted =

@@ -10,6 +10,17 @@ const API_TYPES = [
   { value: 'anthropic-messages', label: 'Anthropic Messages' },
 ]
 
+const autoApiKeyEnv = (name: string) => {
+  const cleaned = name
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+  if (!cleaned) return ''
+  const base = /^[0-9]/.test(cleaned) ? `PROVIDER_${cleaned}` : cleaned
+  return base.endsWith('_API_KEY') ? base : `${base}_API_KEY`
+}
+
 const restartNote = (result?: RestartSummary) => {
   const done = result?.restarted?.length ? `，已重启 ${result.restarted.join('、')}` : ''
   const skipped = result?.skipped?.length
@@ -110,9 +121,10 @@ export function ModelsPage({ overview, catalog, onToast, onConfirm, onReload }: 
     if (!draft) return
     setBusyModal(true)
     try {
+      const envName = draft.apiKeyEnv.trim() || autoApiKeyEnv(draft.name)
       const res = await client.fetchProviderModels({
         baseURL: draft.baseURL.trim(),
-        apiKeyEnv: draft.apiKeyEnv.trim(),
+        apiKeyEnv: envName,
         key: draft.key,
         api: draft.api,
       })
@@ -137,11 +149,12 @@ export function ModelsPage({ overview, catalog, onToast, onConfirm, onReload }: 
     if (!draft) return
     setBusyModal(true)
     try {
+      const envName = draft.apiKeyEnv.trim() || autoApiKeyEnv(draft.name)
       const provider = {
         name: draft.name.trim(),
         displayName: draft.displayName.trim() || draft.name.trim(),
         baseURL: draft.baseURL.trim(),
-        apiKeyEnv: draft.apiKeyEnv.trim(),
+        apiKeyEnv: envName,
         api: draft.api,
         models: [...new Set(draft.models.map((m) => m.trim()).filter(Boolean))],
       }
@@ -259,13 +272,13 @@ export function ModelsPage({ overview, catalog, onToast, onConfirm, onReload }: 
               </button>
             </div>
             <div className="modal-body">
-              <div className="form-grid">
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr', gap: 12 }}>
                 <div className="field">
                   <label>Provider ID（小写字母/数字/横线）</label>
                   <input
                     value={draft.name}
                     disabled={draft.mode === 'edit'}
-                    placeholder="my-provider"
+                    placeholder="例如：my-provider"
                     onChange={(e) => setDraft({ ...draft, name: e.target.value })}
                   />
                 </div>
@@ -273,7 +286,7 @@ export function ModelsPage({ overview, catalog, onToast, onConfirm, onReload }: 
                   <label>显示名称</label>
                   <input
                     value={draft.displayName}
-                    placeholder="My Provider"
+                    placeholder="例如：My Provider"
                     onChange={(e) => setDraft({ ...draft, displayName: e.target.value })}
                   />
                 </div>
@@ -294,19 +307,18 @@ export function ModelsPage({ overview, catalog, onToast, onConfirm, onReload }: 
                   />
                 </div>
                 <div className="field">
-                  <label>密钥环境变量名</label>
-                  <input
-                    value={draft.apiKeyEnv}
-                    placeholder="MY_PROVIDER_API_KEY"
-                    onChange={(e) => setDraft({ ...draft, apiKeyEnv: e.target.value })}
-                  />
-                </div>
-                <div className="field">
-                  <label>API Key（{draft.keyConfigured ? '已配置，留空则不修改' : '未配置'}）</label>
+                  <label>
+                    API Key（{draft.keyConfigured ? '已配置，留空则不修改' : '未配置'}）
+                    {draft.apiKeyEnv || autoApiKeyEnv(draft.name) ? (
+                      <span className="muted mono" style={{ marginLeft: 8, fontWeight: 400 }}>
+                        自动变量：{draft.apiKeyEnv || autoApiKeyEnv(draft.name)}
+                      </span>
+                    ) : null}
+                  </label>
                   <input
                     type="password"
                     value={draft.key}
-                    placeholder={draft.keyConfigured ? '已保存在 env.local，留空保持不变' : '写入 env.local'}
+                    placeholder={draft.keyConfigured ? '已保存在 env.local，留空保持不变' : '自动生成变量并写入 env.local'}
                     onChange={(e) => setDraft({ ...draft, key: e.target.value })}
                   />
                 </div>

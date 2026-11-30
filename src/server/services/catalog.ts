@@ -398,18 +398,50 @@ function renderProvider(provider: Partial<ProviderConfig>): string {
   return lines.join('\n')
 }
 
+export function defaultApiKeyEnv(name: string): string {
+  const cleaned = String(name ?? '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+  if (!cleaned) return 'PROVIDER_API_KEY'
+  const base = /^[0-9]/.test(cleaned) ? `PROVIDER_${cleaned}` : cleaned
+  return base.endsWith('_API_KEY') ? base : `${base}_API_KEY`
+}
+
+function initialModelsYaml(firstProvider: string, firstModel?: string): string {
+  const modelLine = firstModel ? `\n    model: ${firstModel}` : ''
+  return [
+    '# Shared model layer for every dsh-superagent profile on this machine.',
+    "# Applied after each profile layer by bin/dsh, so it wins over the profile's own copy.",
+    '- id: agent-default-model',
+    '  name: "@deepseek-ai/dsh-agent-default-model"',
+    '  config:',
+    `    provider: ${firstProvider}${modelLine}`,
+    '',
+    '- id: llm-pi-ai',
+    '  name: "@deepseek-ai/dsh-llm-pi-ai"',
+    '  config:',
+    '    providers:',
+    '',
+  ].join('\n')
+}
+
 export function saveProvider(runtime: string, provider: Partial<ProviderConfig>): ProvidersState {
-  const path = layout(runtime).modelsFile
-  const text = rtReadText(path)
-  if (!/^\s*providers:\s*$/m.test(text)) throw new Error('models.patch.yml 里没有 providers: 段')
   if (!/^[a-z0-9-]+$/.test(provider.name ?? '')) throw new Error('provider 名只能是小写字母、数字和横线')
   if (!provider.baseURL) throw new Error('baseURL 必填')
+
+  const path = layout(runtime).modelsFile
+  const firstModel = (provider.models ?? []).map(m => m.trim()).find(Boolean)
+  const text = rtExists(path) ? rtReadText(path) : initialModelsYaml(provider.name!, firstModel)
+  if (!/^\s*providers:\s*$/m.test(text)) throw new Error('models.patch.yml 里没有 providers: 段')
 
   const lines = text.split('\n')
   const section = providerSection(lines)
   if (!section) throw new Error('找不到 providers: 段')
   const existing = readProviders(runtime).providers.find(item => item.name === provider.name)
-  const rendered = renderProvider({ ...existing, ...provider }).split('\n')
+  const apiKeyEnv = provider.apiKeyEnv?.trim() || existing?.apiKeyEnv || defaultApiKeyEnv(provider.name!)
+  const rendered = renderProvider({ ...existing, ...provider, apiKeyEnv }).split('\n')
 
   const range = providerRange(lines, section, provider.name!)
   if (range) {
@@ -476,7 +508,9 @@ export function setProviderKey(runtime: string, envName: string, value: string) 
   const pattern = new RegExp(`^\\s*(?:export\\s+)?${envName}=.*$`, 'm')
   const next = pattern.test(existing)
     ? existing.replace(pattern, line)
-    : `${existing.replace(/\s*$/, '')}\n${line}\n`
+    : existing.trim()
+      ? `${existing.replace(/\s*$/, '')}\n${line}\n`
+      : `${line}\n`
   rtWriteText(path, next, 0o600)
   return { envName }
 }
