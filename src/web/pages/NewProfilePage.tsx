@@ -217,7 +217,7 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
         <div className="card-head">
           <h2>1 · 基本信息</h2>
         </div>
-        <div className="form-grid">
+        <div className="form-2col">
           <div className="field">
             <label>profile 名（英文 ID）</label>
             <input value={name} onChange={(e) => setName(e.target.value)} placeholder="my-project" />
@@ -227,31 +227,23 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
             <input value={alias} onChange={(e) => setAlias(e.target.value)} placeholder="例如：核心服务" />
           </div>
           <div className="field">
-            <label>端口</label>
-            <input value={port} onChange={(e) => setPort(e.target.value)} inputMode="numeric" />
-          </div>
-          <div className="field">
-            <label>仓库 owner/name</label>
-            <div className="row" style={{ gap: 6, flexWrap: 'nowrap' }}>
+            <label>GitHub 仓库（owner/name）</label>
+            <div className="row" style={{ gap: 8, flexWrap: 'nowrap' }}>
               <input
                 value={repo}
                 onChange={(e) => setRepo(e.target.value)}
                 placeholder="owner/repo"
                 style={{ flex: 1, minWidth: 0 }}
               />
-              <button type="button" disabled={checkingRepo} onClick={checkRepo}>
+              <button type="button" style={{ flex: 'none' }} disabled={checkingRepo} onClick={checkRepo}>
                 {checkingRepo ? '检查中…' : '检查写权限'}
               </button>
             </div>
             {repoCheck ? <div className="hint">{repoCheck}</div> : null}
           </div>
           <div className="field">
-            <label>基线分支</label>
-            <input
-              value={branch}
-              onChange={(e) => setBranch(e.target.value)}
-              placeholder="留空用仓库默认分支"
-            />
+            <label>端口</label>
+            <input value={port} onChange={(e) => setPort(e.target.value)} inputMode="numeric" />
           </div>
           <div className="field">
             <label>允许名单（GitHub 账号）</label>
@@ -262,6 +254,14 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
             />
           </div>
           <div className="field">
+            <label>基线分支</label>
+            <input
+              value={branch}
+              onChange={(e) => setBranch(e.target.value)}
+              placeholder="留空用仓库默认分支"
+            />
+          </div>
+          <div className="field span-2">
             <label>本地仓库目录（可选）</label>
             <input
               value={clone}
@@ -273,19 +273,17 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
       </div>
 
       <div className="card">
-        <div className="row" style={{ marginBottom: 10 }}>
-          <h2 style={{ margin: 0 }}>
-            插件{' '}
-            <span className="count">
-              已选 {picked.size} / {downloaded.length}
-            </span>
-          </h2>
-          <span style={{ flex: 1 }} />
+        <div className="card-head">
+          <h2>2 · 插件</h2>
+          <span className="tag" style={{ marginLeft: 8 }}>
+            已选 {picked.size} / {downloaded.length}
+          </span>
+          <span className="spacer" />
           <input
             value={pluginFilter}
             onChange={(e) => setPluginFilter(e.target.value)}
             placeholder="筛选"
-            style={{ width: 150 }}
+            style={{ width: 160 }}
           />
           <button type="button" onClick={() => setPicked(new Set(downloaded.map((i) => i.spec)))}>
             全选
@@ -339,7 +337,9 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
       </div>
 
       <div className="card">
-        <h2>模型</h2>
+        <div className="card-head">
+          <h2>3 · 模型</h2>
+        </div>
         <div className="row" style={{ marginBottom: 12 }}>
           <div className="seg">
             <button
@@ -364,7 +364,7 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
           </span>
         </div>
         {modelMode === 'custom' ? (
-          <div className="form-grid">
+          <div className="form-2col">
             <div className="field">
               <label>provider</label>
               <Dropdown

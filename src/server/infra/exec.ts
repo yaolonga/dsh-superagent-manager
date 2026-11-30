@@ -27,7 +27,7 @@ export const TOKEN = process.env.PM_TOKEN || randomBytes(18).toString('base64url
 
 export const RUNTIME_BASE_ENV: Record<string, string> = {
   DSH_HOME,
-  PATH: `${PATHS.bin}:${posix.join(PATHS.node, 'bin')}:${posix.join(PATHS.dsh, 'bin')}:/usr/local/bin:/usr/bin:/bin`,
+  PATH: `${PATHS.bin}:${posix.join(PATHS.node, 'bin')}:${posix.join(PATHS.dsh, 'bin')}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`,
 }
 
 export type RunResult = RtExecResult

@@ -10,7 +10,7 @@
 # behaves like the existing ones.
 set -euo pipefail
 BASE="@ROOT@"
-export PATH="$BASE/node/bin:$BASE/cli/bin:$BASE/bin:$PATH"
+export PATH="$BASE/node/bin:$BASE/cli/bin:$BASE/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 export DSH_HOME="@DSH_HOME@"
 
 PROFILE="${1:-}"; PORT="${2:-}"; REPO="${3:-}"; BRANCH="${4:-HEAD}"
@@ -109,11 +109,7 @@ mkdir -p "$(dirname "$CLONE")"
 if [ -d "$CLONE/.git" ]; then
   echo "  already present at $CLONE"
 else
-  GW=$(ip route | awk '/default/ {print $3; exit}')
-  git -c http.version=HTTP/1.1 clone "https://github.com/$REPO.git" "$CLONE" 2>&1 | sed 's/^/  /' || {
-    http_proxy="http://$GW:7897" https_proxy="http://$GW:7897" no_proxy=localhost,127.0.0.1 \
-      git -c http.version=HTTP/1.1 clone "https://github.com/$REPO.git" "$CLONE" 2>&1 | sed 's/^/  /'
-  }
+  git -c http.version=HTTP/1.1 clone "https://github.com/$REPO.git" "$CLONE" 2>&1 | sed 's/^/  /'
 fi
 
 echo "== 7. first start (creates the state database) =="

@@ -23,6 +23,7 @@ import {
   isPortListening,
   LOGS,
   MODELS,
+  proxyEnv,
   PATHS,
   PORT,
   PROFILES,
@@ -616,7 +617,7 @@ export async function createProfile(body: any, job?: InternalCreateJob) {
     posix.join(PATHS.bin, 'new-project'),
     [name, String(port), repo, branch],
     15 * 60_000,
-    { PLUGINS: plugins.join(' '), CLONE_DIR: cloneDir, ALLOW: allow },
+    { ...proxyEnv(), PLUGINS: plugins.join(' '), CLONE_DIR: cloneDir, ALLOW: allow },
     chunk => {
       if (!job) return
       job.log = (job.log + chunk).slice(-40000)
