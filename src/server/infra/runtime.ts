@@ -11,8 +11,8 @@ import {
   type Dirent,
   existsSync,
   mkdirSync,
-  readdirSync,
   readFileSync,
+  readdirSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -41,7 +41,7 @@ function detectWsl(): WslDetection {
     .toString('utf16le')
     .replace(/\0/g, '')
     .split(/\r?\n/)
-    .map(s => s.trim())
+    .map((s) => s.trim())
     .filter(Boolean)
   if (!distros.length) {
     return { available: false, distro: null, distros: [], user: null, home: `/home/${winUser}` }
@@ -55,15 +55,14 @@ function detectWsl(): WslDetection {
     const uncHomeRoot = `\\\\wsl.localhost\\${distro}\\home`
     try {
       const homeUsers = readdirSync(uncHomeRoot, { withFileTypes: true })
-        .filter(e => e.isDirectory())
-        .map(e => e.name)
+        .filter((e) => e.isDirectory())
+        .map((e) => e.name)
       const owner =
         homeUsers.find(
-          u =>
+          (u) =>
             existsSync(`${uncHomeRoot}\\${u}\\.dsh-superagent-manager`) ||
             existsSync(`${uncHomeRoot}\\${u}\\.dsh-super-agent-manager`),
-        ) ??
-        homeUsers.find(u => u.toLowerCase() === winUser)
+        ) ?? homeUsers.find((u) => u.toLowerCase() === winUser)
       if (owner) {
         user = owner
         home = `/home/${owner}`
@@ -156,7 +155,10 @@ export function rtWriteText(p: string, content: string, mode?: number): void {
   writeFileSync(host, content, !IS_WIN_HOST && mode ? { mode } : undefined)
   if (IS_WIN_HOST && mode === 0o600 && WSL_INFO.available && WSL_INFO.distro) {
     const userArgs = WSL_INFO.user ? ['-u', WSL_INFO.user] : []
-    spawnSync('wsl.exe', ['-d', WSL_INFO.distro, ...userArgs, '--', 'chmod', '600', p], { stdio: 'ignore', timeout: 5000 })
+    spawnSync('wsl.exe', ['-d', WSL_INFO.distro, ...userArgs, '--', 'chmod', '600', p], {
+      stdio: 'ignore',
+      timeout: 5000,
+    })
   }
 }
 
@@ -166,7 +168,10 @@ export function rtWriteBuffer(p: string, data: Buffer, mode?: number): void {
   writeFileSync(host, data, !IS_WIN_HOST && mode ? { mode } : undefined)
   if (IS_WIN_HOST && mode === 0o600 && WSL_INFO.available && WSL_INFO.distro) {
     const userArgs = WSL_INFO.user ? ['-u', WSL_INFO.user] : []
-    spawnSync('wsl.exe', ['-d', WSL_INFO.distro, ...userArgs, '--', 'chmod', '600', p], { stdio: 'ignore', timeout: 5000 })
+    spawnSync('wsl.exe', ['-d', WSL_INFO.distro, ...userArgs, '--', 'chmod', '600', p], {
+      stdio: 'ignore',
+      timeout: 5000,
+    })
   }
 }
 
@@ -239,7 +244,7 @@ export function rtExec(cmd: string, args: string[], opts: RtExecOptions = {}): P
     return Promise.resolve({ ok: false, code: -1, stdout: '', stderr: 'WSL 未安装或不可用' })
   }
   const { bin, argv } = buildWslCommand(cmd, args, opts)
-  return new Promise(resolve => {
+  return new Promise((resolve) => {
     execFile(
       bin,
       argv,
@@ -284,7 +289,7 @@ export function rtExecWithInput(
     return Promise.resolve({ ok: false, code: -1, stdout: '', stderr: 'WSL 未安装或不可用' })
   }
   const { bin, argv } = buildWslCommand(cmd, args, opts)
-  return new Promise(resolve => {
+  return new Promise((resolve) => {
     const child = execFile(
       bin,
       argv,

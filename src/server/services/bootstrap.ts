@@ -7,6 +7,7 @@ import { PATHS, proxyEnv, runStreaming } from '../infra/exec.js'
 import { IS_WIN_HOST, WSL_INFO } from '../infra/runtime.js'
 
 const MAX_LOG_CHARS = 120_000
+const MAX_JOBS = 10
 const jobs = new Map<string, BootstrapJobState>()
 let latestJobId: string | null = null
 
@@ -64,19 +65,29 @@ export function startBootstrapJob(opts: { withLark?: boolean } = {}): BootstrapJ
   }
   jobs.set(id, job)
   latestJobId = id
+  while (jobs.size > MAX_JOBS) {
+    const oldest = jobs.keys().next().value
+    if (!oldest || oldest === id) break
+    jobs.delete(oldest)
+  }
 
   const runtimeScript = toRuntimeScriptPath(hostScript)
   const args = [runtimeScript, '--root', PATHS.root]
   if (withLark) args.push('--with-lark')
 
-  void runStreaming('bash', args, 15 * 60 * 1000, proxyEnv(), chunk => {
+  const pEnv = proxyEnv()
+  const runEnv: Record<string, string> = Object.keys(pEnv).length
+    ? pEnv
+    : { HTTPS_PROXY: '', HTTP_PROXY: '', https_proxy: '', http_proxy: '', ALL_PROXY: '', all_proxy: '' }
+
+  void runStreaming('bash', args, 15 * 60 * 1000, runEnv, (chunk) => {
     // Strip UTF-16LE / NUL noise and WSL NAT proxy warning lines.
     const clean = chunk
       .replace(/\0/g, '')
       .replace(/\r\n/g, '\n')
       .replace(/^wsl:[^\n]*\n?/gim, '')
     job.log = (job.log + clean).slice(-MAX_LOG_CHARS)
-  }).then(res => {
+  }).then((res) => {
     job.status = res.ok ? 'done' : 'failed'
     job.exitCode = res.code
     job.endedAt = new Date().toISOString()

@@ -13,7 +13,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { layout, resolveRuntimeRoot } from './infra/config.js'
-import { IS_WIN_HOST, RUNTIME_HOME, rtExists, rtReadText, rtWriteText, WSL_INFO } from './infra/runtime.js'
+import { IS_WIN_HOST, RUNTIME_HOME, WSL_INFO, rtExists, rtReadText, rtWriteText } from './infra/runtime.js'
 
 const HELP = `dsh-superagent-manager — 管理 DeepSeek Harness profile 的本地 Web 应用
 
@@ -33,7 +33,7 @@ const HELP = `dsh-superagent-manager — 管理 DeepSeek Harness profile 的本�
 const args = process.argv.slice(2)
 const flag = (name: string): string | undefined => {
   const names = name.split('|')
-  const index = args.findIndex(arg => names.includes(arg))
+  const index = args.findIndex((arg) => names.includes(arg))
   return index === -1 ? undefined : args[index + 1]
 }
 if (args.includes('-h') || args.includes('--help')) {
@@ -55,7 +55,8 @@ if (wslDistroArg) process.env.DSH_SAM_WSL_DISTRO = wslDistroArg
 
 function openBrowser(url: string) {
   try {
-    if (process.platform === 'win32') spawn('cmd', ['/c', 'start', '', url], { detached: true, stdio: 'ignore' }).unref()
+    if (process.platform === 'win32')
+      spawn('cmd', ['/c', 'start', '', url], { detached: true, stdio: 'ignore' }).unref()
     else if (process.platform === 'darwin') spawn('open', [url], { detached: true, stdio: 'ignore' }).unref()
     else spawn('xdg-open', [url], { detached: true, stdio: 'ignore' }).unref()
   } catch {

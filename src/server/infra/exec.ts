@@ -4,14 +4,14 @@ import { layout, resolveRuntimeRoot } from './config.js'
 import {
   IS_WIN_HOST,
   RUNTIME_HOME,
+  type RtExecResult,
+  USES_WSL,
   rtExec,
   rtExecSync,
   rtExecWithInput,
   rtReadJson,
   rtSpawn,
   rtWriteText,
-  type RtExecResult,
-  USES_WSL,
 } from './runtime.js'
 
 export const RUNTIME = process.env.DSH_SA_BASE || resolveRuntimeRoot(RUNTIME_HOME)
@@ -68,7 +68,7 @@ export function runStreaming(
   extraEnv: Record<string, string | undefined>,
   onChunk?: (text: string) => void,
 ): Promise<RunResult> {
-  return new Promise(resolve => {
+  return new Promise((resolve) => {
     const child = rtSpawn(command, args, { env: { ...RUNTIME_BASE_ENV, ...extraEnv } })
     let stdout = ''
     let stderr = ''
@@ -88,23 +88,23 @@ export function runStreaming(
         stderr: `${stderr}\n[超时 ${Math.round(timeoutMs / 60000)} 分钟]`,
       })
     }, timeoutMs)
-    child.stdout?.on('data', chunk => {
+    child.stdout?.on('data', (chunk) => {
       const text = chunk.toString()
       stdout += text
       onChunk?.(text)
     })
-    child.stderr?.on('data', chunk => {
+    child.stderr?.on('data', (chunk) => {
       const text = chunk.toString()
       stderr += text
       onChunk?.(text)
     })
-    child.on('error', error => {
+    child.on('error', (error) => {
       if (settled) return
       settled = true
       clearTimeout(timer)
       resolve({ ok: false, code: -1, stdout, stderr: String(error?.message ?? error) })
     })
-    child.on('exit', code => {
+    child.on('exit', (code) => {
       if (settled) return
       settled = true
       clearTimeout(timer)
@@ -122,9 +122,10 @@ function readConfigProxy(): { url: string; noProxy: string } {
   if (cachedConfigProxy !== undefined) return cachedConfigProxy
   const cfg = rtReadJson<any>(PATHS.configFile)
   const url = typeof cfg?.proxy?.url === 'string' ? cfg.proxy.url.trim() : ''
-  const noProxy = typeof cfg?.proxy?.noProxy === 'string' && cfg.proxy.noProxy.trim()
-    ? cfg.proxy.noProxy.trim()
-    : DEFAULT_NO_PROXY
+  const noProxy =
+    typeof cfg?.proxy?.noProxy === 'string' && cfg.proxy.noProxy.trim()
+      ? cfg.proxy.noProxy.trim()
+      : DEFAULT_NO_PROXY
   cachedConfigProxy = { url, noProxy }
   return cachedConfigProxy
 }
@@ -209,10 +210,19 @@ export async function testProxyConnection(overrideUrl?: string | null): Promise<
         HTTP_PROXY: proxy,
         https_proxy: proxy,
         http_proxy: proxy,
+        ALL_PROXY: proxy,
+        all_proxy: proxy,
         NO_PROXY: DEFAULT_NO_PROXY,
         no_proxy: DEFAULT_NO_PROXY,
       }
-    : {}
+    : {
+        HTTPS_PROXY: '',
+        HTTP_PROXY: '',
+        https_proxy: '',
+        http_proxy: '',
+        ALL_PROXY: '',
+        all_proxy: '',
+      }
   const t0 = Date.now()
   const res = await run(
     'curl',
@@ -235,13 +245,15 @@ export async function testProxyConnection(overrideUrl?: string | null): Promise<
 }
 
 /** Listening TCP ports inside the runtime (Linux `ss` with macOS `lsof` fallback). */
-export async function listeningPorts(env: Record<string, string | undefined> = RUNTIME_BASE_ENV): Promise<Set<number>> {
+export async function listeningPorts(
+  env: Record<string, string | undefined> = RUNTIME_BASE_ENV,
+): Promise<Set<number>> {
   const ss = await run('ss', ['-ltn'], 10_000, env)
   if (ss.ok) {
-    return new Set([...ss.stdout.matchAll(/:(\d{2,5})\s/g)].map(m => Number(m[1])))
+    return new Set([...ss.stdout.matchAll(/:(\d{2,5})\s/g)].map((m) => Number(m[1])))
   }
   const lsof = await run('lsof', ['-nP', '-iTCP', '-sTCP:LISTEN'], 10_000, env)
-  return new Set([...lsof.stdout.matchAll(/:(\d{2,5})\s+\(LISTEN\)/g)].map(m => Number(m[1])))
+  return new Set([...lsof.stdout.matchAll(/:(\d{2,5})\s+\(LISTEN\)/g)].map((m) => Number(m[1])))
 }
 
 export function isPortListening(port: number): boolean {
