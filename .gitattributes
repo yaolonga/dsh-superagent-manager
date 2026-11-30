@@ -2,4 +2,3 @@
 *.sh text eol=lf
 scripts/* text eol=lf
 templates/bin/* text eol=lf
-*.bat text eol=crlf

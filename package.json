@@ -10,7 +10,6 @@
     "dist/",
     "scripts/",
     "templates/",
-    "start.bat",
     "README.md",
     "DESIGN.md"
   ],
