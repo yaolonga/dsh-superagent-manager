@@ -215,18 +215,18 @@ else
     say ""
     say "== 拉取 DSH SuperAgent 插件 ($SUPERAGENT_REPO @ $SUPERAGENT_BRANCH) =="
     mkdir -p "$ROOT/bundles"
-    if run_with_proxy_fallback git -c http.version=HTTP/1.1 clone -b "$SUPERAGENT_BRANCH" \
+    if ! run_with_proxy_fallback git -c http.version=HTTP/1.1 clone -b "$SUPERAGENT_BRANCH" \
       "https://github.com/${SUPERAGENT_REPO}.git" "$BUNDLE_DIR" 2>&1 | sed 's/^/  /'; then
-      if [ -x "$NODE_BIN" ] && [ -f "$PNPM_CJS" ]; then
-        say "== 安装依赖并构建 DSH SuperAgent 插件 =="
-        (cd "$BUNDLE_DIR" && run_with_proxy_fallback "$NODE_BIN" "$PNPM_CJS" install --prefer-offline 2>&1 | tail -5 | sed 's/^/  /')
-        (cd "$BUNDLE_DIR" && "$NODE_BIN" "$PNPM_CJS" build 2>&1 | tail -5 | sed 's/^/  /')
-      fi
-      ok "bundles/dsh-superagent 已就绪"
-    else
       warn "拉取 DSH SuperAgent 插件失败，请检查网络或代理"
     fi
   fi
+fi
+if [ "$MODE" = install ] && [ -d "$BUNDLE_DIR/.git" ] && [ ! -d "$BUNDLE_DIR/lib" ] && [ -x "$NODE_BIN" ] && [ -f "$PNPM_CJS" ]; then
+  say ""
+  say "== 安装依赖并构建 DSH SuperAgent 插件 =="
+  (cd "$BUNDLE_DIR" && run_with_proxy_fallback "$NODE_BIN" "$PNPM_CJS" install --prefer-offline 2>&1 | tail -5 | sed 's/^/  /')
+  (cd "$BUNDLE_DIR" && "$NODE_BIN" "$PNPM_CJS" build 2>&1 | tail -5 | sed 's/^/  /')
+  [ -d "$BUNDLE_DIR/lib" ] && ok "bundles/dsh-superagent/lib 已构建"
 fi
 
 # ---------- 3. shims ----------
