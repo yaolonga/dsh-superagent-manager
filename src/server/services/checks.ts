@@ -70,11 +70,16 @@ async function collect(runtime: string, options: { perProfile: boolean; only?: s
 
   /* ---------- parallel runtime & disk & identity probes ---------- */
   const larkPath = posix.join(paths.lark, 'bin', 'lark-cli')
-  const pnpmEntry = rtExists(posix.join(paths.dsh, 'bin', 'pnpm'))
-    ? posix.join(paths.dsh, 'bin', 'pnpm')
-    : rtExists(posix.join(paths.dsh, 'lib', 'node_modules', 'pnpm', 'bin', 'pnpm.cjs'))
-      ? posix.join(paths.dsh, 'lib', 'node_modules', 'pnpm', 'bin', 'pnpm.cjs')
-      : posix.join(paths.dsh, 'lib', 'node_modules', 'pnpm', 'bin', 'pnpm.mjs')
+  const pnpmCjs = posix.join(paths.dsh, 'lib', 'node_modules', 'pnpm', 'bin', 'pnpm.cjs')
+  const pnpmMjs = posix.join(paths.dsh, 'lib', 'node_modules', 'pnpm', 'bin', 'pnpm.mjs')
+  const pnpmBin = posix.join(paths.dsh, 'bin', 'pnpm')
+  const pnpmProbe = rtExists(pnpmCjs)
+    ? run(posix.join(paths.node, 'bin', 'node'), [pnpmCjs, '--version'], 15_000, env)
+    : rtExists(pnpmMjs)
+      ? run(posix.join(paths.node, 'bin', 'node'), [pnpmMjs, '--version'], 15_000, env)
+      : rtExists(pnpmBin)
+        ? run(pnpmBin, ['--version'], 15_000, env)
+        : Promise.resolve({ ok: false, code: 1, stdout: '', stderr: '' })
   const archiveDir = posix.join(paths.root, '_archive')
   const [pyRes, tmuxRes, nodeRes, dshRes, pnpmRes, gitRes, ghRes, larkRes, authRes, archiveSizeRes, diskRes, listening] =
     await Promise.all([
@@ -82,9 +87,7 @@ async function collect(runtime: string, options: { perProfile: boolean; only?: s
       run('tmux', ['-V'], 15_000, env),
       run(posix.join(paths.node, 'bin', 'node'), ['--version'], 15_000, env),
       run(posix.join(paths.dsh, 'bin', 'dsh'), ['--version'], 15_000, env),
-      rtExists(pnpmEntry)
-        ? run(posix.join(paths.node, 'bin', 'node'), [pnpmEntry, '--version'], 15_000, env)
-        : Promise.resolve({ ok: false, code: 1, stdout: '', stderr: '' }),
+      pnpmProbe,
       run('git', ['--version'], 15_000, env),
       run(posix.join(paths.gh, 'bin', 'gh'), ['--version'], 15_000, env),
       rtExists(larkPath)

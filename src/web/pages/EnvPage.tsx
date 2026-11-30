@@ -309,6 +309,35 @@ export function EnvPage({
 
   const renderDoctorAction = (check: CheckItem) => {
     if (check.status === 'ok') return null
+    if (
+      check.id === 'runtime-node' ||
+      check.id === 'runtime-dsh' ||
+      check.id === 'runtime-pnpm' ||
+      check.id === 'runtime-gh' ||
+      check.id === 'runtime-lark' ||
+      check.id === 'runtime-superagent-bundle'
+    ) {
+      return (
+        <button type="button" className="sm" onClick={() => setTab('bootstrap')}>
+          去一键初始化
+        </button>
+      )
+    }
+    if (check.id === 'runtime-tmux' || check.id === 'runtime-python' || check.id === 'runtime-git') {
+      const pkg = check.id === 'runtime-tmux' ? 'tmux' : check.id === 'runtime-python' ? 'python3' : 'git'
+      return (
+        <button
+          type="button"
+          className="sm"
+          onClick={async () => {
+            await copyToClipboard(`sudo apt-get install -y ${pkg}`)
+            onToast(`已复制安装命令：sudo apt-get install -y ${pkg}`)
+          }}
+        >
+          复制安装命令
+        </button>
+      )
+    }
     if (check.id === 'gh-agent')
       return (
         <a className="btn sm" href="#/g/identity">

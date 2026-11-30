@@ -201,6 +201,13 @@ export async function platformInfo(): Promise<PlatformInfoResponse> {
   const binaries = [
     { bin: 'node', ok: rtExists(posix.join(PATHS.node, 'bin', 'node')) },
     { bin: 'dsh', ok: rtExists(posix.join(PATHS.dsh, 'bin', 'dsh')) },
+    {
+      bin: 'pnpm',
+      ok:
+        rtExists(posix.join(PATHS.dsh, 'bin', 'pnpm')) ||
+        rtExists(posix.join(PATHS.dsh, 'lib', 'node_modules', 'pnpm', 'bin', 'pnpm.cjs')) ||
+        rtExists(posix.join(PATHS.dsh, 'lib', 'node_modules', 'pnpm', 'bin', 'pnpm.mjs')),
+    },
     { bin: 'gh', ok: rtExists(posix.join(PATHS.gh, 'bin', 'gh')) || rtExists(posix.join(PATHS.bin, 'gh')) },
     { bin: 'lark-cli', ok: rtExists(posix.join(PATHS.lark, 'bin', 'lark-cli')) },
   ]
