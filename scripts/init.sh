@@ -309,6 +309,54 @@ for file in config/env.local config/models.patch.yml; do
   if [ -f "$ROOT/$file" ]; then ok "$file"; else no "$file（首次启动后按需创建）"; fi
 done
 
+# ---------- 4.5 bundled local plugins ----------
+if [ "$MODE" != check ] && [ -d "$PKG/templates/plugins" ]; then
+  say ""
+  say "== 同步内置本地插件 =="
+  mkdir -p "$ROOT/data/plugins"
+  for pdir in "$PKG/templates/plugins"/*; do
+    [ -d "$pdir" ] || continue
+    pname="$(basename "$pdir")"
+    dest="$ROOT/data/plugins/$pname"
+    if [ ! -d "$dest" ]; then
+      cp -R "$pdir" "$dest"
+      ok "已安装内置插件 data/plugins/$pname"
+    else
+      ok "内置插件已存在 data/plugins/$pname"
+    fi
+    if [ -x "$NODE_BIN" ] && [ -f "$dest/package.json" ]; then
+      "$NODE_BIN" -e '
+        const { readFileSync, writeFileSync, existsSync, mkdirSync } = require("node:fs")
+        const { dirname } = require("node:path")
+        const [catalogFile, pluginDir] = process.argv.slice(1)
+        const pkg = JSON.parse(readFileSync(pluginDir + "/package.json", "utf8"))
+        const name = pkg.name
+        if (!name) process.exit(0)
+        const spec = "link:" + pluginDir
+        const catalog = existsSync(catalogFile)
+          ? JSON.parse(readFileSync(catalogFile, "utf8"))
+          : { version: 1, downloaded: [], market: { indexes: ["https://cdn.jsdelivr.net/npm/dsh-plugin-catalog/index.json"] }, updatedAt: null }
+        if (!Array.isArray(catalog.downloaded)) catalog.downloaded = []
+        const entry = {
+          name,
+          version: pkg.version || "0.0.0",
+          spec,
+          title: pkg.description || name,
+          source: "bundled",
+          note: "内置本地插件",
+          core: false,
+        }
+        const idx = catalog.downloaded.findIndex(item => item.name === name)
+        if (idx >= 0) catalog.downloaded[idx] = { ...catalog.downloaded[idx], ...entry }
+        else catalog.downloaded.push(entry)
+        catalog.updatedAt = new Date().toISOString()
+        mkdirSync(dirname(catalogFile), { recursive: true })
+        writeFileSync(catalogFile, JSON.stringify(catalog, null, 2) + "\n")
+      ' "$ROOT/state/catalog.json" "$dest" 2>/dev/null && ok "已登记到插件库：$pname"
+    fi
+  done
+fi
+
 # ---------- 5. summary ----------
 say ""
 if [ "$MODE" = check ]; then
