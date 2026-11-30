@@ -179,6 +179,7 @@ dsh-superagent-manager [选项]
 
 选项:
   --port <port>     HTTP 监听端口（默认 3090，或环境变量 PORT）
+  --host <addr>     HTTP 监听地址（默认 127.0.0.1，或环境变量 HOST；局域网访问可设 0.0.0.0）
   --root <dir>      运行根目录（默认 ~/.dsh-superagent-manager，或环境变量 DSH_SAM_ROOT）
   --print-token     打印带 token 的访问地址后退出
   -h, --help        显示帮助

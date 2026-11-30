@@ -172,6 +172,7 @@ dsh-superagent-manager [options]
 
 Options:
   --port <port>     HTTP listen port (default: 3090, or env PORT)
+  --host <addr>     HTTP listen address (default: 127.0.0.1, or env HOST; use 0.0.0.0 for LAN access)
   --root <dir>      Runtime root directory (default: ~/.dsh-superagent-manager, or env DSH_SAM_ROOT)
   --print-token     Print the authenticated URL and exit
   -h, --help        Show help

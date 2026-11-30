@@ -22,6 +22,7 @@ const HELP = `dsh-superagent-manager — 管理 DeepSeek Harness profile 的本�
 
 选项:
   -p, --port <n>       监听端口（默认 3090，也可用 PORT）
+      --host <addr>    监听地址（默认 127.0.0.1，也可用 HOST；局域网访问可设 0.0.0.0）
   -r, --root <dir>     管理器根目录（默认 $DSH_SAM_ROOT 或 ~/.dsh-superagent-manager）
       --wsl-distro <d> Windows 下指定 WSL 发行版（默认自动检测）
       --open           启动后自动打开系统浏览器
@@ -46,6 +47,8 @@ if (!Number.isInteger(port) || port < 1024 || port > 65535) {
   process.stderr.write(`端口不合法：${rawPort}\n`)
   process.exit(2)
 }
+
+const host = (flag('--host') ?? process.env.HOST ?? '127.0.0.1').trim() || '127.0.0.1'
 
 const wslDistroArg = flag('--wsl-distro')
 if (wslDistroArg) process.env.DSH_SAM_WSL_DISTRO = wslDistroArg
@@ -108,12 +111,14 @@ if (!token) {
   }
 }
 
-const url = `http://127.0.0.1:${port}/?token=${token}`
+const displayHost = host === '0.0.0.0' || host === '::' ? '127.0.0.1' : host
+const url = `http://${displayHost}:${port}/?token=${token}`
 if (args.includes('--print-token')) {
   process.stdout.write(`${url}\n`)
   process.exit(0)
 }
 
+process.env.HOST = host
 process.env.PORT = String(port)
 process.env.PM_TOKEN = token
 process.env.DSH_SA_BASE = runtime

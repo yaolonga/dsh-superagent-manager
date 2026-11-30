@@ -19,6 +19,7 @@ export const PROFILES = posix.join(DSH_HOME, 'profiles')
 export const PROJECTS = PATHS.projects
 export const LOGS = posix.join(PATHS.root, 'bundles', 'dsh-superagent', '.artifacts')
 export const MODELS = PATHS.modelsFile
+export const HOST = process.env.HOST || '127.0.0.1'
 export const PORT = Number(process.env.PORT || 3090)
 export const TOKEN = process.env.PM_TOKEN || randomBytes(18).toString('base64url')
 

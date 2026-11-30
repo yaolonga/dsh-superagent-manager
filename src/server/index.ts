@@ -1,10 +1,11 @@
 import { timingSafeEqual } from 'node:crypto'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { type IncomingMessage, type ServerResponse, createServer } from 'node:http'
+import { networkInterfaces } from 'node:os'
 import { dirname, extname, join, posix, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { listDir, readOverlay, readProject } from './infra/dsh-client.js'
-import { LOGS, PORT, PROJECTS, RUNTIME, TOKEN } from './infra/exec.js'
+import { HOST, LOGS, PORT, PROJECTS, RUNTIME, TOKEN } from './infra/exec.js'
 import { rtReadText, rtStat, rtWriteText } from './infra/runtime.js'
 import {
   DEFAULT_MARKET_INDEX,
@@ -530,8 +531,19 @@ process.on('uncaughtException', (error) => {
   console.error('[uncaughtException]', error instanceof Error ? error.stack : error)
 })
 
-server.listen(PORT, '127.0.0.1', () => {
-  console.log(`dsh-superagent-manager: http://127.0.0.1:${PORT}/?token=${TOKEN}`)
+server.listen(PORT, HOST, () => {
+  const localHost = HOST === '0.0.0.0' || HOST === '::' ? '127.0.0.1' : HOST
+  console.log(`dsh-superagent-manager: http://${localHost}:${PORT}/?token=${TOKEN}`)
+  if (HOST === '0.0.0.0' || HOST === '::') {
+    const lanAddrs = Object.values(networkInterfaces())
+      .flat()
+      .filter((item): item is NonNullable<typeof item> => Boolean(item && item.family === 'IPv4' && !item.internal))
+      .map((item) => item.address)
+    for (const ip of [...new Set(lanAddrs)]) {
+      console.log(`network: http://${ip}:${PORT}/?token=${TOKEN}`)
+    }
+  }
+  console.log(`listen: ${HOST}:${PORT}`)
   console.log(`runtime: ${RUNTIME}`)
   console.log(`web: ${WEB_DIR}`)
   const pruned = pruneLogs()
