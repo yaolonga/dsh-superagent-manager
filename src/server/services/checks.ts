@@ -71,9 +71,10 @@ async function collect(runtime: string, options: { perProfile: boolean; only?: s
   /* ---------- parallel runtime & disk & identity probes ---------- */
   const larkPath = posix.join(paths.lark, 'bin', 'lark-cli')
   const archiveDir = posix.join(paths.root, '_archive')
-  const [pyRes, nodeRes, dshRes, gitRes, ghRes, larkRes, authRes, archiveSizeRes, diskRes, listening] =
+  const [pyRes, tmuxRes, nodeRes, dshRes, gitRes, ghRes, larkRes, authRes, archiveSizeRes, diskRes, listening] =
     await Promise.all([
       run('python3', ['--version'], 15_000, env),
+      run('tmux', ['-V'], 15_000, env),
       run(posix.join(paths.node, 'bin', 'node'), ['--version'], 15_000, env),
       run(posix.join(paths.dsh, 'bin', 'dsh'), ['--version'], 15_000, env),
       run('git', ['--version'], 15_000, env),
@@ -96,6 +97,13 @@ async function collect(runtime: string, options: { perProfile: boolean; only?: s
     pyRes.stdout ? 'ok' : 'fail',
     pyRes.stdout || '缺少 python3：启动/停止 profile 会失败',
     'sudo apt-get install -y python3',
+  )
+  add(
+    'runtime-tmux',
+    'tmux（profile 后台会话托管）',
+    tmuxRes.stdout ? 'ok' : 'fail',
+    tmuxRes.stdout || '缺少 tmux：启动 profile 后台服务会失败',
+    'Ubuntu/Debian: sudo apt-get install -y tmux；麒麟/RHEL: yum install -y tmux',
   )
   add('runtime-node', 'Node 运行时', nodeRes.stdout ? 'ok' : 'fail', nodeRes.stdout || 'runtime/node/bin/node 不可用')
 

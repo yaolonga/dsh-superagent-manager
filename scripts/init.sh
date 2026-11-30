@@ -83,11 +83,11 @@ say ""
 
 # ---------- 0. system prerequisites ----------
 say "== 检查系统基础工具 =="
-for sysbin in python3 git curl tar; do
+for sysbin in python3 git curl tar tmux; do
   if command -v "$sysbin" >/dev/null 2>&1; then
     ok "$sysbin ($(command -v "$sysbin"))"
   else
-    warn "缺少系统工具 $sysbin（请运行：sudo apt-get update && sudo apt-get install -y python3 git curl xz-utils）"
+    warn "缺少系统工具 $sysbin（Ubuntu/Debian: sudo apt-get install -y python3 git curl xz-utils tmux；麒麟/RHEL: yum install -y python3 git curl xz tmux）"
   fi
 done
 say ""
@@ -206,7 +206,14 @@ fi
 
 # ---------- 2.5 SuperAgent plugin bundle ----------
 BUNDLE_DIR="$ROOT/bundles/dsh-superagent"
-PNPM_CJS="$ROOT/toolchain/dsh/lib/node_modules/pnpm/bin/pnpm.cjs"
+PNPM_BIN=""
+if [ -x "$ROOT/toolchain/dsh/bin/pnpm" ]; then
+  PNPM_BIN="$ROOT/toolchain/dsh/bin/pnpm"
+elif [ -f "$ROOT/toolchain/dsh/lib/node_modules/pnpm/bin/pnpm.cjs" ]; then
+  PNPM_BIN="$ROOT/toolchain/dsh/lib/node_modules/pnpm/bin/pnpm.cjs"
+elif [ -f "$ROOT/toolchain/dsh/lib/node_modules/pnpm/bin/pnpm.mjs" ]; then
+  PNPM_BIN="$ROOT/toolchain/dsh/lib/node_modules/pnpm/bin/pnpm.mjs"
+fi
 if [ -d "$BUNDLE_DIR/.git" ]; then
   ok "bundles/dsh-superagent ($(git -C "$BUNDLE_DIR" rev-parse --short HEAD 2>/dev/null || echo present))"
 else
@@ -221,11 +228,17 @@ else
     fi
   fi
 fi
-if [ "$MODE" = install ] && [ -d "$BUNDLE_DIR/.git" ] && [ ! -d "$BUNDLE_DIR/lib" ] && [ -x "$NODE_BIN" ] && [ -f "$PNPM_CJS" ]; then
+if [ "$MODE" = install ] && [ -d "$BUNDLE_DIR/.git" ] && [ ! -d "$BUNDLE_DIR/lib" ] && [ -x "$NODE_BIN" ] && [ -n "$PNPM_BIN" ]; then
   say ""
   say "== 安装依赖并构建 DSH SuperAgent 插件 =="
-  (cd "$BUNDLE_DIR" && run_with_proxy_fallback "$NODE_BIN" "$PNPM_CJS" install --prefer-offline 2>&1 | tail -5 | sed 's/^/  /')
-  (cd "$BUNDLE_DIR" && "$NODE_BIN" "$PNPM_CJS" build 2>&1 | tail -5 | sed 's/^/  /')
+  export PATH="$ROOT/toolchain/node/bin:$ROOT/toolchain/dsh/bin:$PATH"
+  if [ -x "$PNPM_BIN" ]; then
+    (cd "$BUNDLE_DIR" && run_with_proxy_fallback "$PNPM_BIN" install --prefer-offline 2>&1 | tail -5 | sed 's/^/  /')
+    (cd "$BUNDLE_DIR" && "$PNPM_BIN" build 2>&1 | tail -5 | sed 's/^/  /')
+  else
+    (cd "$BUNDLE_DIR" && run_with_proxy_fallback "$NODE_BIN" "$PNPM_BIN" install --prefer-offline 2>&1 | tail -5 | sed 's/^/  /')
+    (cd "$BUNDLE_DIR" && "$NODE_BIN" "$PNPM_BIN" build 2>&1 | tail -5 | sed 's/^/  /')
+  fi
   [ -d "$BUNDLE_DIR/lib" ] && ok "bundles/dsh-superagent/lib 已构建"
 fi
 
@@ -246,7 +259,11 @@ if [ "$MODE" != check ] && [ -x "$NODE_BIN" ]; then
   NODE_V=$("$NODE_BIN" --version 2>/dev/null | tr -d '\n')
   DSH_V=$("$DSH_BIN" --version 2>/dev/null | tail -1 | tr -d '\n')
   PNPM_V=""
-  [ -f "$PNPM_CJS" ] && PNPM_V=$("$NODE_BIN" "$PNPM_CJS" --version 2>/dev/null | tr -d '\n')
+  if [ -n "$PNPM_BIN" ] && [ -x "$PNPM_BIN" ]; then
+    PNPM_V=$("$PNPM_BIN" --version 2>/dev/null | tr -d '\n')
+  elif [ -n "$PNPM_BIN" ]; then
+    PNPM_V=$("$NODE_BIN" "$PNPM_BIN" --version 2>/dev/null | tr -d '\n')
+  fi
   GH_V=""
   [ -x "$GH_BIN" ] && GH_V=$("$GH_BIN" --version 2>/dev/null | head -1 | awk '{print $3}')
   "$NODE_BIN" -e '

@@ -272,8 +272,13 @@ export async function checkUpdates(fresh = false): Promise<UpdatesResponse> {
 
 async function runPnpm(args: string[], timeoutMs = 300_000, useProxy = false) {
   const nodeBin = posix.join(PATHS.node, 'bin', 'node')
-  const pnpmCjs = posix.join(PATHS.dsh, 'lib', 'node_modules', 'pnpm', 'bin', 'pnpm.cjs')
-  return run(nodeBin, [pnpmCjs, ...args], timeoutMs, useProxy ? proxyEnv() : {}, BUNDLE_DIR)
+  const base = posix.join(PATHS.dsh, 'lib', 'node_modules', 'pnpm', 'bin')
+  const entry = rtExists(posix.join(base, 'pnpm.cjs'))
+    ? posix.join(base, 'pnpm.cjs')
+    : rtExists(posix.join(base, 'pnpm.mjs'))
+      ? posix.join(base, 'pnpm.mjs')
+      : posix.join(PATHS.dsh, 'bin', 'pnpm')
+  return run(nodeBin, [entry, ...args], timeoutMs, useProxy ? proxyEnv() : {}, BUNDLE_DIR)
 }
 
 async function listRunningProfiles(): Promise<string[]> {

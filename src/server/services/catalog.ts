@@ -120,6 +120,15 @@ export async function validateSpec(runtime: string, rawSpec: string) {
   }
 }
 
+function resolvePnpmEntry(runtime: string): string {
+  const base = posix.join(layout(runtime).dsh, 'lib', 'node_modules', 'pnpm', 'bin')
+  const cjs = posix.join(base, 'pnpm.cjs')
+  if (rtExists(cjs)) return cjs
+  const mjs = posix.join(base, 'pnpm.mjs')
+  if (rtExists(mjs)) return mjs
+  return posix.join(layout(runtime).dsh, 'bin', 'pnpm')
+}
+
 export async function downloadPlugins(runtime: string, specs: string[], source = 'manual') {
   const validated: any[] = []
   const rejected: { spec: string; error?: string }[] = []
@@ -132,7 +141,7 @@ export async function downloadPlugins(runtime: string, specs: string[], source =
 
   const dir = ensureStore(runtime)
   const node = posix.join(layout(runtime).node, 'bin', 'node')
-  const pnpm = posix.join(layout(runtime).dsh, 'lib', 'node_modules', 'pnpm', 'bin', 'pnpm.cjs')
+  const pnpm = resolvePnpmEntry(runtime)
   const added = await run(
     node,
     [pnpm, 'add', '--dir', dir, ...validated.map(item => item.spec)],
@@ -179,7 +188,7 @@ export async function removeDownloaded(runtime: string, name: string) {
   if (entry?.core) throw new Error(`${name} 是核心插件，不能移除`)
   const dir = ensureStore(runtime)
   const node = posix.join(layout(runtime).node, 'bin', 'node')
-  const pnpm = posix.join(layout(runtime).dsh, 'lib', 'node_modules', 'pnpm', 'bin', 'pnpm.cjs')
+  const pnpm = resolvePnpmEntry(runtime)
   await run(node, [pnpm, 'remove', '--dir', dir, name], 180_000, runtimeEnv(runtime), runtime, 8 * 1024 * 1024)
   const catalog = readCatalog(runtime)
   catalog.downloaded = catalog.downloaded.filter((item: any) => item.name !== name)
