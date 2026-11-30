@@ -7,7 +7,9 @@ import {
   rtExec,
   rtExecSync,
   rtExecWithInput,
+  rtReadJson,
   rtSpawn,
+  rtWriteText,
   type RtExecResult,
   USES_WSL,
 } from './runtime.js'
@@ -112,6 +114,20 @@ export function runStreaming(
 }
 
 let cachedGatewayProxy: string | null | undefined
+let cachedConfigProxy: { url: string; noProxy: string } | undefined
+
+const DEFAULT_NO_PROXY = '127.0.0.1,localhost'
+
+function readConfigProxy(): { url: string; noProxy: string } {
+  if (cachedConfigProxy !== undefined) return cachedConfigProxy
+  const cfg = rtReadJson<any>(PATHS.configFile)
+  const url = typeof cfg?.proxy?.url === 'string' ? cfg.proxy.url.trim() : ''
+  const noProxy = typeof cfg?.proxy?.noProxy === 'string' && cfg.proxy.noProxy.trim()
+    ? cfg.proxy.noProxy.trim()
+    : DEFAULT_NO_PROXY
+  cachedConfigProxy = { url, noProxy }
+  return cachedConfigProxy
+}
 
 /** Detects WSL host gateway proxy (cached so we don't spawn `ip route` repeatedly). */
 export function gatewayProxy(): string | undefined {
@@ -128,11 +144,108 @@ export function gatewayProxy(): string | undefined {
   }
 }
 
+export function getProxyConfig(): {
+  url: string
+  noProxy: string
+  effective: string | null
+  source: 'config' | 'env' | 'wsl-gateway' | 'none'
+} {
+  const saved = readConfigProxy()
+  if (saved.url) {
+    return { url: saved.url, noProxy: saved.noProxy, effective: saved.url, source: 'config' }
+  }
+  const envUrl =
+    process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy || ''
+  if (!IS_WIN_HOST && envUrl.trim()) {
+    return {
+      url: '',
+      noProxy: process.env.NO_PROXY || process.env.no_proxy || DEFAULT_NO_PROXY,
+      effective: envUrl.trim(),
+      source: 'env',
+    }
+  }
+  const gw = gatewayProxy()
+  if (gw) {
+    return { url: '', noProxy: DEFAULT_NO_PROXY, effective: gw, source: 'wsl-gateway' }
+  }
+  return { url: '', noProxy: saved.noProxy, effective: null, source: 'none' }
+}
+
+export function saveProxyConfig(input: { url?: string | null; noProxy?: string | null }) {
+  const url = String(input.url ?? '').trim()
+  if (url && !/^(https?|socks5h?):\/\/[^\s]+$/i.test(url)) {
+    throw new Error('代理地址格式不合法，示例：http://10.1.102.48:7897')
+  }
+  const noProxy = String(input.noProxy ?? '').trim() || DEFAULT_NO_PROXY
+  const cfg = rtReadJson<any>(PATHS.configFile) ?? {
+    version: 1,
+    port: 3090,
+    dshHome: null,
+    market: { indexes: ['https://cdn.jsdelivr.net/npm/dsh-plugin-catalog/index.json'] },
+    managedProfiles: [],
+  }
+  cfg.proxy = { url: url || null, noProxy }
+  cfg.updatedAt = new Date().toISOString()
+  rtWriteText(PATHS.configFile, `${JSON.stringify(cfg, null, 2)}\n`)
+  cachedConfigProxy = { url, noProxy }
+  return getProxyConfig()
+}
+
 export function proxyEnv(): Record<string, string> {
-  if (!IS_WIN_HOST && (process.env.HTTPS_PROXY || process.env.https_proxy)) return {}
-  const proxy = gatewayProxy()
-  if (!proxy) return {}
-  return { HTTPS_PROXY: proxy, HTTP_PROXY: proxy, ALL_PROXY: proxy, NO_PROXY: '127.0.0.1,localhost' }
+  const info = getProxyConfig()
+  if (!info.effective) return {}
+  return {
+    HTTPS_PROXY: info.effective,
+    HTTP_PROXY: info.effective,
+    https_proxy: info.effective,
+    http_proxy: info.effective,
+    ALL_PROXY: info.effective,
+    NO_PROXY: info.noProxy,
+    no_proxy: info.noProxy,
+  }
+}
+
+export async function testProxyConnection(overrideUrl?: string | null): Promise<{
+  ok: boolean
+  status: string
+  latencyMs: number
+  proxy: string | null
+  detail: string
+}> {
+  const trimmed = String(overrideUrl ?? '').trim()
+  if (trimmed && !/^(https?|socks5h?):\/\/[^\s]+$/i.test(trimmed)) {
+    throw new Error('代理地址格式不合法，示例：http://10.1.102.48:7897')
+  }
+  const proxy = trimmed || getProxyConfig().effective
+  const extraEnv: Record<string, string | undefined> = proxy
+    ? {
+        HTTPS_PROXY: proxy,
+        HTTP_PROXY: proxy,
+        https_proxy: proxy,
+        http_proxy: proxy,
+        NO_PROXY: DEFAULT_NO_PROXY,
+        no_proxy: DEFAULT_NO_PROXY,
+      }
+    : {}
+  const t0 = Date.now()
+  const res = await run(
+    'curl',
+    ['-s', '-o', '/dev/null', '-w', '%{http_code}', '--max-time', '8', 'https://github.com'],
+    12_000,
+    extraEnv,
+  )
+  const latencyMs = Date.now() - t0
+  const status = (res.stdout || '').trim() || '000'
+  const ok = res.ok && /^[23]\d\d$/.test(status)
+  return {
+    ok,
+    status,
+    latencyMs,
+    proxy: proxy ?? null,
+    detail: ok
+      ? `GitHub 连通正常（HTTP ${status}，耗时 ${latencyMs}ms）`
+      : `无法连通 GitHub（HTTP ${status}${res.stderr ? `：${res.stderr.slice(0, 120)}` : ''}）`,
+  }
 }
 
 /** Listening TCP ports inside the runtime (Linux `ss` with macOS `lsof` fallback). */

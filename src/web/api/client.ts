@@ -13,6 +13,8 @@ import type {
   ProfileDetailResponse,
   ProfileLogsResponse,
   ProfileSourceResponse,
+  ProxyConfigResponse,
+  ProxyTestResponse,
   RestartSummary,
   ScopeConflict,
   SuperagentApplyResult,
@@ -169,6 +171,17 @@ export const client = {
     }),
   readBootstrapJob: (id: string) => api<BootstrapJobState>(`/api/bootstrap/jobs/${id}`),
   latestBootstrapJob: () => api<{ job: BootstrapJobState | null }>('/api/bootstrap/latest'),
+  proxyConfig: () => api<ProxyConfigResponse>('/api/proxy'),
+  saveProxyConfig: (payload: { url?: string; noProxy?: string }) =>
+    api<ProxyConfigResponse>('/api/proxy', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  testProxy: (url?: string) =>
+    api<ProxyTestResponse>('/api/proxy/test', {
+      method: 'POST',
+      body: JSON.stringify({ url }),
+    }),
 }
 
 export async function copyToClipboard(text: string): Promise<boolean> {

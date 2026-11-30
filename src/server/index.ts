@@ -5,7 +5,17 @@ import { networkInterfaces } from 'node:os'
 import { dirname, extname, join, posix, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { listDir, readOverlay, readProject } from './infra/dsh-client.js'
-import { HOST, LOGS, PORT, PROJECTS, RUNTIME, TOKEN } from './infra/exec.js'
+import {
+  HOST,
+  LOGS,
+  PORT,
+  PROJECTS,
+  RUNTIME,
+  TOKEN,
+  getProxyConfig,
+  saveProxyConfig,
+  testProxyConnection,
+} from './infra/exec.js'
 import { rtReadText, rtStat, rtWriteText } from './infra/runtime.js'
 import {
   DEFAULT_MARKET_INDEX,
@@ -243,6 +253,20 @@ const server = createServer(async (req, res) => {
     }
     if (req.method === 'GET' && url.pathname === '/api/bootstrap/latest') {
       json(res, 200, { job: latestBootstrapJob() })
+      return
+    }
+    if (req.method === 'GET' && url.pathname === '/api/proxy') {
+      json(res, 200, getProxyConfig())
+      return
+    }
+    if (req.method === 'POST' && url.pathname === '/api/proxy') {
+      const input = await readBody(req)
+      json(res, 200, saveProxyConfig(input))
+      return
+    }
+    if (req.method === 'POST' && url.pathname === '/api/proxy/test') {
+      const input = await readBody(req)
+      json(res, 200, await testProxyConnection(input.url))
       return
     }
     const bootJob = /^\/api\/bootstrap\/jobs\/([a-f0-9]+)$/.exec(url.pathname)

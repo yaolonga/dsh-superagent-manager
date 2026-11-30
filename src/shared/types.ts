@@ -313,3 +313,18 @@ export interface BootstrapJobState {
   exitCode: number | string | null
   log: string
 }
+
+export interface ProxyConfigResponse {
+  url: string
+  noProxy: string
+  effective: string | null
+  source: 'config' | 'env' | 'wsl-gateway' | 'none'
+}
+
+export interface ProxyTestResponse {
+  ok: boolean
+  status: string
+  latencyMs: number
+  proxy: string | null
+  detail: string
+}

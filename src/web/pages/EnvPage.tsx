@@ -6,6 +6,8 @@ import type {
   IdentityResponse,
   OverviewResponse,
   PlatformInfoResponse,
+  ProxyConfigResponse,
+  ProxyTestResponse,
   UpdatesResponse,
 } from '@shared/types'
 import { useEffect, useRef, useState } from 'react'
@@ -61,6 +63,11 @@ export function EnvPage({
   const [bootJob, setBootJob] = useState<BootstrapJobState | null>(null)
   const [bootWithLark, setBootWithLark] = useState(true)
   const [startingBoot, setStartingBoot] = useState(false)
+  const [proxyCfg, setProxyCfg] = useState<ProxyConfigResponse | null>(null)
+  const [proxyInput, setProxyInput] = useState('')
+  const [savingProxy, setSavingProxy] = useState(false)
+  const [testingProxy, setTestingProxy] = useState(false)
+  const [proxyTestRes, setProxyTestRes] = useState<ProxyTestResponse | null>(null)
   const bootLogRef = useRef<HTMLPreElement | null>(null)
 
   useEffect(() => {
@@ -89,6 +96,13 @@ export function EnvPage({
         .latestBootstrapJob()
         .then((res) => {
           if (res.job) setBootJob(res.job)
+        })
+        .catch(() => {})
+      client
+        .proxyConfig()
+        .then((res) => {
+          setProxyCfg(res)
+          setProxyInput(res.url || '')
         })
         .catch(() => {})
     }
@@ -128,6 +142,35 @@ export function EnvPage({
     }, 1200)
     return () => clearInterval(timer)
   }, [bootJob?.id, bootJob?.status])
+
+  const handleSaveProxy = async () => {
+    setSavingProxy(true)
+    try {
+      const next = await client.saveProxyConfig({ url: proxyInput.trim() })
+      setProxyCfg(next)
+      setProxyInput(next.url || '')
+      setProxyTestRes(null)
+      onToast(next.url ? `代理已保存：${next.url}` : '已清除自定义代理')
+    } catch (error: any) {
+      onToast(error.message, true)
+    } finally {
+      setSavingProxy(false)
+    }
+  }
+
+  const handleTestProxy = async () => {
+    setTestingProxy(true)
+    setProxyTestRes(null)
+    try {
+      const res = await client.testProxy(proxyInput.trim() || undefined)
+      setProxyTestRes(res)
+      onToast(res.detail, !res.ok)
+    } catch (error: any) {
+      onToast(error.message, true)
+    } finally {
+      setTestingProxy(false)
+    }
+  }
 
   const handleStartBootstrap = async () => {
     setStartingBoot(true)
@@ -527,6 +570,58 @@ export function EnvPage({
             <div className="v">内置</div>
             <div className="d">纯 Node zip / tar.gz</div>
           </div>
+        </div>
+
+        <div className="card">
+          <div className="row" style={{ marginBottom: 8 }}>
+            <h2 style={{ margin: 0 }}>网络代理配置</h2>
+            {proxyCfg ? (
+              <span className={`tag ${proxyCfg.effective ? 'ok' : ''}`}>
+                {proxyCfg.source === 'config'
+                  ? '已配置（界面）'
+                  : proxyCfg.source === 'env'
+                    ? '环境变量生效中'
+                    : proxyCfg.source === 'wsl-gateway'
+                      ? 'WSL 自动探测'
+                      : '未配置'}
+              </span>
+            ) : null}
+            <span style={{ flex: 1 }} />
+            <button type="button" className="sm" disabled={testingProxy || savingProxy} onClick={handleTestProxy}>
+              {testingProxy ? '测试中…' : '测试 GitHub 连通性'}
+            </button>
+            <button
+              type="button"
+              className="primary sm"
+              disabled={savingProxy || testingProxy}
+              onClick={handleSaveProxy}
+            >
+              {savingProxy ? '保存中…' : '保存代理'}
+            </button>
+          </div>
+          <div className="muted" style={{ fontSize: 13, marginBottom: 10 }}>
+            用于一键初始化、GitHub 机器人登录、插件下载与版本更新检测（保存后立即生效，无需重启管理台；留空保存可清除）。
+          </div>
+          <div className="row" style={{ gap: 8 }}>
+            <input
+              value={proxyInput}
+              onChange={(e) => setProxyInput(e.target.value)}
+              placeholder={
+                proxyCfg?.effective
+                  ? `当前生效：${proxyCfg.effective}（输入新地址覆盖，例如 http://10.1.102.48:7897）`
+                  : '例如：http://10.1.102.48:7897 或 socks5://127.0.0.1:7897'
+              }
+            />
+          </div>
+          {proxyTestRes ? (
+            <div className="muted" style={{ fontSize: 12.5, marginTop: 8 }}>
+              <span className={`tag ${proxyTestRes.ok ? 'ok' : 'fail'}`} style={{ marginRight: 6 }}>
+                {proxyTestRes.ok ? '连通' : '失败'}
+              </span>
+              {proxyTestRes.detail}
+              {proxyTestRes.proxy ? `（代理：${proxyTestRes.proxy}）` : '（直连）'}
+            </div>
+          ) : null}
         </div>
 
         <div className="card">

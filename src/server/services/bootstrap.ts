@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { BootstrapJobState } from '../../shared/types.js'
-import { PATHS, runStreaming } from '../infra/exec.js'
+import { PATHS, proxyEnv, runStreaming } from '../infra/exec.js'
 import { IS_WIN_HOST, WSL_INFO } from '../infra/runtime.js'
 
 const MAX_LOG_CHARS = 120_000
@@ -69,7 +69,7 @@ export function startBootstrapJob(opts: { withLark?: boolean } = {}): BootstrapJ
   const args = [runtimeScript, '--root', PATHS.root]
   if (withLark) args.push('--with-lark')
 
-  void runStreaming('bash', args, 15 * 60 * 1000, {}, chunk => {
+  void runStreaming('bash', args, 15 * 60 * 1000, proxyEnv(), chunk => {
     // Strip UTF-16LE / NUL noise and WSL NAT proxy warning lines.
     const clean = chunk
       .replace(/\0/g, '')
