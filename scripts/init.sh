@@ -161,6 +161,41 @@ else
   fi
 fi
 
+# Bundled pnpm (used for plugin library and SuperAgent bundle builds).
+resolve_pnpm() {
+  if [ -f "$ROOT/toolchain/dsh/lib/node_modules/pnpm/bin/pnpm.cjs" ]; then
+    printf '%s' "$ROOT/toolchain/dsh/lib/node_modules/pnpm/bin/pnpm.cjs"
+  elif [ -f "$ROOT/toolchain/dsh/lib/node_modules/pnpm/bin/pnpm.mjs" ]; then
+    printf '%s' "$ROOT/toolchain/dsh/lib/node_modules/pnpm/bin/pnpm.mjs"
+  elif [ -x "$ROOT/toolchain/dsh/bin/pnpm" ]; then
+    printf '%s' "$ROOT/toolchain/dsh/bin/pnpm"
+  fi
+}
+run_pnpm_cmd() {
+  local entry="$1"; shift
+  if [ -x "$entry" ] && [ "${entry%.cjs}" = "$entry" ] && [ "${entry%.mjs}" = "$entry" ]; then
+    "$entry" "$@"
+  else
+    "$NODE_BIN" "$entry" "$@"
+  fi
+}
+
+PNPM_BIN="$(resolve_pnpm)"
+if [ -n "$PNPM_BIN" ]; then
+  ok "pnpm $(run_pnpm_cmd "$PNPM_BIN" --version 2>/dev/null | tail -1)"
+else
+  no "pnpm"
+  if [ "$MODE" = install ] && [ -x "$NODE_BIN" ]; then
+    say ""
+    say "== 安装内置 pnpm =="
+    mkdir -p "$ROOT/toolchain/dsh"
+    run_with_proxy_fallback "$NODE_BIN" "$NPM_CLI" \
+      install --global --prefix "$ROOT/toolchain/dsh" pnpm 2>&1 | tail -5 | sed 's/^/  /'
+    PNPM_BIN="$(resolve_pnpm)"
+    [ -n "$PNPM_BIN" ] && ok "pnpm $(run_pnpm_cmd "$PNPM_BIN" --version 2>/dev/null | tail -1)"
+  fi
+fi
+
 # GitHub CLI: reuse system binary if present, otherwise download release tarball.
 if [ -x "$GH_BIN" ]; then
   ok "gh $("$GH_BIN" --version 2>/dev/null | head -1)"
@@ -206,14 +241,6 @@ fi
 
 # ---------- 2.5 SuperAgent plugin bundle ----------
 BUNDLE_DIR="$ROOT/bundles/dsh-superagent"
-PNPM_BIN=""
-if [ -x "$ROOT/toolchain/dsh/bin/pnpm" ]; then
-  PNPM_BIN="$ROOT/toolchain/dsh/bin/pnpm"
-elif [ -f "$ROOT/toolchain/dsh/lib/node_modules/pnpm/bin/pnpm.cjs" ]; then
-  PNPM_BIN="$ROOT/toolchain/dsh/lib/node_modules/pnpm/bin/pnpm.cjs"
-elif [ -f "$ROOT/toolchain/dsh/lib/node_modules/pnpm/bin/pnpm.mjs" ]; then
-  PNPM_BIN="$ROOT/toolchain/dsh/lib/node_modules/pnpm/bin/pnpm.mjs"
-fi
 if [ -d "$BUNDLE_DIR/.git" ]; then
   ok "bundles/dsh-superagent ($(git -C "$BUNDLE_DIR" rev-parse --short HEAD 2>/dev/null || echo present))"
 else
@@ -232,13 +259,8 @@ if [ "$MODE" = install ] && [ -d "$BUNDLE_DIR/.git" ] && [ ! -d "$BUNDLE_DIR/lib
   say ""
   say "== 安装依赖并构建 DSH SuperAgent 插件 =="
   export PATH="$ROOT/toolchain/node/bin:$ROOT/toolchain/dsh/bin:$PATH"
-  if [ -x "$PNPM_BIN" ]; then
-    (cd "$BUNDLE_DIR" && run_with_proxy_fallback "$PNPM_BIN" install --prefer-offline 2>&1 | tail -5 | sed 's/^/  /')
-    (cd "$BUNDLE_DIR" && "$PNPM_BIN" build 2>&1 | tail -5 | sed 's/^/  /')
-  else
-    (cd "$BUNDLE_DIR" && run_with_proxy_fallback "$NODE_BIN" "$PNPM_BIN" install --prefer-offline 2>&1 | tail -5 | sed 's/^/  /')
-    (cd "$BUNDLE_DIR" && "$NODE_BIN" "$PNPM_BIN" build 2>&1 | tail -5 | sed 's/^/  /')
-  fi
+  (cd "$BUNDLE_DIR" && run_with_proxy_fallback run_pnpm_cmd "$PNPM_BIN" install --prefer-offline 2>&1 | tail -5 | sed 's/^/  /')
+  (cd "$BUNDLE_DIR" && run_pnpm_cmd "$PNPM_BIN" build 2>&1 | tail -5 | sed 's/^/  /')
   [ -d "$BUNDLE_DIR/lib" ] && ok "bundles/dsh-superagent/lib 已构建"
 fi
 

@@ -685,8 +685,8 @@ export function EnvPage({
             </button>
           </div>
           <div className="muted" style={{ fontSize: 13, marginBottom: 10 }}>
-            自动创建运行目录、安装内置 Node / DSH CLI / GitHub CLI、拉取并构建 DSH SuperAgent
-            插件、生成全部命令垫片并预置插件库。操作完全幂等，已装好的组件会自动跳过。
+            自动创建运行目录、安装内置 Node / DSH CLI / pnpm / GitHub CLI、拉取并构建 DSH SuperAgent
+            插件、生成全部命令垫片。操作完全幂等，已装好的组件会自动跳过。
           </div>
           {platform.platform === 'win32' && !platform.distro ? (
             <div className="muted" style={{ fontSize: 13, marginBottom: 8 }}>
