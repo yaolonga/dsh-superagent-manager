@@ -19,7 +19,7 @@ import {
 } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { dirname } from 'node:path'
+import { basename, dirname } from 'node:path'
 
 export interface WslDetection {
   available: boolean
@@ -117,8 +117,19 @@ export function toHostPath(runtimePath: string): string {
 /** Safe filesystem helpers that transparently map POSIX runtime paths on Windows. */
 export const rtExists = (p: string): boolean => {
   if (IS_WIN_HOST && !WSL_INFO.available) return false
+  const host = toHostPath(p)
   try {
-    return existsSync(toHostPath(p))
+    if (existsSync(host)) return true
+    if (IS_WIN_HOST) {
+      // On Windows, Node's existsSync/lstatSync returns false/EISDIR for Linux symlinks
+      // exposed over \\wsl.localhost\... (9P reparse points). Fall back to parent readdir.
+      const parent = dirname(host)
+      const name = basename(host)
+      if (parent && parent !== host && name && existsSync(parent)) {
+        return readdirSync(parent).includes(name)
+      }
+    }
+    return false
   } catch {
     return false
   }

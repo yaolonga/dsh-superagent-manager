@@ -202,6 +202,7 @@ export async function platformInfo(): Promise<PlatformInfoResponse> {
     ok:
       rtExists(posix.join(PATHS.bin, bin)) ||
       rtExists(posix.join(PATHS.node, 'bin', bin)) ||
+      rtExists(posix.join(PATHS.gh, 'bin', bin)) ||
       rtExists(posix.join(PATHS.lark, 'bin', bin)),
   }))
 
