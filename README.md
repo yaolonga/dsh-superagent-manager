@@ -55,6 +55,40 @@
 
 ---
 
+## 界面预览
+
+### 多项目 Profile 总览
+一屏查看所有已创建的 SuperAgent 项目 profile、端口、代码仓库、飞书状态与服务健康，支持一键重启、停止或内嵌打开真实 DSH 面板。
+
+![多项目 Profile 总览](./assets/screenshots/overview.png)
+
+### 一键新建 Profile
+填写项目信息、勾选公共插件库插件并选择共享默认模型或独立模型，自动完成 profile 派生、目录初始化与服务拉起。
+
+![一键新建 Profile](./assets/screenshots/new-profile.png)
+
+### 公共插件库（多 Profile 同步）
+支持从 DSH 插件市场检索下载、`npm` 包名、本地 `link:` 目录与压缩包上传，一次下载维护后可同步到多个 profile。
+
+![公共插件库](./assets/screenshots/plugins.png)
+
+### 共享模型与 Provider 管理（多 Profile 同步）
+集中维护多模型 Provider、自动拉取远端模型列表并隔离保存 API 密钥，所有 profile 共享同步，也支持单 profile 覆盖。
+
+![共享模型与 Provider 管理](./assets/screenshots/models.png)
+
+### 机器人身份配置（GitHub / 飞书）
+可视化完成 GitHub 机器人授权（浏览器 Device Flow / PAT）与飞书机器人凭据校验配置，告别繁琐的命令行与配置文件。
+
+![机器人身份配置](./assets/screenshots/identity.png)
+
+### 版本检测与更新（GitHub Releases）
+统一通过 GitHub Releases API 检测管理台与 DSH SuperAgent 插件更新，支持折叠查看更新日志、DSH 版本墙校验、一键更新与回滚。
+
+![版本检测与更新](./assets/screenshots/updates.png)
+
+---
+
 ## 架构概览
 
 ```text

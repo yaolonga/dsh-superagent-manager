@@ -55,6 +55,40 @@ When running the SuperAgent prototype plugin in DeepSeek Harness (`dsh`), **each
 
 ---
 
+## Screenshots
+
+### Multi-Project Profile Overview
+Monitor all SuperAgent project profiles, ports, repositories, Feishu status, and service health at a glance, with one-click restart, stop, and embedded live DSH panels.
+
+![Multi-Project Profile Overview](./assets/screenshots/overview.png)
+
+### Create New Profile
+Create an isolated per-project profile with a single form—picking plugins from the shared library and inheriting or overriding the model configuration.
+
+![Create New Profile](./assets/screenshots/new-profile.png)
+
+### Shared Plugin Library (Multi-Profile Sync)
+Search and download plugins from the DSH market index, import via `npm`, local `link:`, or `.zip`/`.tar.gz` archives, and sync across multiple profiles.
+
+![Shared Plugin Library](./assets/screenshots/plugins.png)
+
+### Shared Model & Provider Management (Multi-Profile Sync)
+Centrally manage model providers, fetch remote `/models` lists, isolate API keys in `env.local (0600)`, and sync across profiles while supporting per-profile overrides.
+
+![Shared Model & Provider Management](./assets/screenshots/models.png)
+
+### Bot Identity Setup (GitHub & Feishu / Lark)
+Configure global GitHub (Device Flow / PAT) and Feishu/Lark bot identities through guided forms with automatic credential verification.
+
+![Bot Identity Setup](./assets/screenshots/identity.png)
+
+### Updates & Releases (GitHub Releases API)
+Track releases and collapsible changelogs for both `dsh-superagent-manager` and the DSH SuperAgent plugin with `engines.dsh` version-wall checks and one-click rollback.
+
+![Updates & Releases](./assets/screenshots/updates.png)
+
+---
+
 ## Architecture
 
 ```text
