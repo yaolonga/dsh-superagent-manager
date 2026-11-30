@@ -1,118 +1,120 @@
 # dsh-superagent-manager
 
-**English** | [简体中文](./README.zh-CN.md)
+**简体中文** | [English](./README.en.md)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-%3E%3D20.11-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.7-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)](https://react.dev/)
-[![Platform](https://img.shields.io/badge/Platform-Windows%20(WSL2)%20%7C%20Linux%20%7C%20macOS-informational)](#architecture)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20(WSL2)%20%7C%20Linux%20%7C%20macOS-informational)](#架构概览)
 
-A cross-platform local web console for visually managing **DeepSeek Harness (`dsh`)** SuperAgent profiles, shared plugin libraries, model providers, bot identities, and GitHub Releases updates.
+面向 **ds-superagent 原型（DeepSeek Harness SuperAgent）** 的跨平台本地 Web 多项目管理控制台。
 
-> **Scope**: `dsh-superagent-manager` is a local orchestration and operations console. It delegates profile execution and plugin runtime semantics to DSH itself and binds strictly to `127.0.0.1` for single-user local administration.
+它专注于解决 **单个开发/运维环境同时跑多个 SuperAgent 项目** 的痛点：通过可视化界面**一键创建和管理多个独立 profile**，大幅**简化 SuperAgent 的 GitHub 与飞书配置**（机器人授权、仓库/飞书群绑定、允许名单、作用域防冲突），并统一维护公共插件库、共享模型 provider、环境体检与基于 GitHub Releases 的底座更新。
 
----
-
-## Key Features
-
-- **Profile Lifecycle Management**
-  - Create, start, stop, restart, inspect logs, and archive-delete DSH profiles from a single web UI.
-  - Embed live DSH profile panels via keep-alive `iframe` without losing session state when switching views.
-  - Strictly enforces resource isolation across profiles (repository, Feishu chat, base clone path, and port conflict detection).
-- **Shared Plugin Library**
-  - Browse and install plugins from DSH plugin market indexes (default built-in index with 7,000+ entries).
-  - Supports `npm` specs, local `link:` paths, and direct `.zip` / `.tar.gz` archive uploads extracted in pure Node.js with path-traversal and size-cap protection.
-  - Explicit per-profile plugin sync without forcing unexpected service restarts.
-- **Shared Model & Provider Configuration**
-  - Centrally manage `openai-completions`, `openai-responses`, and `anthropic-messages` providers in `models.patch.yml`.
-  - Fetch remote model lists directly from provider `/models` endpoints; store API keys separately in `env.local` (`0600`).
-  - Support both shared default models and per-profile model overrides.
-- **Bot Identity Management**
-  - Global isolated bot identities for **GitHub** (Device Flow OAuth or PAT via `gh-agent`) and **Feishu / Lark** (credential pre-validation with automatic `.enc` backup & rollback via `lark-bot`).
-- **Environment Diagnostics & GitHub Releases Updates**
-  - Parallel 20+ item health checks covering runtime toolchains, DSH version walls, credentials, disk usage, archive pruning, and workspace/session consistency.
-  - Built-in **GitHub Releases API** update checker for both `dsh-superagent-manager` and the `dsh-superagent` bundle, with `engines.dsh` version-wall verification, atomic rollback on build failure, and manual profile restart banners.
-- **Cross-Platform Host Architecture**
-  - Runs the HTTP control plane and React UI natively on **Windows**, **Linux**, or **macOS**.
-  - On Windows, `RuntimeAdapter` transparently bridges Linux DSH commands and files into **WSL2** via safe argument arrays (`wsl.exe`) and `\\wsl.localhost\...` with symlink handling.
+> **定位说明**：`dsh-superagent-manager` 是单用户本地运维控制台，只监听 `127.0.0.1`。它负责编排、隔离与可视化配置，不重造 DSH / SuperAgent 自身概念，底层运行语义仍完全由 DSH 与 SuperAgent 原型承担。
 
 ---
 
-## Architecture
+## 核心特性
+
+- **ds-superagent 多项目与多 Profile 创建管理**
+  - 按代码仓库一键创建独立 profile（自动分配独立端口、状态目录、基线 clone、会话与工作区登记），轻松并行运行多个 SuperAgent 项目。
+  - 在同一控制台内统一启停、重启、查看实时日志、归档删除 profile，并内嵌真实 DSH 面板（`iframe` 保活，切换页面不丢现场）。
+  - 自动检测并拦截跨 profile 的资源冲突（仓库、飞书群、clone 目录、端口与宽泛 `@` 策略），确保每个项目边界清晰。
+- **大幅简化 SuperAgent 配置（GitHub / 飞书）**
+  - **GitHub 一键接入**：可视化完成机器人账号登录（浏览器 Device Flow 授权或 PAT，独立隔离在 `gh-agent` 配置目录中），自动校验目标仓库写权限，表单式配置仓库、分支与允许名单。
+  - **飞书快速配置**：统一维护全局飞书机器人身份（写入前自动预校验凭据有效性，并在初始化前备份/回滚 `.enc` 密钥文件）；单 profile 表单勾选启用飞书来源、选择/填写群 `chat_id`、接收策略（仅 `@` / 全部）与名单同步群（`syncChat`），免去手写复杂 YAML 补丁。
+- **公共插件库**
+  - 支持接入 DSH 插件市场索引检索下载（默认内置索引涵盖 7,000+ 插件）。
+  - 支持 `npm` 包名、本地 `link:` 目录以及直接上传 `.zip` / `.tar.gz` 压缩包（纯 Node 解压，内置路径穿越拦截与体积上限保护）。
+  - 创建 profile 时直接勾选预装，后续可按需显式同步到指定 profile（不静默重启服务）。
+- **共享模型与 Provider 管理**
+  - 在 `models.patch.yml` 统一维护 `openai-completions`、`openai-responses`、`anthropic-messages` 三类 provider，API Key 独立保存在 `env.local`（`0600` 权限）。
+  - 支持携带密钥拉取远端 `/models` 模型列表；所有 profile 默认继承共享模型，也支持为单个 profile 单独指定模型。
+- **环境体检与 GitHub Releases 更新**
+  - 20+ 项并行健康检查：覆盖工具链、DSH 版本墙、机器人身份、模型密钥、磁盘与归档清理、工作区与会话目录一致性。
+  - 统一通过 **GitHub Releases API** 检测管理台与 SuperAgent 底座更新；支持 `engines.dsh` 版本墙预检、构建失败自动回滚、一键回滚上一版，以及待重启横幅灰度生效。
+- **跨平台宿主机架构**
+  - HTTP 控制面与 React 界面直接运行在 **Windows**、**Linux** 或 **macOS** 宿主机。
+  - Windows 下通过 `RuntimeAdapter` 自动桥接 **WSL2**，采用参数数组安全调用 `wsl.exe`，并通过 `\\wsl.localhost\...`（含 WSL 软链接兼容处理）透明访问运行根配置。
+
+---
+
+## 架构概览
 
 ```text
-┌─ Presentation Layer   src/web/ (React 19 + TSX + Vite -> dist/web/)
+┌─ 展示层  src/web/ (React 19 + TSX + Vite -> dist/web/)
 │    api/client.ts · components/{Sidebar,Dialog,Dropdown,Icons} · pages/*
 │
-├─ Control Plane        src/server/ (TypeScript + Node http -> dist/server/{cli,index}.mjs)
-│    ├─ cli.ts / index.ts        CLI flags, HTTP routing, token/cookie auth, static serving
-│    ├─ infra/runtime.ts         Cross-platform RuntimeAdapter (Win <-> WSL2 / native POSIX)
+├─ 控制面  src/server/ (TypeScript + 原生 Node http -> dist/server/{cli,index}.mjs)
+│    ├─ cli.ts / index.ts        CLI 参数解析、HTTP 路由、token/cookie 鉴权、静态资源
+│    ├─ infra/runtime.ts         跨平台 RuntimeAdapter（Win <-> WSL2 / Linux & macOS 原生）
 │    ├─ infra/{config,exec,dsh-client}.ts
 │    └─ services/{profile,catalog,checks,identity,updates,archive}.ts
 │
-└─ Runtime & Data Root  ~/.dsh-superagent-manager/  (inside WSL2 on Windows)
+└─ 运行与数据根  ~/.dsh-superagent-manager/（Windows 下位于 WSL2 内）
      ├─ config/       config.json · env.local (0600) · models.patch.yml
-     ├─ dsh-home/     Isolated DSH_HOME (profiles, credentials, plugin state)
+     ├─ dsh-home/     独立隔离的 DSH_HOME（profiles、凭据、插件状态）
      ├─ data/         projects/<profile>/ · plugin-store/ · plugins/
-     ├─ toolchain/    Isolated node · dsh · gh · lark
-     ├─ bundles/      dsh-superagent (Git repository linked into profiles)
+     ├─ toolchain/    独立内置的 node · dsh · gh · lark
+     ├─ bundles/      dsh-superagent（Git 仓库，通过 link: 链接到各 profile）
      ├─ state/        token (0600) · catalog.json · gh-agent-config/ · superagent-update.json
-     ├─ bin/          Generated shims (dsh · gh-agent · lark-bot · new-project · ...)
-     └─ _archive/     Archived removed profiles
+     ├─ bin/          自动生成的 shim（dsh · gh-agent · lark-bot · new-project · ...）
+     └─ _archive/     已删除 profile 的自动归档目录
 ```
 
 ---
 
-## Prerequisites
+## 环境要求
 
-### Host Machine (runs the Web Console)
+### 宿主机（运行 Web 管理台）
 - **Node.js** `>= 20.11`
-- **Windows only**: **WSL2** with a Linux distribution (e.g. `Ubuntu-22.04`)
+- **仅 Windows**：需已安装 **WSL2** 及 Linux 发行版（如 `Ubuntu-22.04`）
 
-### Linux / WSL2 Runtime Environment
-| Dependency | Required | Sharing / Isolation Strategy |
+### Linux / WSL2 运行环境
+| 组件 | 是否必需 | 共用 / 隔离策略 |
 |---|---|---|
-| `python3` | Yes | Shared from system `PATH` (used by `dsh-superagent` service scripts) |
-| `git` (`>= 2.32`) | Yes | Shared from system `PATH` |
-| `node` (`22.20.0`) | Yes | Isolated in `<root>/toolchain/node` (installed automatically by `scripts/init.sh`) |
-| `dsh` (`0.2.1-rc.3`) | Yes | Isolated in `<root>/toolchain/dsh` (pinned to satisfy `engines.dsh`) |
-| `gh` (GitHub CLI) | For GitHub source | Binary placed/linked at `<root>/toolchain/gh/bin/gh`; auth isolated in `state/gh-agent-config` |
-| `@larksuite/cli` | Optional (Feishu) | Installed in `<root>/toolchain/lark`; config isolated in `~/.lark-cli-dsh-superagent` |
+| `python3` | 必需 | 直接共用系统 `PATH`（profile 服务启停脚本依赖） |
+| `git`（`>= 2.32`） | 必需 | 直接共用系统 `PATH` |
+| `node`（`22.20.0`） | 必需 | 独立内置于 `<运行根>/toolchain/node`（由 `scripts/init.sh` 自动安装） |
+| `dsh`（`0.2.1-rc.3`） | 必需 | 独立内置于 `<运行根>/toolchain/dsh`（锁定版本以满足 `engines.dsh` 版本墙） |
+| `gh`（GitHub CLI） | 使用 GitHub 来源时必需 | 置于或软链至 `<运行根>/toolchain/gh/bin/gh`，登录态隔离于 `state/gh-agent-config` |
+| `@larksuite/cli` | 可选（启用飞书时需要） | 安装于 `<运行根>/toolchain/lark`，配置隔离于 `~/.lark-cli-dsh-superagent` |
 
 ---
 
-## Quick Start
+## 快速开始
 
-### 1. Clone the Repository
+### 1. 克隆仓库
 
 ```bash
 git clone https://github.com/yaolonga/dsh-superagent-manager.git
 cd dsh-superagent-manager
 ```
 
-### 2. Initialize the Linux / WSL2 Runtime Root
+### 2. 初始化 Linux / WSL2 运行根目录
 
-On Windows, first install WSL2 (`wsl --install -d Ubuntu-22.04`) if you don't have it, then run the following **inside WSL2** (Linux/macOS users run directly in a local terminal):
+Windows 用户若未安装 WSL2，请先在管理员 PowerShell 中运行 `wsl --install -d Ubuntu-22.04`。随后在 **WSL2 终端**内执行（Linux / macOS 用户直接在本机终端执行）：
 
 ```bash
-# Install system prerequisites (Ubuntu / Debian)
+# 安装基础系统依赖（Ubuntu / Debian）
 sudo apt-get update && sudo apt-get install -y python3 git curl xz-utils
 
-# Create runtime layout, install isolated Node & DSH CLI, generate shims, seed plugins
+# 创建运行根骨架、安装内置 Node 与 DSH CLI、生成 shim、预置插件库
 bash scripts/init.sh
 
-# (Optional) Install Feishu CLI if you plan to use Feishu sources
+# （可选）如需使用飞书来源，安装飞书 CLI
 ~/.dsh-superagent-manager/toolchain/node/bin/npm install --global \
   --prefix ~/.dsh-superagent-manager/toolchain/lark @larksuite/cli
 
-# Re-generate shims after adding optional CLI tools
+# 补装外部工具后重新生成一次 shim
 bash scripts/gen-shims.sh --root ~/.dsh-superagent-manager
 ```
 
-### 3. Build and Start the Web Console
+### 3. 构建并启动管理台
 
-Run on your **host machine** (Windows PowerShell, macOS, or Linux):
+在**宿主机终端**（Windows PowerShell / macOS / Linux）运行：
 
 ```bash
 npm install
@@ -120,73 +122,73 @@ npm run build
 npm start
 ```
 
-The server prints an authenticated local URL:
+启动后终端会打印带鉴权 token 的本地访问地址：
 
 ```text
-dsh-superagent-manager: http://127.0.0.1:3090/?token=<your-token>
+dsh-superagent-manager: http://127.0.0.1:3090/?token=<你的 token>
 ```
 
-Open it in your browser, then follow **Environment -> Setup Guide** to configure your shared model provider, bot identities, and first profile.
+在浏览器中打开该地址，进入「环境 → 安装引导」即可按清单完成共享模型、GitHub / 飞书机器人身份与首个 profile 的创建。
 
-### CLI Options
+### CLI 参数
 
 ```bash
-dsh-superagent-manager [options]
+dsh-superagent-manager [选项]
 
-Options:
-  --port <port>     HTTP listen port (default: 3090, or env PORT)
-  --root <dir>      Runtime root directory (default: ~/.dsh-superagent-manager, or env DSH_SAM_ROOT)
-  --print-token     Print the authenticated URL and exit
-  -h, --help        Show help
+选项:
+  --port <port>     HTTP 监听端口（默认 3090，或环境变量 PORT）
+  --root <dir>      运行根目录（默认 ~/.dsh-superagent-manager，或环境变量 DSH_SAM_ROOT）
+  --print-token     打印带 token 的访问地址后退出
+  -h, --help        显示帮助
 ```
 
 ---
 
-## Updates & Releases
+## 版本检测与更新机制
 
-Both `dsh-superagent-manager` and `dsh-superagent` use the **GitHub Releases API** for update detection under **Environment -> Updates**:
+管理台本体与 SuperAgent 底座均在 **「环境 → 版本与更新」** 中统一通过 **GitHub Releases API** 管理：
 
-- **Manager updates**: Checks the configured GitHub repository's latest release, displays release notes, and provides upgrade commands.
-- **SuperAgent bundle updates**:
-  1. Checks the configured fork/upstream repository's latest GitHub Release.
-  2. Verifies `engines.dsh` compatibility against the installed DSH CLI before modifying the working tree.
-  3. Runs `pnpm install` and `pnpm build` (using the pinned bundled `pnpm`) only when relevant files changed, with **automatic git rollback on failure**.
-  4. Never force-restarts running profiles; instead displays a pending-restart banner so you can roll out restarts one profile at a time or roll back with one click.
+- **管理台更新**：检测所配置 GitHub 仓库的最新 Release，展示更新说明并提供升级命令。
+- **SuperAgent 底座更新**（支持指向你自己的 fork 仓库）：
+  1. 通过 GitHub Releases API 检测最新发布的 Release 标签（直连受限时自动回退到已登录的 `gh-agent`）。
+  2. 切换代码前先读取目标版本的 `engines.dsh`，与当前内置 DSH CLI 做**版本墙校验**，不兼容直接拦截。
+  3. 仅当锁文件或源码有变更时，使用内置钉版 `pnpm` 执行 `install` 与 `build`；**任一步失败自动回滚到更新前的 commit**。
+  4. 更新完成后**绝不自动重启**正在运行的 profile，而是弹出待重启提示条，方便先重启单个测试 profile 验证，再逐步重启生产 profile 或一键回滚。
 
 ---
 
-## Development
+## 本地开发
 
 ```bash
-# Start Vite frontend dev server (proxies /api to 127.0.0.1:3090)
+# 启动 Vite 前端开发服务（自动将 /api 代理到 127.0.0.1:3090）
 npm run dev
 
-# Type checking
+# 类型检查
 npm run typecheck
 
-# Linting & formatting (Biome)
+# 代码规范检查与格式化（Biome）
 npm run lint
 npm run format
 
-# Unit & API smoke tests (Vitest)
+# 运行单元测试与接口冒烟测试（Vitest）
 npm test
 
-# Production build (tsup + Vite)
+# 生产构建（tsup 后端 + Vite 前端）
 npm run build
 ```
 
 ---
 
-## Security Model
+## 安全模型
 
-- **Localhost only**: Strictly binds to `127.0.0.1`.
-- **Authentication**: Constant-time token comparison (`timingSafeEqual`) exchanged for an `HttpOnly; SameSite=Strict` cookie.
-- **Secret isolation**: API keys (`config/env.local`) and access token (`state/token`) are stored with `0600` permissions (synchronized via `chmod 600` inside WSL2 on Windows).
-- **Safe process execution**: All WSL and runtime subprocess invocations use argument arrays (`execFile` / `spawn`), never shell string interpolation.
-- **Safe archive extraction**: Pure-Node `.zip` / `.tar.gz` extractor blocks path traversal (`../`, absolute paths), caps file count and total extracted size (512 MB), and skips symlinks.
+- **仅限本机访问**：HTTP 服务严格绑定在 `127.0.0.1`。
+- **鉴权机制**：使用常量时间比对（`timingSafeEqual`）校验 token，并签发 `HttpOnly; SameSite=Strict` Cookie。
+- **敏感文件隔离**：API 密钥（`config/env.local`）与访问 token（`state/token`）均以 `0600` 权限落盘（Windows 下同步在 WSL2 内执行 `chmod 600`）。
+- **命令注入防护**：所有外部命令与 `wsl.exe` 桥接均采用参数数组调用，禁止 shell 字符串拼接。
+- **安全压缩包解压**：纯 Node `.zip` / `.tar.gz` 解压器严格拦截越界路径（`../`、绝对路径），限制文件条目数与总解压体积（512 MB），并跳过符号链接。
 
 ---
 
-## License
+## 开源协议
 
-This project is licensed under the [MIT License](./LICENSE).
+本项目基于 [MIT License](./LICENSE) 开源。
