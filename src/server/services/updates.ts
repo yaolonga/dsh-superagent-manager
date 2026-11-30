@@ -80,8 +80,8 @@ export function saveUpdateConfig(input: UpdateConfig): UpdateConfig {
   }
   const managerRepo = input.managerRepo ? parseGithubRepo(input.managerRepo) : null
   const superagentRepo = input.superagentRepo ? parseGithubRepo(input.superagentRepo) : null
-  if (input.managerRepo && !managerRepo) throw new Error('管理台仓库格式应为 owner/repo')
-  if (input.superagentRepo && !superagentRepo) throw new Error('SuperAgent 仓库格式应为 owner/repo')
+  if (input.managerRepo && !managerRepo) throw new Error('管理台更新源格式应为 owner/repo')
+  if (input.superagentRepo && !superagentRepo) throw new Error('DSH SuperAgent 插件更新源格式应为 owner/repo')
   config.updates = {
     ...(config.updates ?? {}),
     managerRepo,
@@ -300,14 +300,14 @@ async function gitFetchTarget(remoteUrl: string, tag?: string) {
 
 export async function applySuperagentUpdate(requestedTag?: string): Promise<SuperagentApplyResult> {
   if (!rtExists(BUNDLE_DIR)) {
-    throw new Error(`找不到 SuperAgent 目录：${BUNDLE_DIR}`)
+    throw new Error(`找不到 DSH SuperAgent 插件目录：${BUNDLE_DIR}`)
   }
   const status = await checkUpdates(true)
   const targetTag = (requestedTag || status.superagent.latest?.tag || '').trim()
   if (!targetTag) throw new Error('没有可用的 GitHub Release 版本可更新')
   if (!TAG_RE.test(targetTag)) throw new Error(`非法的 Release 标签：${targetTag}`)
   const repo = status.superagent.repo
-  if (!repo) throw new Error('未配置 SuperAgent GitHub 仓库')
+  if (!repo) throw new Error('未配置 DSH SuperAgent 插件更新源')
 
   const beforeFull = await run('git', ['-C', BUNDLE_DIR, 'rev-parse', 'HEAD'], 10_000)
   if (!beforeFull.ok) throw new Error(`读取当前 commit 失败：${beforeFull.stderr}`)

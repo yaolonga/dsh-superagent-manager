@@ -44,7 +44,7 @@ It focuses on running **multiple SuperAgent projects side by side** on one machi
   - Fetch remote model lists directly from provider `/models` endpoints; **configure once and sync across profiles**, while still allowing per-profile model overrides.
 - **Environment Diagnostics & GitHub Releases Updates**
   - Parallel 20+ item health checks covering toolchains, DSH version walls, bot credentials, API keys, disk usage, archive pruning, and workspace/session consistency.
-  - Unified **GitHub Releases API** update checker for both `dsh-superagent-manager` and the `dsh-superagent` bundle, with `engines.dsh` version-wall checks, automatic rollback on build failure, one-click rollback, and manual profile restart banners.
+  - Unified **GitHub Releases API** update checker for both `dsh-superagent-manager` and the **DSH SuperAgent plugin**, with `engines.dsh` version-wall checks, automatic rollback on build failure, one-click rollback, and manual profile restart banners.
 - **Cross-Platform Host Architecture**
   - Runs the HTTP control plane and React UI natively on **Windows**, **Linux**, or **macOS**.
   - On Windows, `RuntimeAdapter` transparently bridges Linux DSH commands and files into **WSL2** via safe argument arrays (`wsl.exe`) and `\\wsl.localhost\...` with symlink support.
@@ -154,15 +154,15 @@ Options:
 
 - **Upstream prototype**: [deepseek-ai/dsh-superagent-prototype](https://github.com/deepseek-ai/dsh-superagent-prototype)
 - **Active update source**: [yaolonga/dsh-superagent-prototype](https://github.com/yaolonga/dsh-superagent-prototype)
-  - `master` branch: primary update source for the SuperAgent prototype bundle (active development and release baseline)
+  - `master` branch: primary update source for the DSH SuperAgent prototype plugin (active development and release baseline)
   - `main` branch: tracks and syncs remote upstream updates from `deepseek-ai/dsh-superagent-prototype`
 
 ### GitHub Releases API Update Flow
 
-Both `dsh-superagent-manager` and `dsh-superagent` use the **GitHub Releases API** under **Environment -> Updates**:
+Both `dsh-superagent-manager` and the **DSH SuperAgent plugin** use the **GitHub Releases API** under **Environment -> Updates**:
 
 - **Manager updates**: Checks the configured GitHub repository's latest release, shows release notes, and provides upgrade commands.
-- **SuperAgent bundle updates**:
+- **DSH SuperAgent plugin updates**:
   1. Checks the configured fork/upstream repository's latest GitHub Release.
   2. Verifies `engines.dsh` compatibility against the installed DSH CLI before modifying files.
   3. Runs `pnpm install` and `pnpm build` (using the pinned bundled `pnpm`) only when needed, with **automatic git rollback on failure**.

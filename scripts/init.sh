@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Creates / repairs the manager root.
 #
-#   bash bin/init                 # 建骨架 + 缺什么装什么
-#   bash bin/init --check         # 只报告
-#   bash bin/init --upgrade       # 只刷新 web/ 与 shims（不动配置和数据）
-#   bash bin/init --root <dir>
+#   bash scripts/init.sh                 # 建骨架 + 缺什么装什么
+#   bash scripts/init.sh --check         # 只报告
+#   bash scripts/init.sh --upgrade       # 只刷新 shims（不动配置和数据）
+#   bash scripts/init.sh --root <dir>
 #
 # Layout:
 #   <root>/config/  dsh-home/  data/  toolchain/  cache/  web/  state/  logs/  bin/  _archive/

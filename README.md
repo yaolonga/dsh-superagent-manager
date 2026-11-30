@@ -20,7 +20,7 @@
 
 面向 **ds-superagent 原型**（上游：[deepseek-ai/dsh-superagent-prototype](https://github.com/deepseek-ai/dsh-superagent-prototype)，当前维护分支：[yaolonga/dsh-superagent-prototype](https://github.com/yaolonga/dsh-superagent-prototype)）的跨平台本地 Web 多项目管理控制台。
 
-它专注于解决 **单个开发/运维环境同时跑多个 SuperAgent 项目** 的痛点：通过可视化界面**一键创建和管理多个独立 profile**，大幅**简化 SuperAgent 的 GitHub 与飞书配置**（机器人授权、仓库/飞书群绑定、允许名单、作用域防冲突），并支持**插件库与模型 Provider 一次维护、多 profile 共享同步**，配合环境体检与基于 GitHub Releases 的底座更新。
+它专注于解决 **单个开发/运维环境同时跑多个 SuperAgent 项目** 的痛点：通过可视化界面**一键创建和管理多个独立 profile**，大幅**简化 SuperAgent 的 GitHub 与飞书配置**（机器人授权、仓库/飞书群绑定、允许名单、作用域防冲突），并支持**插件库与模型 Provider 一次维护、多 profile 共享同步**，配合环境体检与基于 GitHub Releases 的插件更新。
 
 > **定位说明**：`dsh-superagent-manager` 是单用户本地运维控制台，只监听 `127.0.0.1`。它负责编排、隔离与可视化配置，不重造 DSH / SuperAgent 自身概念，底层运行语义仍完全由 DSH 与 SuperAgent 原型承担。
 
@@ -44,7 +44,7 @@
   - 支持携带密钥拉取远端 `/models` 模型列表；**一次配置即在多 profile 间共享同步**，同时也支持为单个 profile 单独覆盖指定模型。
 - **环境体检与 GitHub Releases 更新**
   - 20+ 项并行健康检查：覆盖工具链、DSH 版本墙、机器人身份、模型密钥、磁盘与归档清理、工作区与会话目录一致性。
-  - 统一通过 **GitHub Releases API** 检测管理台与 SuperAgent 底座更新；支持 `engines.dsh` 版本墙预检、构建失败自动回滚、一键回滚上一版，以及待重启横幅灰度生效。
+  - 统一通过 **GitHub Releases API** 检测管理台与 DSH SuperAgent 插件更新；支持 `engines.dsh` 版本墙预检、构建失败自动回滚、一键回滚上一版，以及待重启横幅灰度生效。
 - **跨平台宿主机架构**
   - HTTP 控制面与 React 界面直接运行在 **Windows**、**Linux** 或 **macOS** 宿主机。
   - Windows 下通过 `RuntimeAdapter` 自动桥接 **WSL2**，采用参数数组安全调用 `wsl.exe`，并通过 `\\wsl.localhost\...`（含 WSL 软链接兼容处理）透明访问运行根配置。
@@ -165,10 +165,10 @@ dsh-superagent-manager [选项]
 
 ### 基于 GitHub Releases API 的更新流程
 
-管理台本体与 SuperAgent 底座均在 **「环境 → 版本与更新」** 中统一通过 **GitHub Releases API** 管理：
+管理台本体与 DSH SuperAgent 插件均在 **「环境 → 版本与更新」** 中统一通过 **GitHub Releases API** 管理：
 
 - **管理台更新**：检测所配置 GitHub 仓库的最新 Release，展示更新说明并提供升级命令。
-- **SuperAgent 底座更新**（支持指向你自己的 fork 仓库）：
+- **DSH SuperAgent 插件更新**（支持指向你自己的 fork 仓库）：
   1. 通过 GitHub Releases API 检测最新发布的 Release 标签（直连受限时自动回退到已登录的 `gh-agent`）。
   2. 切换代码前先读取目标版本的 `engines.dsh`，与当前内置 DSH CLI 做**版本墙校验**，不兼容直接拦截。
   3. 仅当锁文件或源码有变更时，使用内置钉版 `pnpm` 执行 `install` 与 `build`；**任一步失败自动回滚到更新前的 commit**。

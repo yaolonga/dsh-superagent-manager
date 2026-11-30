@@ -220,7 +220,7 @@ export async function platformInfo(): Promise<PlatformInfoResponse> {
       id: 'node',
       title: '运行时（node / pnpm / dsh / gh）',
       done: rtExists(posix.join(PATHS.dsh, 'bin', 'dsh')),
-      hint: '运行 bash bin/init 安装到 toolchain/，不污染系统',
+      hint: '运行 bash scripts/init.sh 安装到 toolchain/，不污染系统',
     },
     {
       id: 'lark',
