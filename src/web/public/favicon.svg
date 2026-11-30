@@ -1,14 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
-  <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#4D6BFE" />
-      <stop offset="100%" stop-color="#2563EB" />
-    </linearGradient>
-  </defs>
-  <rect width="32" height="32" rx="8" fill="url(#bg)" />
-  <g transform="translate(4, 4.5)">
-    <path fill="#FFFFFF" d="M2.1 7.3c0-.5.5-.8.9-.7 2 .4 3.7 1.2 5 2.6h8.4A6.3 6.3 0 0 1 22.7 15v.9c0 .4-.3.7-.7.7H8a5.9 5.9 0 0 1-5.9-5.9V7.3z" />
-    <path fill="#FFFFFF" d="M14.1 9.2c1.1-1.7 2.8-2.6 5-2.6-.8 1.7-2.2 2.8-4 3.2z" opacity=".85" />
-    <circle cx="17.1" cy="13.4" r="1.05" fill="#2563EB" />
-  </g>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <style>
+    .w { fill: #111111; }
+    .e { fill: #ffffff; }
+    @media (prefers-color-scheme: dark) {
+      .w { fill: #f3f4f6; }
+      .e { fill: #111111; }
+    }
+  </style>
+  <path class="w" d="M2.1 7.3c0-.5.5-.8.9-.7 2 .4 3.7 1.2 5 2.6h8.4A6.3 6.3 0 0 1 22.7 15v.9c0 .4-.3.7-.7.7H8a5.9 5.9 0 0 1-5.9-5.9V7.3z" />
+  <path class="w" d="M14.1 9.2c1.1-1.7 2.8-2.6 5-2.6-.8 1.7-2.2 2.8-4 3.2z" opacity=".85" />
+  <circle class="e" cx="17.1" cy="13.4" r="1.05" />
 </svg>
