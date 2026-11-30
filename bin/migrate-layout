@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# Moves a flat legacy deployment (~/.local/share/dsh-superagent-prototype) into the
+# layered root (~/.dsh-super-agent-manager).
+#
+#   bash bin/migrate-layout --dry-run     # 只打印计划
+#   bash bin/migrate-layout --apply       # 执行
+#
+# Safe to re-run: an item already in the new location is skipped.
+set -uo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PKG="$(cd "$HERE/.." && pwd)"
+OLD="${OLD_ROOT:-$HOME/.local/share/dsh-superagent-prototype}"
+NEW="${DSH_SAM_ROOT:-$HOME/.dsh-super-agent-manager}"
+MODE=dry-run
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --apply) MODE=apply; shift ;;
+    --dry-run) MODE=dry-run; shift ;;
+    --old) OLD="$2"; shift 2 ;;
+    --new) NEW="$2"; shift 2 ;;
+    --old=*) OLD="${1#--old=}"; shift ;;
+    --new=*) NEW="${1#--new=}"; shift ;;
+    *) shift ;;
+  esac
+done
+
+say() { printf '%s\n' "$*"; }
+run() { if [ "$MODE" = apply ]; then "$@"; else printf '  would: %s\n' "$*"; fi; }
+
+say "old: $OLD"
+say "new: $NEW"
+say "mode: $MODE"
+say ""
+
+if [ ! -d "$OLD" ]; then say "旧目录不存在，无需迁移。"; exit 0; fi
+
+# 1. Stop running profiles first: a live service may write its state mid-move.
+say "== 停服务 =="
+for wrapper in "$OLD"/bin/superagent-service*; do
+  [ -x "$wrapper" ] || continue
+  case "$wrapper" in *'*'*) continue ;; esac
+  say "  stop $(basename "$wrapper")"
+  run "$wrapper" stop >/dev/null 2>&1
+done
+
+mkdir_p() { run mkdir -p "$1"; }
+
+# 2. Move each piece, skipping what is already in place.
+move() {
+  local src="$1" dest="$2"
+  if [ ! -e "$src" ]; then printf '  skip (absent): %s\n' "$src"; return; fi
+  if [ -e "$dest" ]; then printf '  skip (exists): %s\n' "$dest"; return; fi
+  mkdir_p "$(dirname "$dest")"
+  printf '  move: %s\n    -> %s\n' "$src" "$dest"
+  run mv "$src" "$dest"
+}
+
+say ""
+say "== 迁移 =="
+move "$OLD/node"                    "$NEW/toolchain/node"
+move "$OLD/cli"                     "$NEW/toolchain/dsh"
+move "$OLD/gh"                      "$NEW/toolchain/gh"
+move "$OLD/lark"                    "$NEW/toolchain/lark"
+move "$OLD/source"                  "$NEW/bundles/dsh-superagent"
+move "$OLD/projects"                "$NEW/data/projects"
+move "$OLD/plugin-store"            "$NEW/data/plugin-store"
+move "$OLD/plugins"                 "$NEW/data/plugins"
+move "$OLD/dsh-home"                "$NEW/dsh-home"
+move "$OLD/env.local"               "$NEW/config/env.local"
+move "$OLD/models.patch.yml"        "$NEW/config/models.patch.yml"
+move "$OLD/gh-agent-config"         "$NEW/state/gh-agent-config"
+move "$OLD/manager/catalog.json"    "$NEW/state/catalog.json"
+move "$OLD/manager/token"           "$NEW/state/token"
+move "$OLD/_archive"                "$NEW/_archive"
+
+# 3. Drop derived junk; they are rebuilt.
+for junk in node.tar.xz downloads manager; do
+  if [ -e "$OLD/$junk" ]; then
+    printf '  delete (derived): %s\n' "$OLD/$junk"
+    run rm -rf "$OLD/$junk"
+  fi
+done
+
+say ""
+say "== 生成 bin/ 与 web/ =="
+run bash "$PKG/bin/gen-shims" --root "$NEW"
+run bash "$PKG/bin/init" --upgrade --root "$NEW"
+
+say ""
+if [ "$MODE" = apply ]; then
+  say "迁移完成。旧目录残留："
+  ls -A "$OLD" 2>/dev/null | sed 's/^/  /' || say "  （空，可删除）"
+else
+  say "以上为预演。加 --apply 执行。"
+fi

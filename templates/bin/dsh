@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+BASE="@ROOT@"
+export PATH="$BASE/node/bin:$BASE/cli/bin:$BASE/bin:$PATH"
+export DSH_HOME="@DSH_HOME@"
+if [ -f "$BASE/env.local" ]; then set -a; . "$BASE/env.local"; set +a; fi
+# Pick the machine overlay that belongs to the requested profile.
+PROFILE=superagent
+expect=0
+for arg in "$@"; do
+  case "$arg" in
+    --profile) expect=1 ;;
+    --profile=*) PROFILE="${arg#--profile=}" ;;
+    *) if [ "$expect" = "1" ]; then PROFILE="$arg"; expect=0; fi ;;
+  esac
+done
+PATCH="$BASE/projects/$PROFILE/machine.patch.yml"
+[ -f "$PATCH" ] || PATCH="$BASE/machine-$PROFILE.patch.yml"
+exec "$BASE/cli/bin/dsh" --patch "$BASE/models.patch.yml" --patch "$PATCH" "$@"

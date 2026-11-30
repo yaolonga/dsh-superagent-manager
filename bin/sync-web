@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Copies only the runtime code into <root>/web and removes anything else there.
+#
+#   bash bin/sync-web [--root DIR]
+#
+# The application directory is code, not a checkout: tests, probe scripts and
+# refactor helpers must never end up in it.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SRC="$(cd "$HERE/.." && pwd)"
+ROOT="${DSH_SAM_ROOT:-$HOME/.dsh-super-agent-manager}"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --root) ROOT="$2"; shift 2 ;;
+    --root=*) ROOT="${1#--root=}"; shift ;;
+    *) shift ;;
+  esac
+done
+case "$ROOT" in '~'*) ROOT="$HOME${ROOT#\~}" ;; esac
+
+DEST="$ROOT/web"
+mkdir -p "$DEST/public"
+
+FILES="cli.mjs server.mjs catalog.mjs checks.mjs config.mjs archive.mjs package.json README.md"
+for file in $FILES; do
+  [ -f "$SRC/$file" ] && cp -f "$SRC/$file" "$DEST/$file"
+done
+for asset in "$SRC"/public/*; do
+  [ -f "$asset" ] && cp -f "$asset" "$DEST/public/"
+done
+# Domain modules live in src/ and are imported by server.mjs.
+if [ -d "$SRC/src" ]; then
+  mkdir -p "$DEST/src"
+  cp -Rf "$SRC/src/." "$DEST/src/"
+fi
+
+# Sweep: drop everything that is not part of the runtime surface.
+removed=0
+while IFS= read -r entry; do
+  name="$(basename "$entry")"
+  [ "$name" = public ] && continue
+  [ "$name" = src ] && continue
+  case " $FILES " in
+    *" $name "*) continue ;;
+  esac
+  rm -rf "$entry"
+  removed=$((removed + 1))
+done < <(find "$DEST" -maxdepth 1 -mindepth 1)
+
+# Stale assets inside public/ that no longer ship.
+for entry in "$DEST"/public/*; do
+  [ -e "$entry" ] || continue
+  name="$(basename "$entry")"
+  [ -f "$SRC/public/$name" ] || rm -rf "$entry"
+done
+
+echo "  synced $(echo $FILES | wc -w) files + public/ into $DEST (removed $removed stray entries)"
