@@ -264,6 +264,7 @@ export interface GitHubReleaseInfo {
   url: string
   publishedAt: string | null
   body: string
+  prerelease?: boolean
 }
 
 export interface UpdateTargetState {
@@ -272,6 +273,7 @@ export interface UpdateTargetState {
   currentCommit?: string | null
   currentTag?: string | null
   latest: GitHubReleaseInfo | null
+  releases: GitHubReleaseInfo[]
   hasUpdate: boolean
   error: string | null
 }

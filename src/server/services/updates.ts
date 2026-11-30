@@ -129,8 +129,31 @@ function isDshCompatible(installed: string | null, range: string | null): boolea
   return true
 }
 
-async function fetchLatestRelease(repo: string): Promise<{ release: GitHubReleaseInfo | null; error: string | null }> {
-  const url = `https://api.github.com/repos/${repo}/releases/latest`
+function toReleaseInfo(repo: string, data: any): GitHubReleaseInfo {
+  return {
+    tag: String(data.tag_name || ''),
+    name: String(data.name || data.tag_name || ''),
+    url: String(data.html_url || `https://github.com/${repo}/releases`),
+    publishedAt: data.published_at ? String(data.published_at) : null,
+    body: String(data.body || '').trim(),
+    prerelease: Boolean(data.prerelease),
+  }
+}
+
+async function fetchReleases(
+  repo: string,
+): Promise<{ latest: GitHubReleaseInfo | null; releases: GitHubReleaseInfo[]; error: string | null }> {
+  const url = `https://api.github.com/repos/${repo}/releases?per_page=10`
+  const parseList = (raw: any): { latest: GitHubReleaseInfo | null; releases: GitHubReleaseInfo[]; error: string | null } => {
+    if (!Array.isArray(raw)) return { latest: null, releases: [], error: '解析 GitHub Release 列表失败' }
+    const releases = raw.filter(item => item && !item.draft && item.tag_name).map(item => toReleaseInfo(repo, item))
+    if (!releases.length) {
+      return { latest: null, releases: [], error: '该仓库尚无已发布的 GitHub Release' }
+    }
+    const latest = releases.find(r => !r.prerelease) ?? releases[0] ?? null
+    return { latest, releases, error: null }
+  }
+
   try {
     const res = await fetch(url, {
       headers: {
@@ -140,20 +163,10 @@ async function fetchLatestRelease(repo: string): Promise<{ release: GitHubReleas
       signal: AbortSignal.timeout(8_000),
     })
     if (res.status === 404) {
-      return { release: null, error: '该仓库尚无已发布的 GitHub Release' }
+      return { latest: null, releases: [], error: '仓库不存在或无访问权限' }
     }
     if (res.ok) {
-      const data = (await res.json()) as any
-      return {
-        release: {
-          tag: String(data.tag_name || ''),
-          name: String(data.name || data.tag_name || ''),
-          url: String(data.html_url || `https://github.com/${repo}/releases`),
-          publishedAt: data.published_at ? String(data.published_at) : null,
-          body: String(data.body || ''),
-        },
-        error: null,
-      }
+      return parseList(await res.json())
     }
   } catch {
     /* fall back to gh-agent with proxy */
@@ -162,32 +175,22 @@ async function fetchLatestRelease(repo: string): Promise<{ release: GitHubReleas
   // Fallback via gh-agent (authenticated + WSL proxy aware, higher rate limit & works for private repos).
   const ghRes = await run(
     posix.join(PATHS.bin, 'gh-agent'),
-    ['api', `repos/${repo}/releases/latest`],
+    ['api', `repos/${repo}/releases?per_page=10`],
     15_000,
     proxyEnv(),
   )
   if (ghRes.ok && ghRes.stdout) {
     try {
-      const data = JSON.parse(ghRes.stdout)
-      return {
-        release: {
-          tag: String(data.tag_name || ''),
-          name: String(data.name || data.tag_name || ''),
-          url: String(data.html_url || `https://github.com/${repo}/releases`),
-          publishedAt: data.published_at ? String(data.published_at) : null,
-          body: String(data.body || ''),
-        },
-        error: null,
-      }
+      return parseList(JSON.parse(ghRes.stdout))
     } catch {
-      return { release: null, error: '解析 GitHub Release 响应失败' }
+      return { latest: null, releases: [], error: '解析 GitHub Release 响应失败' }
     }
   }
   const combined = `${ghRes.stdout}\n${ghRes.stderr}`
   if (/404|Not Found/i.test(combined)) {
-    return { release: null, error: '该仓库尚无已发布的 GitHub Release' }
+    return { latest: null, releases: [], error: '仓库不存在或无访问权限' }
   }
-  return { release: null, error: '无法连接 GitHub Releases API（请检查网络或代理）' }
+  return { latest: null, releases: [], error: '无法连接 GitHub Releases API（请检查网络或代理）' }
 }
 
 async function detectSuperagentLocal() {
@@ -224,15 +227,16 @@ export async function checkUpdates(fresh = false): Promise<UpdatesResponse> {
   const superagentRepo = cfg.superagentRepo ?? localSa.originRepo
 
   const [mgrRelease, saRelease] = await Promise.all([
-    managerRepo ? fetchLatestRelease(managerRepo) : Promise.resolve({ release: null, error: null }),
-    superagentRepo ? fetchLatestRelease(superagentRepo) : Promise.resolve({ release: null, error: null }),
+    managerRepo ? fetchReleases(managerRepo) : Promise.resolve({ latest: null, releases: [], error: null }),
+    superagentRepo ? fetchReleases(superagentRepo) : Promise.resolve({ latest: null, releases: [], error: null }),
   ])
 
   const manager: UpdateTargetState = {
     repo: managerRepo,
     currentVersion: mgrPkg.version,
-    latest: mgrRelease.release,
-    hasUpdate: Boolean(mgrRelease.release?.tag && compareSemver(mgrRelease.release.tag, mgrPkg.version) > 0),
+    latest: mgrRelease.latest,
+    releases: mgrRelease.releases,
+    hasUpdate: Boolean(mgrRelease.latest?.tag && compareSemver(mgrRelease.latest.tag, mgrPkg.version) > 0),
     error: mgrRelease.error,
   }
 
@@ -242,11 +246,12 @@ export async function checkUpdates(fresh = false): Promise<UpdatesResponse> {
     currentVersion: localSa.version,
     currentCommit: localSa.commit,
     currentTag: localSa.tag,
-    latest: saRelease.release,
+    latest: saRelease.latest,
+    releases: saRelease.releases,
     hasUpdate: Boolean(
-      saRelease.release?.tag &&
-        saRelease.release.tag !== localSa.tag &&
-        compareSemver(saRelease.release.tag, saCurrentRef) > 0,
+      saRelease.latest?.tag &&
+        saRelease.latest.tag !== localSa.tag &&
+        compareSemver(saRelease.latest.tag, saCurrentRef) > 0,
     ),
     error: saRelease.error,
     dshVersion: localSa.dshVersion,
