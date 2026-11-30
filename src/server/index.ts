@@ -1,10 +1,11 @@
 import { timingSafeEqual } from 'node:crypto'
-import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { type IncomingMessage, type ServerResponse, createServer } from 'node:http'
-import { dirname, extname, join, resolve } from 'node:path'
+import { dirname, extname, join, posix, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { listDir, readOverlay, readProject } from './infra/dsh-client.js'
 import { LOGS, PORT, PROJECTS, RUNTIME, TOKEN } from './infra/exec.js'
+import { rtReadText, rtStat, rtWriteText } from './infra/runtime.js'
 import {
   DEFAULT_MARKET_INDEX,
   catalogPath,
@@ -424,8 +425,8 @@ const server = createServer(async (req, res) => {
           }
           if (!enabled) {
             const meta = readProject(name)
-            writeFileSync(
-              join(PROJECTS, name, 'project.json'),
+            rtWriteText(
+              posix.join(PROJECTS, name, 'project.json'),
               `${JSON.stringify({ ...meta, feishu: null }, null, 2)}\n`,
             )
             json(res, 200, {
@@ -459,13 +460,13 @@ const server = createServer(async (req, res) => {
       if (action[2] === 'logs') {
         const files = listDir(LOGS)
           .filter((e) => e.isFile() && e.name.includes(`-${name}-`))
-          .map((e) => ({ name: e.name, at: statSync(join(LOGS, e.name)).mtimeMs }))
+          .map((e) => ({ name: e.name, at: rtStat(posix.join(LOGS, e.name)).mtimeMs }))
           .sort((a, b) => b.at - a.at)
         const requested = url.searchParams.get('file')
         const chosen = (requested && files.find((f) => f.name === requested)) || files[0]
         const lines = Math.min(1000, Math.max(50, Number(url.searchParams.get('lines') || 200) || 200))
         const tail = chosen
-          ? readFileSync(join(LOGS, chosen.name), 'utf8').split('\n').slice(-lines).join('\n')
+          ? rtReadText(posix.join(LOGS, chosen.name)).split('\n').slice(-lines).join('\n')
           : '（没有日志）'
         json(res, 200, { file: chosen?.name ?? null, files: files.map((f) => f.name), tail })
         return

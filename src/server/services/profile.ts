@@ -1,7 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { rm } from 'node:fs/promises'
-import { join } from 'node:path'
+import { posix } from 'node:path'
 import type {
   CreateJobState,
   CreateJobStep,
@@ -22,6 +20,7 @@ import {
   readProject,
 } from '../infra/dsh-client.js'
 import {
+  isPortListening,
   LOGS,
   MODELS,
   PATHS,
@@ -29,33 +28,47 @@ import {
   PROFILES,
   PROJECTS,
   RUNTIME,
-  isPortListening,
-  isWsl,
   run,
   runStreaming,
 } from '../infra/exec.js'
+import {
+  IS_WIN_HOST,
+  rtExists,
+  rtMkdir,
+  rtReadText,
+  rtRemoveFileSync,
+  rtRemoveTree,
+  rtStat,
+  rtWriteText,
+  toHostPath,
+  USES_WSL,
+  WSL_INFO,
+} from '../infra/runtime.js'
 import { extractArchive } from './archive.js'
-import { clearProfileModel, downloadPlugins, listDownloaded, specName, writeProfileModel } from './catalog.js'
+import {
+  clearProfileModel,
+  downloadPlugins,
+  listDownloaded,
+  specName,
+  writeProfileModel,
+} from './catalog.js'
 
 export function readModels(): SharedModelsInfo {
-  if (!existsSync(MODELS)) return { provider: null, model: null, providers: [] }
-  const text = readFileSync(MODELS, 'utf8')
+  if (!rtExists(MODELS)) return { provider: null, model: null, providers: [] }
+  const text = rtReadText(MODELS)
   const block = /- id:\s*agent-default-model[\s\S]*?(?=\n- id: |\n# |$)/.exec(text)?.[0] ?? ''
   const provider = /^\s*provider:\s*(.+)$/m.exec(block)?.[1]?.trim() ?? null
   const model = /^\s*model:\s*(.+)$/m.exec(block)?.[1]?.trim() ?? null
-  const providers = [...text.matchAll(/^ {6}([a-z0-9-]+):$/gm)].map((m) => m[1])
+  const providers = [...text.matchAll(/^ {6}([a-z0-9-]+):$/gm)].map(m => m[1])
   return { provider, model, providers: [...new Set(providers)] }
 }
 
 export function writeDefaultModel(provider: string, model: string): void {
-  const text = readFileSync(MODELS, 'utf8')
+  const text = rtReadText(MODELS)
   const pattern = /(- id:\s*agent-default-model[\s\S]*?config:\s*\n)([\s\S]*?)(?=\n- id: |\n# |$)/
   if (!pattern.test(text)) throw new Error('agent-default-model block not found in models.patch.yml')
-  const next = text.replace(
-    pattern,
-    (_match, head) => `${head}    provider: ${provider}\n    model: ${model}\n`,
-  )
-  writeFileSync(MODELS, next)
+  const next = text.replace(pattern, (_match, head) => `${head}    provider: ${provider}\n    model: ${model}\n`)
+  rtWriteText(MODELS, next)
 }
 
 export async function detail(name: string): Promise<ProfileDetailResponse> {
@@ -155,45 +168,49 @@ export async function fetchProviderModels(
   return { models: [], errors: attempts, keySource, usedKey: Boolean(token) }
 }
 
-/** OS-aware platform facts: only shows WSL2 / Windows interop when actually inside WSL. */
+/** OS-aware platform facts: reports Windows host + WSL bridge when running on Windows. */
 export async function platformInfo(): Promise<PlatformInfoResponse> {
-  const inWsl = isWsl()
-  const distro = process.env.WSL_DISTRO_NAME ?? null
-  const wslExe = '/mnt/c/Windows/System32/wsl.exe'
+  const inWsl = USES_WSL
+  const distro = IS_WIN_HOST ? WSL_INFO.distro : (process.env.WSL_DISTRO_NAME ?? null)
+  const wslReady = IS_WIN_HOST ? WSL_INFO.available : inWsl
   const nodeVersion = process.version
   const checks: { id: string; label: string; value: string; ok: boolean }[] = [
     {
       id: 'platform',
       label: '运行平台',
-      value: inWsl ? `WSL${distro ? `（${distro}）` : ''}` : process.platform,
-      ok: inWsl || process.platform === 'linux' || process.platform === 'darwin',
+      value: IS_WIN_HOST
+        ? `Windows 宿主机 + ${wslReady ? `WSL (${distro})` : '未安装 WSL2'}`
+        : inWsl
+          ? `WSL${distro ? `（${distro}）` : ''}`
+          : process.platform,
+      ok: wslReady || process.platform === 'linux' || process.platform === 'darwin',
     },
   ]
-  if (inWsl) {
+  if (USES_WSL) {
     checks.push({
       id: 'windows-interop',
-      label: 'Windows 互通',
-      value: existsSync(wslExe) ? '可用' : '不可用',
-      ok: existsSync(wslExe),
+      label: 'WSL 桥接',
+      value: wslReady ? `已连接 (${distro ?? 'WSL'})` : '未检测到 WSL2',
+      ok: wslReady,
     })
   }
   checks.push({ id: 'zip', label: '压缩包解压', value: '内置（纯 Node，支持 zip / tar.gz）', ok: true })
   checks.push({ id: 'node', label: 'Node', value: nodeVersion, ok: true })
 
-  const binaries = ['node', 'dsh', 'gh', 'lark-cli'].map((bin) => ({
+  const binaries = ['node', 'dsh', 'gh', 'lark-cli'].map(bin => ({
     bin,
     ok:
-      existsSync(join(PATHS.bin, bin)) ||
-      existsSync(join(PATHS.node, 'bin', bin)) ||
-      existsSync(join(PATHS.lark, 'bin', bin)),
+      rtExists(posix.join(PATHS.bin, bin)) ||
+      rtExists(posix.join(PATHS.node, 'bin', bin)) ||
+      rtExists(posix.join(PATHS.lark, 'bin', bin)),
   }))
 
   const steps: { id: string; title: string; done: boolean; hint: string }[] = []
-  if (inWsl) {
+  if (USES_WSL) {
     steps.push({
       id: 'wsl',
       title: 'WSL2（Windows 必需）',
-      done: true,
+      done: wslReady,
       hint: 'Windows 上通过 WSL2 运行 Linux 版 DSH 运行时',
     })
   }
@@ -201,13 +218,13 @@ export async function platformInfo(): Promise<PlatformInfoResponse> {
     {
       id: 'node',
       title: '运行时（node / pnpm / dsh / gh）',
-      done: existsSync(join(PATHS.dsh, 'bin', 'dsh')),
+      done: rtExists(posix.join(PATHS.dsh, 'bin', 'dsh')),
       hint: '运行 bash bin/init 安装到 toolchain/，不污染系统',
     },
     {
       id: 'lark',
       title: '飞书 CLI（可选）',
-      done: existsSync(join(PATHS.lark, 'bin', 'lark-cli')),
+      done: rtExists(posix.join(PATHS.lark, 'bin', 'lark-cli')),
       hint: '只有启用飞书来源才需要',
     },
   )
@@ -224,25 +241,22 @@ export async function platformInfo(): Promise<PlatformInfoResponse> {
 }
 
 export async function uploadPlugin(filename: string, buffer: Buffer) {
-  const safe =
-    String(filename ?? '')
-      .replace(/[^A-Za-z0-9._-]/g, '_')
-      .slice(0, 80) || 'plugin.tar.gz'
-  const dest = join(PATHS.pluginStore, 'vendor', safe.replace(/\.(zip|tar\.gz|tgz)$/i, ''))
-  await rm(dest, { recursive: true, force: true })
-  const extracted = extractArchive(buffer, safe, dest)
+  const safe = String(filename ?? '').replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 80) || 'plugin.tar.gz'
+  const destRuntime = posix.join(PATHS.pluginStore, 'vendor', safe.replace(/\.(zip|tar\.gz|tgz)$/i, ''))
+  await rtRemoveTree(destRuntime)
+  const extracted = extractArchive(buffer, safe, toHostPath(destRuntime))
 
   const findManifest = (dir: string): string | undefined => {
-    if (existsSync(join(dir, 'package.json'))) return dir
-    for (const entry of readdirSync(dir, { withFileTypes: true }).filter((item) => item.isDirectory())) {
-      const nested = join(dir, entry.name)
-      if (existsSync(join(nested, 'package.json'))) return nested
+    if (rtExists(posix.join(dir, 'package.json'))) return dir
+    for (const entry of listDir(dir).filter(item => item.isDirectory())) {
+      const nested = posix.join(dir, entry.name)
+      if (rtExists(posix.join(nested, 'package.json'))) return nested
     }
     return undefined
   }
-  const root = findManifest(dest)
+  const root = findManifest(destRuntime)
   if (!root) throw new Error('压缩包里没有找到 package.json')
-  const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
+  const pkg = JSON.parse(rtReadText(posix.join(root, 'package.json')))
   if (!pkg.name) throw new Error('package.json 缺少 name')
   const result = await downloadPlugins(RUNTIME, [`link:${root}`], 'upload')
   return {
@@ -256,18 +270,18 @@ export async function uploadPlugin(filename: string, buffer: Buffer) {
 }
 
 export function setFeishuRow(name: string, on: boolean): { enabled: boolean; changed: boolean } {
-  const path = join(PROJECTS, name, 'machine.patch.yml')
-  if (!existsSync(path)) throw new Error(`${name} 没有 machine 覆盖层`)
-  let text = readFileSync(path, 'utf8')
+  const path = posix.join(PROJECTS, name, 'machine.patch.yml')
+  if (!rtExists(path)) throw new Error(`${name} 没有 machine 覆盖层`)
+  let text = rtReadText(path)
   const has = /- id:\s*dsh-superagent-feishu/.test(text)
   let changed = false
   if (on && !has) {
     text = `${text.trimEnd()}\n- id: dsh-superagent-feishu\n  disabled: false\n`
-    writeFileSync(path, text)
+    rtWriteText(path, text)
     changed = true
   } else if (!on && has) {
     text = text.replace(/\n- id:\s*dsh-superagent-feishu[\s\S]*?(?=\n- id: |\n# |$)/, '')
-    writeFileSync(path, text)
+    rtWriteText(path, text)
     changed = true
   }
   return { enabled: on, changed }
@@ -346,16 +360,14 @@ export async function profileSource(name: string, port: number | undefined, payl
 
   const next = { ...project }
   if (payload.meta) Object.assign(next, payload.meta)
-  writeFileSync(join(PROJECTS, name, 'project.json'), `${JSON.stringify(next, null, 2)}\n`)
+  rtWriteText(posix.join(PROJECTS, name, 'project.json'), `${JSON.stringify(next, null, 2)}\n`)
   return body
 }
 
 export async function restartIdleProfiles(affected?: string[]) {
-  const names = existsSync(PROFILES)
-    ? readdirSync(PROFILES, { withFileTypes: true })
-        .filter((e) => e.isDirectory())
-        .map((e) => e.name)
-    : []
+  const names = listDir(PROFILES)
+    .filter(e => e.isDirectory())
+    .map(e => e.name)
   const shared = readModels()
   const changed = Array.isArray(affected) && affected.length ? affected : null
   const restarted: string[] = []
@@ -402,28 +414,22 @@ export async function waitReady(name: string, timeoutMs = 90_000): Promise<boole
     } catch {
       /* booting */
     }
-    await new Promise((resolve) => setTimeout(resolve, 2000))
+    await new Promise(resolve => setTimeout(resolve, 2000))
   }
   return false
 }
 
 export async function sourceConflicts(): Promise<ScopeConflict[]> {
-  const names = existsSync(PROJECTS)
-    ? readdirSync(PROJECTS, { withFileTypes: true })
-        .filter((e) => e.isDirectory())
-        .map((e) => e.name)
-    : []
+  const names = listDir(PROJECTS)
+    .filter(e => e.isDirectory())
+    .map(e => e.name)
   const buckets: Record<'repo' | 'clone' | 'feishu-chat' | 'port', Map<string | number, string[]>> = {
     repo: new Map(),
     clone: new Map(),
     'feishu-chat': new Map(),
     port: new Map(),
   }
-  const push = (
-    map: Map<string | number, string[]>,
-    value: string | number | undefined | null,
-    name: string,
-  ) => {
+  const push = (map: Map<string | number, string[]>, value: string | number | undefined | null, name: string) => {
     if (!value) return
     const list = map.get(value) ?? []
     list.push(name)
@@ -445,23 +451,23 @@ export async function sourceConflicts(): Promise<ScopeConflict[]> {
       if (owners.length > 1) out.push({ kind, value, profiles: owners })
     }
   }
-  const broad = names.filter((name) => readProject(name).feishu?.otherChats === 'mentions')
+  const broad = names.filter(name => readProject(name).feishu?.otherChats === 'mentions')
   if (broad.length > 1) out.push({ kind: 'feishu-broad', value: '所有群 @', profiles: broad })
   return out
 }
 
 export async function overview(): Promise<OverviewResponse> {
   const names = listDir(PROFILES)
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => entry.name)
+    .filter(entry => entry.isDirectory())
+    .map(entry => entry.name)
     .sort()
   const profiles = await Promise.all(
-    names.map(async (name) => {
+    names.map(async name => {
       const overlay = readOverlay(name)
       const project = readProject(name)
       const pkg = readProfilePackage(name)
       const found = panelToken(overlay.port)
-      const orphan = !existsSync(join(PROJECTS, name, 'project.json'))
+      const orphan = !rtExists(posix.join(PROJECTS, name, 'project.json'))
       return {
         name,
         alias: project.alias ?? null,
@@ -508,7 +514,7 @@ const createJobs = new Map<string, InternalCreateJob>()
 
 function reportStep(job: InternalCreateJob | undefined, key: string, title: string) {
   if (!job) return
-  const active = job.steps.find((step) => step.status === 'active')
+  const active = job.steps.find(step => step.status === 'active')
   if (active) active.status = 'done'
   job.steps.push({ key, title, status: 'active' })
 }
@@ -537,7 +543,7 @@ export function startCreateProfile(body: any): { id: string } {
     } catch (error: any) {
       job.status = 'failed'
       job.error = error?.message ?? String(error)
-      const active = job.steps.find((step) => step.status === 'active')
+      const active = job.steps.find(step => step.status === 'active')
       if (active) active.status = 'failed'
     } finally {
       job.finishedAt = new Date().toISOString()
@@ -553,7 +559,7 @@ export function readCreateJob(id: string): CreateJobState {
     id: job.id,
     name: job.name,
     status: job.status,
-    steps: job.steps.map((step) => ({ key: step.key, title: step.title, status: step.status })),
+    steps: job.steps.map(step => ({ key: step.key, title: step.title, status: step.status })),
     log: job.log.slice(-6000),
     error: job.error,
     result: job.result,
@@ -564,49 +570,37 @@ export function readCreateJob(id: string): CreateJobState {
 
 export async function createProfile(body: any, job?: InternalCreateJob) {
   const name = String(body.name ?? '').trim()
-  const alias =
-    String(body.alias ?? '')
-      .trim()
-      .slice(0, 60) || null
+  const alias = String(body.alias ?? '').trim().slice(0, 60) || null
   const port = Number(body.port)
   const repo = String(body.repo ?? '').trim()
   const branch = String(body.branch ?? '').trim() || 'HEAD'
   const allow = String(body.allow ?? '').trim() || repo.split('/')[0] || ''
-  const coreNames = new Set(
-    listDownloaded(RUNTIME)
-      .filter((item) => item.core)
-      .map((item) => item.name),
-  )
+  const coreNames = new Set(listDownloaded(RUNTIME).filter(item => item.core).map(item => item.name))
   const plugins: string[] = (Array.isArray(body.plugins) ? body.plugins.map(String) : []).filter(
     (spec: string) => !coreNames.has(specName(spec)),
   )
   const provider = body.provider ? String(body.provider) : ''
   const model = body.model ? String(body.model) : ''
-  if (!/^[a-z][a-z0-9-]*$/.test(name))
-    throw new Error('profile 名只能是「小写字母开头 + 小写字母/数字/横线」')
-  if (!Number.isInteger(port) || port < 1024 || port > 65535)
-    throw new Error('端口需要 1024-65535 之间的整数')
+  if (!/^[a-z][a-z0-9-]*$/.test(name)) throw new Error('profile 名只能是「小写字母开头 + 小写字母/数字/横线」')
+  if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('端口需要 1024-65535 之间的整数')
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) throw new Error('仓库要写成 owner/name')
-  if (existsSync(join(PROFILES, name))) throw new Error(`profile ${name} 已存在`)
+  if (rtExists(posix.join(PROFILES, name))) throw new Error(`profile ${name} 已存在`)
   reportStep(job, 'validate', '校验参数与作用域')
 
-  const available = new Set(listDownloaded(RUNTIME).map((item) => item.name))
-  const missing = plugins.filter((spec) => !available.has(specName(spec)))
-  if (missing.length)
-    throw new Error(`这些插件还没下载，请先在「插件 → 已下载」里添加：${missing.join('、')}`)
+  const available = new Set(listDownloaded(RUNTIME).map(item => item.name))
+  const missing = plugins.filter(spec => !available.has(specName(spec)))
+  if (missing.length) throw new Error(`这些插件还没下载，请先在「插件 → 已下载」里添加：${missing.join('、')}`)
 
-  const existingNames = existsSync(PROJECTS)
-    ? readdirSync(PROJECTS, { withFileTypes: true })
-        .filter((e) => e.isDirectory())
-        .map((e) => e.name)
-    : []
-  const owners = existingNames.filter((other) => readProject(other).repo === repo)
+  const existingNames = listDir(PROJECTS)
+    .filter(e => e.isDirectory())
+    .map(e => e.name)
+  const owners = existingNames.filter(other => readProject(other).repo === repo)
   if (owners.length) {
     throw new Error(`仓库 ${repo} 已被 ${owners.join('、')} 使用；一个仓库只能对应一个 profile`)
   }
 
   const customClone = String(body.clone ?? '').trim()
-  let cloneDir = join(PROJECTS, name, 'repo')
+  let cloneDir = posix.join(PROJECTS, name, 'repo')
   if (customClone) {
     if (!customClone.startsWith('/') || customClone.includes('..')) {
       throw new Error('本地仓库目录必须是以 / 开头的绝对路径且不能包含 ..')
@@ -614,17 +608,17 @@ export async function createProfile(body: any, job?: InternalCreateJob) {
     cloneDir = customClone
   }
 
-  const portOwners = existingNames.filter((other) => readOverlay(other).port === port)
+  const portOwners = existingNames.filter(other => readOverlay(other).port === port)
   if (portOwners.length) throw new Error(`端口 ${port} 已被 ${portOwners.join('、')} 使用，请换一个`)
   if (isPortListening(port)) throw new Error(`端口 ${port} 已被别的进程占用`)
 
   reportStep(job, 'new-project', 'new-project 开始执行')
   const result = await runStreaming(
-    join(PATHS.bin, 'new-project'),
+    posix.join(PATHS.bin, 'new-project'),
     [name, String(port), repo, branch],
     15 * 60_000,
     { PLUGINS: plugins.join(' '), CLONE_DIR: cloneDir, ALLOW: allow },
-    (chunk) => {
+    chunk => {
       if (!job) return
       job.log = (job.log + chunk).slice(-40000)
       const section = /^==\s*(\d+)\.\s*(.+?)\s*==\s*$/gm
@@ -640,9 +634,9 @@ export async function createProfile(body: any, job?: InternalCreateJob) {
   }
 
   reportStep(job, 'metadata', '写入 profile 元数据')
-  mkdirSync(join(PROJECTS, name), { recursive: true })
-  writeFileSync(
-    join(PROJECTS, name, 'project.json'),
+  rtMkdir(posix.join(PROJECTS, name))
+  rtWriteText(
+    posix.join(PROJECTS, name, 'project.json'),
     JSON.stringify(
       {
         alias,
@@ -675,7 +669,7 @@ export async function discardProfile(name: string): Promise<void> {
       run(
         'python3',
         [
-          join(PATHS.root, 'bundles', 'dsh-superagent', 'scripts', 'dsh-superagent'),
+          posix.join(PATHS.root, 'bundles', 'dsh-superagent', 'scripts', 'dsh-superagent'),
           '--profile',
           name,
           '--url',
@@ -689,13 +683,13 @@ export async function discardProfile(name: string): Promise<void> {
     /* ignore */
   }
   for (const target of [
-    join(PROFILES, name),
-    join(PROJECTS, name),
-    join(PATHS.bin, `superagent-cli-${name}`),
-    join(PATHS.bin, `superagent-service-${name}`),
+    posix.join(PROFILES, name),
+    posix.join(PROJECTS, name),
+    posix.join(PATHS.bin, `superagent-cli-${name}`),
+    posix.join(PATHS.bin, `superagent-service-${name}`),
   ]) {
     try {
-      await rm(target, { recursive: true, force: true })
+      await rtRemoveTree(target)
     } catch {
       /* best effort */
     }
@@ -704,19 +698,15 @@ export async function discardProfile(name: string): Promise<void> {
 
 export function pruneLogs(keep = 30): number {
   try {
-    if (!existsSync(LOGS)) return 0
-    const files = readdirSync(LOGS)
-      .filter((name) => name.endsWith('.log'))
-      .map((name) => ({ name, at: statSync(join(LOGS, name)).mtimeMs }))
+    if (!rtExists(LOGS)) return 0
+    const files = listDir(LOGS)
+      .filter(e => e.isFile() && e.name.endsWith('.log'))
+      .map(e => ({ name: e.name, at: rtStat(posix.join(LOGS, e.name)).mtimeMs }))
       .sort((a, b) => b.at - a.at)
     let removed = 0
     for (const file of files.slice(keep)) {
-      try {
-        rmSync(join(LOGS, file.name), { force: true })
-        removed++
-      } catch {
-        /* ignore */
-      }
+      rtRemoveFileSync(posix.join(LOGS, file.name))
+      removed++
     }
     return removed
   } catch {
@@ -731,7 +721,7 @@ export async function serviceAction(name: string, action: string) {
   const result = await run(
     'python3',
     [
-      join(PATHS.root, 'bundles', 'dsh-superagent', 'scripts', 'dsh-superagent'),
+      posix.join(PATHS.root, 'bundles', 'dsh-superagent', 'scripts', 'dsh-superagent'),
       '--profile',
       name,
       '--url',
@@ -747,7 +737,7 @@ export async function serviceAction(name: string, action: string) {
   const deadline = Date.now() + 45_000
   let state = await health(overlay.port)
   while (Date.now() < deadline && !desired.includes(state.state)) {
-    await new Promise((resolve) => setTimeout(resolve, 2000))
+    await new Promise(resolve => setTimeout(resolve, 2000))
     state = await health(overlay.port)
   }
   if (desired.includes(state.state)) {
@@ -769,14 +759,10 @@ export async function syncPlugins(name: string, reference?: string) {
       )
   } else {
     source = 'downloaded'
-    specs = listDownloaded(RUNTIME).map((item) => item.spec)
+    specs = listDownloaded(RUNTIME).map(item => item.spec)
   }
   if (!specs.length) throw new Error(reference ? `${reference} 没有可同步的插件` : '还没有已下载的插件')
-  const result = await run(
-    join(PATHS.dsh, 'bin', 'dsh'),
-    ['plugin', '--profile', name, 'add', ...specs],
-    10 * 60_000,
-  )
+  const result = await run(posix.join(PATHS.dsh, 'bin', 'dsh'), ['plugin', '--profile', name, 'add', ...specs], 10 * 60_000)
   return { source, specs, ok: result.ok, output: (result.stdout || result.stderr).slice(-4000) }
 }
 
@@ -785,24 +771,24 @@ export async function removeProfile(name: string, confirm: string) {
   const overlay = readOverlay(name)
   if (overlay.port) await serviceAction(name, 'stop')
   const stamp = new Date().toISOString().replace(/[:.]/g, '-')
-  const archive = join(PATHS.archive, `${name}-${stamp}`)
-  mkdirSync(archive, { recursive: true })
+  const archive = posix.join(PATHS.archive, `${name}-${stamp}`)
+  rtMkdir(archive)
   for (const [source, target] of [
-    [join(PROJECTS, name), 'project'],
-    [join(PROFILES, name), 'profile'],
+    [posix.join(PROJECTS, name), 'project'],
+    [posix.join(PROFILES, name), 'profile'],
   ]) {
-    if (!existsSync(source)) continue
-    const result = await run('mv', [source, join(archive, target)])
+    if (!rtExists(source)) continue
+    const result = await run('mv', [source, posix.join(archive, target)])
     if (!result.ok) {
-      await run('cp', ['-a', source, join(archive, target)])
+      await run('cp', ['-a', source, posix.join(archive, target)])
     }
-    if (existsSync(source)) await rm(source, { recursive: true, force: true })
+    if (rtExists(source)) await rtRemoveTree(source)
   }
   for (const wrapper of [
-    join(PATHS.bin, `superagent-cli-${name}`),
-    join(PATHS.bin, `superagent-service-${name}`),
+    posix.join(PATHS.bin, `superagent-cli-${name}`),
+    posix.join(PATHS.bin, `superagent-service-${name}`),
   ]) {
-    if (existsSync(wrapper)) rmSync(wrapper, { force: true })
+    if (rtExists(wrapper)) rtRemoveFileSync(wrapper)
   }
   return { archived: archive }
 }
@@ -813,44 +799,38 @@ export function saveProfileModel(name: string, provider?: string, model?: string
   const project = readProject(name)
   if (!p && !m) {
     clearProfileModel(RUNTIME, name)
-    writeFileSync(
-      join(PROJECTS, name, 'project.json'),
-      `${JSON.stringify({ ...project, model: null }, null, 2)}\n`,
-    )
+    rtWriteText(posix.join(PROJECTS, name, 'project.json'), `${JSON.stringify({ ...project, model: null }, null, 2)}\n`)
     return { saved: true, model: null }
   }
   if (!p || !m) throw new Error('单独指定模型时，provider 和 model 都要填')
   writeProfileModel(RUNTIME, name, p, m)
-  writeFileSync(
-    join(PROJECTS, name, 'project.json'),
+  rtWriteText(
+    posix.join(PROJECTS, name, 'project.json'),
     `${JSON.stringify({ ...project, model: { provider: p, model: m } }, null, 2)}\n`,
   )
   return { saved: true, model: { provider: p, model: m } }
 }
 
 export function saveProfileAlias(name: string, alias?: string) {
-  const dir = join(PROJECTS, name)
-  if (!existsSync(dir)) throw new Error(`profile ${name} 不存在`)
-  const value =
-    String(alias ?? '')
-      .trim()
-      .slice(0, 60) || null
+  const dir = posix.join(PROJECTS, name)
+  if (!rtExists(dir)) throw new Error(`profile ${name} 不存在`)
+  const value = String(alias ?? '').trim().slice(0, 60) || null
   const project = readProject(name)
-  writeFileSync(join(dir, 'project.json'), `${JSON.stringify({ ...project, alias: value }, null, 2)}\n`)
+  rtWriteText(posix.join(dir, 'project.json'), `${JSON.stringify({ ...project, alias: value }, null, 2)}\n`)
   return { saved: true, name, alias: value }
 }
 
 export async function pruneArchive(days = 7) {
   const maxAgeDays = Math.max(0, Number(days) || 7)
   const cutoff = Date.now() - maxAgeDays * 86_400_000
-  const entries = listDir(PATHS.archive).filter((entry) => entry.isDirectory())
+  const entries = listDir(PATHS.archive).filter(entry => entry.isDirectory())
   let removed = 0
   let kept = 0
   for (const entry of entries) {
-    const full = join(PATHS.archive, entry.name)
+    const full = posix.join(PATHS.archive, entry.name)
     try {
-      if (statSync(full).mtimeMs < cutoff) {
-        await rm(full, { recursive: true, force: true })
+      if (rtStat(full).mtimeMs < cutoff) {
+        await rtRemoveTree(full)
         removed++
       } else {
         kept++

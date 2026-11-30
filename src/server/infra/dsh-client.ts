@@ -1,23 +1,10 @@
-import { type Dirent, existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import { posix } from 'node:path'
 import type { ProfileHealth, ProfileModel } from '../../shared/types.js'
 import { LOGS, PATHS, PROFILES, PROJECTS } from './exec.js'
+import { rtExists, rtListDir, rtReadJson, rtReadText, rtStat } from './runtime.js'
 
-export function listDir(dir: string): Dirent[] {
-  try {
-    return readdirSync(dir, { withFileTypes: true })
-  } catch {
-    return []
-  }
-}
-
-export function readJson<T = any>(file: string): T | undefined {
-  try {
-    return JSON.parse(readFileSync(file, 'utf8')) as T
-  } catch {
-    return undefined
-  }
-}
+export const listDir = rtListDir
+export const readJson = rtReadJson
 
 export interface OverlayInfo {
   port?: number
@@ -26,9 +13,9 @@ export interface OverlayInfo {
 }
 
 export function readOverlay(profile: string): OverlayInfo {
-  const path = join(PROJECTS, profile, 'machine.patch.yml')
-  if (!existsSync(path)) return {}
-  const text = readFileSync(path, 'utf8')
+  const path = posix.join(PROJECTS, profile, 'machine.patch.yml')
+  if (!rtExists(path)) return {}
+  const text = rtReadText(path)
   const port = /^\s*port:\s*(\d+)/m.exec(text)?.[1]
   const stateDir = /^\s*stateDir:\s*(.+)$/m.exec(text)?.[1]?.trim()
   const feishu = /- id:\s*dsh-superagent-feishu\s*\n\s*disabled:\s*false/.test(text)
@@ -55,21 +42,17 @@ export interface ProjectMeta {
 }
 
 export function readProject(profile: string): ProjectMeta {
-  return readJson<ProjectMeta>(join(PROJECTS, profile, 'project.json')) ?? {}
+  return rtReadJson<ProjectMeta>(posix.join(PROJECTS, profile, 'project.json')) ?? {}
 }
 
-export function readProfilePackage(profile: string): {
-  dependencies: Record<string, string>
-  bundles: string[]
-} {
-  const pkg = readJson<any>(join(PROFILES, profile, 'package.json'))
+export function readProfilePackage(profile: string): { dependencies: Record<string, string>; bundles: string[] } {
+  const pkg = rtReadJson<any>(posix.join(PROFILES, profile, 'package.json'))
   return {
     dependencies: pkg?.dependencies ?? {},
     bundles: pkg?.dsh?.profile?.bundles ?? [],
   }
 }
 
-/** Keys copied out of YAML/JSON often keep trailing commas or quotes; strip both. */
 export const normalizeKey = (value: unknown): string =>
   String(value ?? '')
     .trim()
@@ -80,33 +63,31 @@ export const normalizeKey = (value: unknown): string =>
 
 export function keyFromEnv(name: string, envFile = PATHS.envFile): string {
   if (!name || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return ''
-  if (!existsSync(envFile)) return ''
-  const hit = new RegExp(`^\\s*(?:export\\s+)?${name}=['"]?([^'"\\n]+)['"]?\\s*$`, 'm').exec(
-    readFileSync(envFile, 'utf8'),
-  )
+  if (!rtExists(envFile)) return ''
+  const hit = new RegExp(`^\\s*(?:export\\s+)?${name}=['"]?([^'"\\n]+)['"]?\\s*$`, 'm').exec(rtReadText(envFile))
   return normalizeKey(hit?.[1])
 }
 
-/** Cached panel token lookup keyed by startup logs directory mtime + count. */
 let panelTokenCache: { key: string; byPort: Map<number, { token: string; log: string } | undefined> } = {
   key: '',
   byPort: new Map(),
 }
 
 export function panelToken(port?: number, logsDir = LOGS): { token: string; log: string } | undefined {
-  if (!port || !existsSync(logsDir)) return undefined
-  const key = `${logsDir}:${statSync(logsDir).mtimeMs}:${readdirSync(logsDir).length}`
+  if (!port || !rtExists(logsDir)) return undefined
+  const entries = rtListDir(logsDir)
+  const key = `${logsDir}:${rtStat(logsDir).mtimeMs}:${entries.length}`
   if (panelTokenCache.key !== key) panelTokenCache = { key, byPort: new Map() }
   if (panelTokenCache.byPort.has(port)) return panelTokenCache.byPort.get(port)
 
-  const logs = listDir(logsDir)
-    .filter((entry) => entry.isFile() && entry.name.endsWith('.log'))
-    .map((entry) => ({ name: entry.name, at: statSync(join(logsDir, entry.name)).mtimeMs }))
+  const logs = entries
+    .filter(entry => entry.isFile() && entry.name.endsWith('.log'))
+    .map(entry => ({ name: entry.name, at: rtStat(posix.join(logsDir, entry.name)).mtimeMs }))
     .sort((a, b) => b.at - a.at)
 
   let found: { token: string; log: string } | undefined
   for (const log of logs) {
-    const text = readFileSync(join(logsDir, log.name), 'utf8')
+    const text = rtReadText(posix.join(logsDir, log.name))
     const hit = new RegExp(`http://127\\.0\\.0\\.1:${port}/\\?token=([A-Za-z0-9_-]+)`).exec(text)
     if (hit) {
       found = { token: hit[1], log: log.name }
@@ -127,7 +108,7 @@ export async function health(port?: number, known?: { token: string; log: string
       redirect: 'manual',
       signal: AbortSignal.timeout(3000),
     })
-    const cookie = (login.headers.getSetCookie?.() ?? []).map((c) => c.split(';')[0]).join('; ')
+    const cookie = (login.headers.getSetCookie?.() ?? []).map(c => c.split(';')[0]).join('; ')
     const response = await fetch(`${base}/orchestrator/api/state`, {
       headers: { 'x-orchestrator-request': '1', origin: base, cookie },
       signal: AbortSignal.timeout(3000),
@@ -169,7 +150,7 @@ export async function management(port?: number, logsDir = LOGS): Promise<Managem
     redirect: 'manual',
     signal: AbortSignal.timeout(8000),
   })
-  const cookie = (login.headers.getSetCookie?.() ?? []).map((c) => c.split(';')[0]).join('; ')
+  const cookie = (login.headers.getSetCookie?.() ?? []).map(c => c.split(';')[0]).join('; ')
   const get = async (path: string) => {
     const response = await fetch(`${base}/orchestrator/api/${path}`, {
       headers: { 'x-orchestrator-request': '1', origin: base, cookie },

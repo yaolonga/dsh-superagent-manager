@@ -1,21 +1,14 @@
-import { execFile } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
-import type {
-  DownloadedPlugin,
-  MarketItem,
-  MarketResponse,
-  ProviderConfig,
-  ProvidersState,
-} from '../../shared/types.js'
+import { posix } from 'node:path'
+import type { DownloadedPlugin, MarketItem, MarketResponse, ProviderConfig, ProvidersState } from '../../shared/types.js'
 import { layout } from '../infra/config.js'
 import { normalizeKey, readJson } from '../infra/dsh-client.js'
 import { gatewayProxy, run } from '../infra/exec.js'
+import { rtExists, rtMkdir, rtReadBuffer, rtReadText, rtWriteBuffer, rtWriteText } from '../infra/runtime.js'
 
 export const DEFAULT_MARKET_INDEX = 'https://cdn.jsdelivr.net/npm/dsh-plugin-catalog/index.json'
 
-const runtimeEnv = (root: string): NodeJS.ProcessEnv => ({
-  PATH: `${join(layout(root).node, 'bin')}:${process.env.PATH ?? ''}`,
+const runtimeEnv = (root: string): Record<string, string> => ({
+  PATH: `${posix.join(layout(root).node, 'bin')}:/usr/local/bin:/usr/bin:/bin`,
 })
 
 export const catalogPath = (root: string): string => layout(root).catalogFile
@@ -41,27 +34,23 @@ export function readCatalog(runtime: string) {
 
 export function writeCatalog(runtime: string, catalog: any) {
   const path = catalogPath(runtime)
-  mkdirSync(dirname(path), { recursive: true })
   catalog.updatedAt = new Date().toISOString()
-  writeFileSync(path, `${JSON.stringify(catalog, null, 2)}\n`)
+  rtWriteText(path, `${JSON.stringify(catalog, null, 2)}\n`)
   return catalog
 }
 
 function ensureStore(runtime: string): string {
   const dir = storePath(runtime)
-  mkdirSync(dir, { recursive: true })
-  const manifest = join(dir, 'package.json')
-  if (!existsSync(manifest)) {
-    writeFileSync(
-      manifest,
-      `${JSON.stringify({ name: 'dsh-plugin-store', private: true, version: '0.0.0' }, null, 2)}\n`,
-    )
+  rtMkdir(dir)
+  const manifest = posix.join(dir, 'package.json')
+  if (!rtExists(manifest)) {
+    rtWriteText(manifest, `${JSON.stringify({ name: 'dsh-plugin-store', private: true, version: '0.0.0' }, null, 2)}\n`)
   }
   return dir
 }
 
 export function storePlugins(runtime: string) {
-  const manifest = readJson<any>(join(storePath(runtime), 'package.json'))
+  const manifest = readJson<any>(posix.join(storePath(runtime), 'package.json'))
   const dependencies: Record<string, string> = manifest?.dependencies ?? {}
   return Object.entries(dependencies).map(([name, version]) => ({
     name,
@@ -88,9 +77,8 @@ export async function validateSpec(runtime: string, rawSpec: string) {
   if (spec.startsWith('link:')) {
     const target = spec.slice(5)
     if (!target.startsWith('/')) return { ok: false, spec, error: 'link: 后面必须是以 / 开头的绝对路径' }
-    if (!existsSync(join(target, 'package.json')))
-      return { ok: false, spec, error: `${target} 下没有 package.json` }
-    const pkg = readJson<any>(join(target, 'package.json'))
+    if (!rtExists(posix.join(target, 'package.json'))) return { ok: false, spec, error: `${target} 下没有 package.json` }
+    const pkg = readJson<any>(posix.join(target, 'package.json'))
     return {
       ok: true,
       spec,
@@ -106,26 +94,13 @@ export async function validateSpec(runtime: string, rawSpec: string) {
   const name = at > 0 ? spec.slice(0, at) : spec
   const version = at > 0 ? spec.slice(at + 1) : ''
   if (!NPM_NAME.test(name)) return { ok: false, spec, name, error: `不是合法的 npm 包名：${name}` }
-  if (version && !VERSION_PART.test(version))
-    return { ok: false, spec, name, error: `版本号不合法：${version}` }
+  if (version && !VERSION_PART.test(version)) return { ok: false, spec, name, error: `版本号不合法：${version}` }
 
-  const npm = join(layout(runtime).node, 'bin', 'npm')
-  const listed = await run(
-    npm,
-    ['view', spec, '--json'],
-    90_000,
-    runtimeEnv(runtime),
-    runtime,
-    8 * 1024 * 1024,
-  )
+  const npm = posix.join(layout(runtime).node, 'bin', 'npm')
+  const listed = await run(npm, ['view', spec, '--json'], 90_000, runtimeEnv(runtime), runtime, 8 * 1024 * 1024)
   if (!listed.ok) {
     const reason = (listed.stderr || listed.stdout).split('\n').filter(Boolean).slice(-1)[0] ?? ''
-    return {
-      ok: false,
-      spec,
-      name,
-      error: `npm 上找不到 ${spec}${reason ? `（${reason.slice(0, 120)}）` : ''}`,
-    }
+    return { ok: false, spec, name, error: `npm 上找不到 ${spec}${reason ? `（${reason.slice(0, 120)}）` : ''}` }
   }
   let meta: any
   try {
@@ -133,8 +108,7 @@ export async function validateSpec(runtime: string, rawSpec: string) {
   } catch {
     meta = undefined
   }
-  const isDshPlugin =
-    Boolean(meta?.dsh) || (Array.isArray(meta?.keywords) && meta.keywords.includes('dsh-plugin'))
+  const isDshPlugin = Boolean(meta?.dsh) || (Array.isArray(meta?.keywords) && meta.keywords.includes('dsh-plugin'))
   return {
     ok: true,
     spec,
@@ -157,11 +131,11 @@ export async function downloadPlugins(runtime: string, specs: string[], source =
   if (rejected.length) return { ok: false, rejected, downloaded: [] as string[] }
 
   const dir = ensureStore(runtime)
-  const node = join(layout(runtime).node, 'bin', 'node')
-  const pnpm = join(layout(runtime).dsh, 'lib', 'node_modules', 'pnpm', 'bin', 'pnpm.cjs')
+  const node = posix.join(layout(runtime).node, 'bin', 'node')
+  const pnpm = posix.join(layout(runtime).dsh, 'lib', 'node_modules', 'pnpm', 'bin', 'pnpm.cjs')
   const added = await run(
     node,
-    [pnpm, 'add', '--dir', dir, ...validated.map((item) => item.spec)],
+    [pnpm, 'add', '--dir', dir, ...validated.map(item => item.spec)],
     15 * 60_000,
     runtimeEnv(runtime),
     runtime,
@@ -171,9 +145,7 @@ export async function downloadPlugins(runtime: string, specs: string[], source =
     const detail = (added.stderr || added.stdout).split('\n').filter(Boolean).slice(-3).join(' ')
     return {
       ok: false,
-      rejected: [
-        { spec: validated.map((v) => v.spec).join(' '), error: detail || '安装失败（pnpm 没有输出）' },
-      ],
+      rejected: [{ spec: validated.map(v => v.spec).join(' '), error: detail || '安装失败（pnpm 没有输出）' }],
       downloaded: [] as string[],
     }
   }
@@ -196,8 +168,8 @@ export async function downloadPlugins(runtime: string, specs: string[], source =
   return {
     ok: true,
     rejected: [],
-    downloaded: validated.map((item) => item.spec),
-    warnings: validated.filter((item) => item.note).map((item) => `${item.spec}：${item.note}`),
+    downloaded: validated.map(item => item.spec),
+    warnings: validated.filter(item => item.note).map(item => `${item.spec}：${item.note}`),
   }
 }
 
@@ -206,16 +178,9 @@ export async function removeDownloaded(runtime: string, name: string) {
   const entry = readCatalog(runtime).downloaded.find((item: any) => item.name === name)
   if (entry?.core) throw new Error(`${name} 是核心插件，不能移除`)
   const dir = ensureStore(runtime)
-  const node = join(layout(runtime).node, 'bin', 'node')
-  const pnpm = join(layout(runtime).dsh, 'lib', 'node_modules', 'pnpm', 'bin', 'pnpm.cjs')
-  await run(
-    node,
-    [pnpm, 'remove', '--dir', dir, name],
-    180_000,
-    runtimeEnv(runtime),
-    runtime,
-    8 * 1024 * 1024,
-  )
+  const node = posix.join(layout(runtime).node, 'bin', 'node')
+  const pnpm = posix.join(layout(runtime).dsh, 'lib', 'node_modules', 'pnpm', 'bin', 'pnpm.cjs')
+  await run(node, [pnpm, 'remove', '--dir', dir, name], 180_000, runtimeEnv(runtime), runtime, 8 * 1024 * 1024)
   const catalog = readCatalog(runtime)
   catalog.downloaded = catalog.downloaded.filter((item: any) => item.name !== name)
   writeCatalog(runtime, catalog)
@@ -224,7 +189,7 @@ export async function removeDownloaded(runtime: string, name: string) {
 
 export function listDownloaded(runtime: string): DownloadedPlugin[] {
   const catalog = readCatalog(runtime)
-  const physical = new Map(storePlugins(runtime).map((item) => [item.name, item]))
+  const physical = new Map(storePlugins(runtime).map(item => [item.name, item]))
   const out: DownloadedPlugin[] = []
   for (const meta of catalog.downloaded) {
     const item = physical.get(meta.name)
@@ -255,17 +220,6 @@ export function listDownloaded(runtime: string): DownloadedPlugin[] {
   return out
 }
 
-export function rememberDownloaded(runtime: string, entries: any[]) {
-  const catalog = readCatalog(runtime)
-  for (const entry of entries) {
-    const existing = catalog.downloaded.find((item: any) => item.name === entry.name)
-    const record = { downloadedAt: new Date().toISOString(), ...entry }
-    if (existing) Object.assign(existing, record)
-    else catalog.downloaded.push(record)
-  }
-  return writeCatalog(runtime, catalog)
-}
-
 /* ---------- market ---------- */
 
 const marketCache = new Map<string, { at: number; plugins: any[] }>()
@@ -284,15 +238,9 @@ async function fetchIndex(url: string): Promise<any[]> {
   } catch (directError) {
     const proxy = gatewayProxy()
     if (!proxy) throw directError
-    text = await new Promise<string>((resolve, reject) => {
-      execFile(
-        'curl',
-        ['-fsSL', '--max-time', '40', '-x', proxy, url],
-        { encoding: 'utf8', maxBuffer: 128 * 1024 * 1024, timeout: 45_000 },
-        (error, stdout, stderr) =>
-          error ? reject(new Error((stderr || error.message).trim())) : resolve(stdout),
-      )
-    })
+    const res = await run('curl', ['-fsSL', '--max-time', '40', '-x', proxy, url], 45_000, {}, undefined, 128 * 1024 * 1024)
+    if (!res.ok) throw new Error(res.stderr || 'curl proxy fetch failed')
+    text = res.stdout
   } finally {
     clearTimeout(timer)
   }
@@ -306,17 +254,13 @@ const latestOf = (plugin: any): string | undefined =>
   (plugin.versions ?? [])
     .map((version: any) => version.version)
     .filter(Boolean)
-    .sort((left: string, right: string) =>
-      String(right).localeCompare(String(left), undefined, { numeric: true }),
-    )[0]
+    .sort((left: string, right: string) => String(right).localeCompare(String(left), undefined, { numeric: true }))[0]
 
 export async function searchMarket(runtime: string, query = '', limit = 40): Promise<MarketResponse> {
   const catalog = readCatalog(runtime)
   const indexes: string[] = catalog.market.indexes
-  const library = new Map(listDownloaded(runtime).map((item) => [item.name, item]))
-  const needle = String(query ?? '')
-    .trim()
-    .toLowerCase()
+  const library = new Map(listDownloaded(runtime).map(item => [item.name, item]))
+  const needle = String(query ?? '').trim().toLowerCase()
   const results: MarketItem[] = []
   const errors: string[] = []
   for (const url of indexes) {
@@ -324,9 +268,7 @@ export async function searchMarket(runtime: string, query = '', limit = 40): Pro
       const plugins = await fetchIndex(url)
       for (const plugin of plugins) {
         const title =
-          typeof plugin.title === 'string'
-            ? plugin.title
-            : (plugin.title?.zh ?? plugin.title?.en ?? plugin.name)
+          typeof plugin.title === 'string' ? plugin.title : (plugin.title?.zh ?? plugin.title?.en ?? plugin.name)
         const description =
           typeof plugin.description === 'string'
             ? plugin.description
@@ -353,22 +295,14 @@ export async function searchMarket(runtime: string, query = '', limit = 40): Pro
     }
   }
   results.sort(
-    (left, right) =>
-      (right.downloaded ? 1 : 0) - (left.downloaded ? 1 : 0) || left.name.localeCompare(right.name),
+    (left, right) => (right.downloaded ? 1 : 0) - (left.downloaded ? 1 : 0) || left.name.localeCompare(right.name),
   )
   return { indexes, total: results.length, results: results.slice(0, limit), errors }
 }
 
 export function setMarketIndexes(runtime: string, indexes: string[]) {
   const catalog = readCatalog(runtime)
-  const clean = [
-    ...new Set(
-      (indexes ?? [])
-        .map(String)
-        .map((text) => text.trim())
-        .filter(Boolean),
-    ),
-  ]
+  const clean = [...new Set((indexes ?? []).map(String).map(text => text.trim()).filter(Boolean))]
   catalog.market.indexes = clean.length ? clean : [DEFAULT_MARKET_INDEX]
   catalog.market.updatedAt = new Date().toISOString()
   return writeCatalog(runtime, catalog).market
@@ -376,11 +310,10 @@ export function setMarketIndexes(runtime: string, indexes: string[]) {
 
 /* ---------- providers ---------- */
 
-const providerBlockOf = (text: string): string =>
-  /- id:\s*llm-pi-ai\b[\s\S]*?(?=\n- id: |\n# |$)/.exec(text)?.[0] ?? ''
+const providerBlockOf = (text: string): string => /- id:\s*llm-pi-ai\b[\s\S]*?(?=\n- id: |\n# |$)/.exec(text)?.[0] ?? ''
 
 function providerSection(lines: string[]) {
-  const start = lines.findIndex((line) => /^\s*providers:\s*$/.test(line))
+  const start = lines.findIndex(line => /^\s*providers:\s*$/.test(line))
   if (start < 0) return null
   const indent = (/^\s*/.exec(lines[start])?.[0] ?? '').length
   let end = lines.length
@@ -396,16 +329,10 @@ function providerSection(lines: string[]) {
   return { start, end, indent }
 }
 
-function providerRange(
-  lines: string[],
-  section: { start: number; end: number; indent: number },
-  name: string,
-) {
+function providerRange(lines: string[], section: { start: number; end: number; indent: number }, name: string) {
   const keyIndent = section.indent + 2
   const pattern = new RegExp(`^\\s{${keyIndent}}${name}:\\s*$`)
-  const start = lines.findIndex(
-    (line, index) => index > section.start && index < section.end && pattern.test(line),
-  )
+  const start = lines.findIndex((line, index) => index > section.start && index < section.end && pattern.test(line))
   if (start < 0) return null
   let end = section.end
   for (let index = start + 1; index < section.end; index++) {
@@ -421,7 +348,7 @@ function providerRange(
 
 function backupBeforeWrite(path: string) {
   try {
-    if (existsSync(path)) writeFileSync(`${path}.bak`, readFileSync(path))
+    if (rtExists(path)) rtWriteBuffer(`${path}.bak`, rtReadBuffer(path))
   } catch {
     /* best effort */
   }
@@ -429,12 +356,12 @@ function backupBeforeWrite(path: string) {
 
 export function readProviders(runtime: string): ProvidersState {
   const path = layout(runtime).modelsFile
-  if (!existsSync(path)) return { default: null, providers: [] }
-  const text = readFileSync(path, 'utf8')
+  if (!rtExists(path)) return { default: null, providers: [] }
+  const text = rtReadText(path)
   const defaultProvider = /agent-default-model[\s\S]*?provider:\s*(\S+)/.exec(text)?.[1]
   const defaultModel = /agent-default-model[\s\S]*?model:\s*(\S+)/.exec(text)?.[1]
   const block = providerBlockOf(text)
-  const starts = [...block.matchAll(/^ {6}([a-z0-9-]+):\s*$/gm)].map((match) => ({
+  const starts = [...block.matchAll(/^ {6}([a-z0-9-]+):\s*$/gm)].map(match => ({
     name: match[1],
     at: match.index ?? 0,
   }))
@@ -446,15 +373,10 @@ export function readProviders(runtime: string): ProvidersState {
       baseURL: /baseURL:\s*(\S+)/.exec(slice)?.[1] ?? null,
       apiKeyEnv: /apiKeyEnv:\s*([A-Za-z_][A-Za-z0-9_]*)/.exec(slice)?.[1] ?? null,
       api: /^\s+api:\s*(\S+)/m.exec(slice)?.[1] ?? 'openai-completions',
-      models: [...slice.matchAll(/^\s+- id:\s*(\S+)\s*$/gm)].map((match) =>
-        match[1].replace(/^["']|["']$/g, ''),
-      ),
+      models: [...slice.matchAll(/^\s+- id:\s*(\S+)\s*$/gm)].map(match => match[1].replace(/^["']|["']$/g, '')),
     }
   })
-  return {
-    default: defaultProvider ? { provider: defaultProvider, model: defaultModel ?? null } : null,
-    providers,
-  }
+  return { default: defaultProvider ? { provider: defaultProvider, model: defaultModel ?? null } : null, providers }
 }
 
 function renderProvider(provider: Partial<ProviderConfig>): string {
@@ -478,7 +400,7 @@ function renderProvider(provider: Partial<ProviderConfig>): string {
 
 export function saveProvider(runtime: string, provider: Partial<ProviderConfig>): ProvidersState {
   const path = layout(runtime).modelsFile
-  const text = readFileSync(path, 'utf8')
+  const text = rtReadText(path)
   if (!/^\s*providers:\s*$/m.test(text)) throw new Error('models.patch.yml 里没有 providers: 段')
   if (!/^[a-z0-9-]+$/.test(provider.name ?? '')) throw new Error('provider 名只能是小写字母、数字和横线')
   if (!provider.baseURL) throw new Error('baseURL 必填')
@@ -486,7 +408,7 @@ export function saveProvider(runtime: string, provider: Partial<ProviderConfig>)
   const lines = text.split('\n')
   const section = providerSection(lines)
   if (!section) throw new Error('找不到 providers: 段')
-  const existing = readProviders(runtime).providers.find((item) => item.name === provider.name)
+  const existing = readProviders(runtime).providers.find(item => item.name === provider.name)
   const rendered = renderProvider({ ...existing, ...provider }).split('\n')
 
   const range = providerRange(lines, section, provider.name!)
@@ -501,11 +423,11 @@ export function saveProvider(runtime: string, provider: Partial<ProviderConfig>)
   }
 
   backupBeforeWrite(path)
-  writeFileSync(path, lines.join('\n'))
+  rtWriteText(path, lines.join('\n'))
   const after = readProviders(runtime)
-  if (!after.providers.some((item) => item.name === provider.name)) {
+  if (!after.providers.some(item => item.name === provider.name)) {
     try {
-      writeFileSync(path, readFileSync(`${path}.bak`))
+      rtWriteBuffer(path, rtReadBuffer(`${path}.bak`))
     } catch {
       /* ignore */
     }
@@ -520,7 +442,7 @@ export function removeProvider(runtime: string, name: string): ProvidersState {
   const current = readProviders(runtime)
   if (current.default?.provider === name) throw new Error(`${name} 是当前默认 provider，先把默认模型切走`)
 
-  const lines = readFileSync(path, 'utf8').split('\n')
+  const lines = rtReadText(path).split('\n')
   const section = providerSection(lines)
   if (!section) throw new Error('找不到 providers: 段')
   const range = providerRange(lines, section, name)
@@ -531,16 +453,16 @@ export function removeProvider(runtime: string, name: string): ProvidersState {
   lines.splice(range.start, end - range.start)
 
   backupBeforeWrite(path)
-  writeFileSync(path, lines.join('\n'))
+  rtWriteText(path, lines.join('\n'))
   return readProviders(runtime)
 }
 
 export function envHasKey(runtime: string, envName?: string | null): boolean {
   if (!envName || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(envName)) return false
   const path = layout(runtime).envFile
-  if (!existsSync(path)) return false
+  if (!rtExists(path)) return false
   const pattern = new RegExp(`^\\s*(?:export\\s+)?${envName}=["']?([^"\\n]*)["']?\\s*$`, 'm')
-  const hit = pattern.exec(readFileSync(path, 'utf8'))
+  const hit = pattern.exec(rtReadText(path))
   return Boolean(hit && normalizeKey(hit[1]))
 }
 
@@ -549,37 +471,37 @@ export function setProviderKey(runtime: string, envName: string, value: string) 
   const clean = normalizeKey(value)
   if (!clean) throw new Error('密钥为空')
   const path = layout(runtime).envFile
-  const existing = existsSync(path) ? readFileSync(path, 'utf8') : ''
+  const existing = rtExists(path) ? rtReadText(path) : ''
   const line = `export ${envName}=${JSON.stringify(clean)}`
   const pattern = new RegExp(`^\\s*(?:export\\s+)?${envName}=.*$`, 'm')
   const next = pattern.test(existing)
     ? existing.replace(pattern, line)
     : `${existing.replace(/\s*$/, '')}\n${line}\n`
-  writeFileSync(path, next, { mode: 0o600 })
+  rtWriteText(path, next, 0o600)
   return { envName }
 }
 
 export function writeProfileModel(runtime: string, profile: string, provider: string, model: string) {
-  const path = join(layout(runtime).projects, profile, 'machine.patch.yml')
-  if (!existsSync(path)) throw new Error(`machine overlay missing for ${profile}`)
-  let text = readFileSync(path, 'utf8')
+  const path = posix.join(layout(runtime).projects, profile, 'machine.patch.yml')
+  if (!rtExists(path)) throw new Error(`machine overlay missing for ${profile}`)
+  let text = rtReadText(path)
   const row = `- id: agent-default-model\n  config:\n    provider: ${provider}\n    model: ${model}`
   if (/- id:\s*agent-default-model/.test(text)) {
     text = text.replace(/- id:\s*agent-default-model[\s\S]*?(?=\n- id: |\n# |$)/, row)
   } else {
     text = `${text.trimEnd()}\n${row}\n`
   }
-  writeFileSync(path, text)
+  rtWriteText(path, text)
   return { provider, model }
 }
 
 export function clearProfileModel(runtime: string, profile: string) {
-  const path = join(layout(runtime).projects, profile, 'machine.patch.yml')
-  if (!existsSync(path)) throw new Error(`machine overlay missing for ${profile}`)
-  let text = readFileSync(path, 'utf8')
+  const path = posix.join(layout(runtime).projects, profile, 'machine.patch.yml')
+  if (!rtExists(path)) throw new Error(`machine overlay missing for ${profile}`)
+  let text = rtReadText(path)
   if (/- id:\s*agent-default-model/.test(text)) {
     text = text.replace(/\n?- id:\s*agent-default-model[\s\S]*?(?=\n- id: |\n# |$)/, '')
-    writeFileSync(path, `${text.trimEnd()}\n`)
+    rtWriteText(path, `${text.trimEnd()}\n`)
   }
   return null
 }

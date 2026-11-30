@@ -1,20 +1,19 @@
-import { existsSync, readFileSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { posix } from 'node:path'
 import { zstdDecompressSync } from 'node:zlib'
 import type { CheckItem, DoctorResponse } from '../../shared/types.js'
 import { layout } from '../infra/config.js'
 import { listDir, management, readJson } from '../infra/dsh-client.js'
 import { listeningPorts, proxyEnv, run } from '../infra/exec.js'
+import { RUNTIME_HOME, rtExists, rtReadBuffer, rtReadText } from '../infra/runtime.js'
 
-const du = async (path: string, env: NodeJS.ProcessEnv): Promise<string> => {
+const du = async (path: string, env: Record<string, string | undefined>): Promise<string> => {
   const result = await run('du', ['-sh', path], 30_000, env)
   return result.ok ? result.stdout.split('\t')[0] : '?'
 }
 
 function sessionCwd(file: string): string | undefined {
   try {
-    const raw = readFileSync(file)
+    const raw = rtReadBuffer(file)
     let end = raw.length
     for (let i = 4; i + 3 < raw.length; i++) {
       if (raw[i] === 0x28 && raw[i + 1] === 0xb5 && raw[i + 2] === 0x2f && raw[i + 3] === 0xfd) {
@@ -34,14 +33,14 @@ function danglingSessionCwds(sessionsRoot: string) {
   const dangling: { session: string; cwd: string }[] = []
   for (const project of listDir(sessionsRoot)) {
     if (!project.isDirectory()) continue
-    for (const session of listDir(join(sessionsRoot, project.name))) {
+    for (const session of listDir(posix.join(sessionsRoot, project.name))) {
       if (!session.isDirectory()) continue
-      const dir = join(sessionsRoot, project.name, session.name)
-      const marker = listDir(dir).find((entry) => entry.name.startsWith('session.v4.jsonl'))
+      const dir = posix.join(sessionsRoot, project.name, session.name)
+      const marker = listDir(dir).find(entry => entry.name.startsWith('session.v4.jsonl'))
       if (!marker) continue
-      const cwd = sessionCwd(join(dir, marker.name))
+      const cwd = sessionCwd(posix.join(dir, marker.name))
       if (!cwd) continue
-      if (!existsSync(cwd)) dangling.push({ session: session.name, cwd })
+      if (!rtExists(cwd)) dangling.push({ session: session.name, cwd })
     }
   }
   return dangling
@@ -55,46 +54,53 @@ export async function runProfileChecks(runtime: string, profile: string): Promis
   return collect(runtime, { perProfile: true, only: profile })
 }
 
-async function collect(
-  runtime: string,
-  options: { perProfile: boolean; only?: string },
-): Promise<DoctorResponse> {
+async function collect(runtime: string, options: { perProfile: boolean; only?: string }): Promise<DoctorResponse> {
   const paths = layout(runtime)
-  const env: NodeJS.ProcessEnv = {
-    ...process.env,
+  const env: Record<string, string | undefined> = {
     ...proxyEnv(),
     DSH_HOME: paths.dshHome,
-    PATH: `${paths.bin}:${join(paths.node, 'bin')}:${join(paths.dsh, 'bin')}:/usr/local/bin:/usr/bin:/bin`,
+    PATH: `${paths.bin}:${posix.join(paths.node, 'bin')}:${posix.join(paths.dsh, 'bin')}:/usr/local/bin:/usr/bin:/bin`,
   }
-  const logs = join(paths.root, 'bundles', 'dsh-superagent', '.artifacts')
-  const profilesDir = join(paths.dshHome, 'profiles')
+  const logs = posix.join(paths.root, 'bundles', 'dsh-superagent', '.artifacts')
+  const profilesDir = posix.join(paths.dshHome, 'profiles')
   const projectsDir = paths.projects
   const checks: CheckItem[] = []
   const add = (id: string, title: string, status: 'ok' | 'warn' | 'fail', detail: string, hint?: string) =>
     checks.push({ id, title, status, detail, hint })
 
-  /* ---------- runtime ---------- */
-  add('runtime-root', '运行根目录', existsSync(runtime) ? 'ok' : 'fail', runtime)
-  const pythonVersion = (await run('python3', ['--version'], 15_000, env)).stdout
+  /* ---------- parallel runtime & disk & identity probes ---------- */
+  const larkPath = posix.join(paths.lark, 'bin', 'lark-cli')
+  const archiveDir = posix.join(paths.root, '_archive')
+  const [pyRes, nodeRes, dshRes, gitRes, ghRes, larkRes, authRes, archiveSizeRes, diskRes, listening] =
+    await Promise.all([
+      run('python3', ['--version'], 15_000, env),
+      run(posix.join(paths.node, 'bin', 'node'), ['--version'], 15_000, env),
+      run(posix.join(paths.dsh, 'bin', 'dsh'), ['--version'], 15_000, env),
+      run('git', ['--version'], 15_000, env),
+      run(posix.join(paths.gh, 'bin', 'gh'), ['--version'], 15_000, env),
+      rtExists(larkPath)
+        ? run(larkPath, ['--version'], 15_000, env)
+        : Promise.resolve({ ok: false, code: 1, stdout: '', stderr: '' }),
+      run(posix.join(paths.bin, 'gh-agent'), ['auth', 'status'], 20_000, env),
+      rtExists(archiveDir)
+        ? run('du', ['-sk', archiveDir], 15_000, env)
+        : Promise.resolve({ ok: false, code: 1, stdout: '', stderr: '' }),
+      run('df', ['-Pk', paths.root], 15_000, env),
+      listeningPorts(env),
+    ])
+
+  add('runtime-root', '运行根目录', rtExists(runtime) ? 'ok' : 'fail', runtime)
   add(
     'runtime-python',
     'python3（profile 服务脚本依赖）',
-    pythonVersion ? 'ok' : 'fail',
-    pythonVersion || '缺少 python3：启动/停止 profile 会失败',
+    pyRes.stdout ? 'ok' : 'fail',
+    pyRes.stdout || '缺少 python3：启动/停止 profile 会失败',
     'sudo apt-get install -y python3',
   )
-  const nodeVersion = (await run(join(paths.node, 'bin', 'node'), ['--version'], 15_000, env)).stdout
-  add(
-    'runtime-node',
-    'Node 运行时',
-    nodeVersion ? 'ok' : 'fail',
-    nodeVersion || 'runtime/node/bin/node 不可用',
-  )
+  add('runtime-node', 'Node 运行时', nodeRes.stdout ? 'ok' : 'fail', nodeRes.stdout || 'runtime/node/bin/node 不可用')
 
-  const dshVersion = (await run(join(paths.dsh, 'bin', 'dsh'), ['--version'], 15_000, env)).stdout
-    .split('\n')
-    .pop()
-  const engines = readJson<any>(join(paths.root, 'bundles', 'dsh-superagent', 'package.json'))?.engines?.dsh
+  const dshVersion = dshRes.stdout.split('\n').pop()
+  const engines = readJson<any>(posix.join(paths.root, 'bundles', 'dsh-superagent', 'package.json'))?.engines?.dsh
   let dshStatus: 'ok' | 'fail' = dshVersion ? 'ok' : 'fail'
   let dshDetail = `DSH ${dshVersion || '?'}`
   if (dshVersion && engines) {
@@ -105,23 +111,16 @@ async function collect(
     if (!compatible) dshDetail += '（版本墙：原型钉 0.2.1 线，升级会让它坏掉）'
   }
   add('runtime-dsh', 'DSH CLI', dshStatus, dshDetail)
-
-  const gitVersion = (await run('git', ['--version'], 15_000, env)).stdout
   add(
     'runtime-git',
     'git',
-    gitVersion ? 'ok' : 'fail',
-    gitVersion || 'git 不可用',
+    gitRes.stdout ? 'ok' : 'fail',
+    gitRes.stdout || 'git 不可用',
     '需要 ≥ 2.32 才能读取 DSH 写的凭据配置',
   )
-
-  const ghVersion = (await run(join(paths.gh, 'bin', 'gh'), ['--version'], 15_000, env)).stdout.split('\n')[0]
+  const ghVersion = ghRes.stdout.split('\n')[0]
   add('runtime-gh', 'GitHub CLI', ghVersion ? 'ok' : 'fail', ghVersion || 'gh 不可用')
-
-  const larkPath = join(paths.lark, 'bin', 'lark-cli')
-  const larkVersion = existsSync(larkPath)
-    ? (await run(larkPath, ['--version'], 15_000, env)).stdout.split('\n').pop()
-    : ''
+  const larkVersion = larkRes.stdout.split('\n').pop() ?? ''
   add(
     'runtime-lark',
     '飞书 CLI',
@@ -130,9 +129,7 @@ async function collect(
     '缺省可用 npm --global --prefix <运行根>/toolchain/lark 安装 @larksuite/cli',
   )
 
-  /* ---------- github identity ---------- */
-  const auth = await run(join(paths.bin, 'gh-agent'), ['auth', 'status'], 20_000, env)
-  const loggedIn = /Logged in to \S+ account (\S+)/.exec(auth.stdout + auth.stderr)
+  const loggedIn = /Logged in to \S+ account (\S+)/.exec(authRes.stdout + authRes.stderr)
   add(
     'gh-agent',
     '机器人 GitHub 身份',
@@ -143,11 +140,11 @@ async function collect(
 
   /* ---------- shared model layer ---------- */
   const modelsPath = paths.modelsFile
-  if (existsSync(modelsPath)) {
-    const text = readFileSync(modelsPath, 'utf8')
+  if (rtExists(modelsPath)) {
+    const text = rtReadText(modelsPath)
     const provider = /agent-default-model[\s\S]*?provider:\s*(\S+)/.exec(text)?.[1]
     const model = /agent-default-model[\s\S]*?model:\s*(\S+)/.exec(text)?.[1]
-    const providers = [...new Set([...text.matchAll(/^ {6}([a-z0-9-]+):$/gm)].map((m) => m[1]))]
+    const providers = [...new Set([...text.matchAll(/^ {6}([a-z0-9-]+):$/gm)].map(m => m[1]))]
     add(
       'models-default',
       '共享默认模型',
@@ -161,10 +158,8 @@ async function collect(
       `${providers.length} 个：${providers.join(', ')}`,
     )
     const envFile = paths.envFile
-    const envKeys = existsSync(envFile)
-      ? [...readFileSync(envFile, 'utf8').matchAll(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=/gm)].map(
-          (m) => m[1],
-        )
+    const envKeys = rtExists(envFile)
+      ? [...rtReadText(envFile).matchAll(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=/gm)].map(m => m[1])
       : []
     const defaultProviderBlock = provider
       ? (new RegExp(`\\n {6}${provider}:[\\s\\S]*?(?=\\n {6}[a-z0-9-]+:|\\n[^ ]|$)`).exec(text)?.[0] ?? '')
@@ -183,10 +178,8 @@ async function collect(
         `在 ${envFile} 里补上 ${defaultKey}=…`,
       )
     }
-    const allKeys = [
-      ...new Set([...text.matchAll(/apiKeyEnv:\s*([A-Za-z_][A-Za-z0-9_]*)/g)].map((m) => m[1])),
-    ]
-    const missing = allKeys.filter((key) => !envKeys.includes(key) && key !== defaultKey)
+    const allKeys = [...new Set([...text.matchAll(/apiKeyEnv:\s*([A-Za-z_][A-Za-z0-9_]*)/g)].map(m => m[1]))]
+    const missing = allKeys.filter(key => !envKeys.includes(key) && key !== defaultKey)
     if (missing.length) {
       add(
         'models-alternates',
@@ -200,10 +193,8 @@ async function collect(
   }
 
   /* ---------- disk ---------- */
-  const archive = join(paths.root, '_archive')
-  if (existsSync(archive)) {
-    const size = await run('du', ['-sk', archive], 15_000, env)
-    const mb = Math.round(Number((size.stdout || '').split(/\s+/)[0] || 0) / 1024)
+  if (rtExists(archiveDir)) {
+    const mb = Math.round(Number((archiveSizeRes.stdout || '').split(/\s+/)[0] || 0) / 1024)
     add(
       'disk-archive',
       '归档体积',
@@ -212,8 +203,7 @@ async function collect(
       mb > 2048 ? '归档超过 2GB，可在 _archive/removed-profiles 里清理' : undefined,
     )
   }
-  const disk = await run('df', ['-Pk', paths.root], 15_000, env)
-  const columns = (disk.stdout || '').split('\n')[1]?.split(/\s+/) ?? []
+  const columns = (diskRes.stdout || '').split('\n')[1]?.split(/\s+/) ?? []
   const availGb = Number(columns[3] || 0) / 1048576
   add(
     'disk-free',
@@ -225,19 +215,16 @@ async function collect(
 
   /* ---------- per profile ---------- */
   const profiles = listDir(profilesDir)
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => entry.name)
+    .filter(entry => entry.isDirectory())
+    .map(entry => entry.name)
     .sort()
-  const listening = await listeningPorts(env)
 
-  const orphans = profiles.filter((name) => !existsSync(join(projectsDir, name, 'project.json')))
+  const orphans = profiles.filter(name => !rtExists(posix.join(projectsDir, name, 'project.json')))
   add(
     'orphan-profiles',
     '半删除的 profile',
     orphans.length ? 'fail' : 'ok',
-    orphans.length
-      ? `${orphans.join('、')}：有 profile 目录但缺 project.json，删除后重建即可`
-      : '没有残留的 profile 目录',
+    orphans.length ? `${orphans.join('、')}：有 profile 目录但缺 project.json，删除后重建即可` : '没有残留的 profile 目录',
   )
 
   {
@@ -252,37 +239,30 @@ async function collect(
       map.set(value, arr)
     }
     for (const name of profiles) {
-      const project = readJson<any>(join(projectsDir, name, 'project.json')) ?? {}
+      const project = readJson<any>(posix.join(projectsDir, name, 'project.json')) ?? {}
       push(repos, project.repo, name)
       push(clones, project.clone, name)
       push(chats, project.feishu?.chatId, name)
-      const overlay = join(projectsDir, name, 'machine.patch.yml')
-      if (existsSync(overlay)) {
-        const port = /port:\s*(\d+)/.exec(readFileSync(overlay, 'utf8'))?.[1]
+      const overlay = posix.join(projectsDir, name, 'machine.patch.yml')
+      if (rtExists(overlay)) {
+        const port = /port:\s*(\d+)/.exec(rtReadText(overlay))?.[1]
         push(portOwners, port, name)
       }
     }
     const dupes: string[] = []
-    for (const [value, owners] of repos)
-      if (owners.length > 1) dupes.push(`仓库 ${value}：${owners.join('、')}`)
-    for (const [value, owners] of chats)
-      if (owners.length > 1) dupes.push(`飞书群 ${value}：${owners.join('、')}`)
-    for (const [value, owners] of clones)
-      if (owners.length > 1) dupes.push(`clone ${value}：${owners.join('、')}`)
-    for (const [value, owners] of portOwners)
-      if (owners.length > 1) dupes.push(`端口 ${value}：${owners.join('、')}`)
+    for (const [value, owners] of repos) if (owners.length > 1) dupes.push(`仓库 ${value}：${owners.join('、')}`)
+    for (const [value, owners] of chats) if (owners.length > 1) dupes.push(`飞书群 ${value}：${owners.join('、')}`)
+    for (const [value, owners] of clones) if (owners.length > 1) dupes.push(`clone ${value}：${owners.join('、')}`)
+    for (const [value, owners] of portOwners) if (owners.length > 1) dupes.push(`端口 ${value}：${owners.join('、')}`)
     const broad = profiles.filter(
-      (name) =>
-        (readJson<any>(join(projectsDir, name, 'project.json')) ?? {}).feishu?.otherChats === 'mentions',
+      name => (readJson<any>(posix.join(projectsDir, name, 'project.json')) ?? {}).feishu?.otherChats === 'mentions',
     )
     if (broad.length > 1) dupes.push(`「所有群 @」被多个 profile 同时开启：${broad.join('、')}`)
     add(
       'scope-conflicts',
       '来源作用域冲突',
       dupes.length ? 'fail' : 'ok',
-      dupes.length
-        ? `多个 profile 抢同一资源：${dupes.join('；')}`
-        : '每个 profile 独占仓库 / 群 / clone 目录',
+      dupes.length ? `多个 profile 抢同一资源：${dupes.join('；')}` : '每个 profile 独占仓库 / 群 / clone 目录',
     )
   }
 
@@ -293,13 +273,13 @@ async function collect(
   for (const name of profiles) {
     if (options.perProfile && options.only && name !== options.only) continue
     if (!options.perProfile) break
-    const projectDir = join(projectsDir, name)
-    const overlayPath = join(projectDir, 'machine.patch.yml')
-    if (!existsSync(overlayPath)) {
+    const projectDir = posix.join(projectsDir, name)
+    const overlayPath = posix.join(projectDir, 'machine.patch.yml')
+    if (!rtExists(overlayPath)) {
       add(`p:${name}:overlay`, `${name} · 机器覆盖层`, 'fail', `${overlayPath} 不存在`)
       continue
     }
-    const overlay = readFileSync(overlayPath, 'utf8')
+    const overlay = rtReadText(overlayPath)
     const port = Number(/^\s*port:\s*(\d+)/m.exec(overlay)?.[1])
     const stateDir = /^\s*stateDir:\s*(.+)$/m.exec(overlay)?.[1]?.trim()
     const sessionsDir = /session-persistence-jsonl[\s\S]*?root:\s*(.+)$/m.exec(overlay)?.[1]?.trim()
@@ -310,8 +290,8 @@ async function collect(
     add(
       `p:${name}:statedir`,
       `${name} · 状态目录`,
-      stateDir && existsSync(stateDir) ? 'ok' : 'fail',
-      stateDir ? `${stateDir}${existsSync(stateDir) ? '' : ' （不存在）'}` : '未配置',
+      stateDir && rtExists(stateDir) ? 'ok' : 'fail',
+      stateDir ? `${stateDir}${rtExists(stateDir) ? '' : ' （不存在）'}` : '未配置',
     )
     for (const [label, dir] of [
       ['会话目录', sessionsDir],
@@ -321,17 +301,13 @@ async function collect(
       add(
         `p:${name}:${label}`,
         `${name} · ${label}`,
-        existsSync(dir) ? 'ok' : 'fail',
-        `${dir}${existsSync(dir) ? '' : ' （不存在）'}`,
+        rtExists(dir) ? 'ok' : 'fail',
+        `${dir}${rtExists(dir) ? '' : ' （不存在）'}`,
       )
     }
 
-    const workerBin = stateDir ? join(stateDir, 'worker-bin') : undefined
-    const shims = workerBin
-      ? listDir(workerBin)
-          .filter((e) => e.isFile())
-          .map((e) => e.name)
-      : []
+    const workerBin = stateDir ? posix.join(stateDir, 'worker-bin') : undefined
+    const shims = workerBin ? listDir(workerBin).filter(e => e.isFile()).map(e => e.name) : []
     add(
       `p:${name}:shims`,
       `${name} · 命令垫片`,
@@ -339,10 +315,17 @@ async function collect(
       shims.length ? shims.join(', ') : '没有 worker-bin（首次启动后生成）',
     )
 
-    const diskUsed = stateDir ? await du(stateDir, env) : '?'
+    const project = readJson<any>(posix.join(projectDir, 'project.json'))
+    const [diskUsed, client, access] = await Promise.all([
+      stateDir ? du(stateDir, env) : Promise.resolve('?'),
+      port ? management(port, logs).catch(() => undefined) : Promise.resolve(undefined),
+      project?.repo && loggedIn
+        ? run(posix.join(paths.bin, 'gh-agent'), ['api', `repos/${project.repo}`, '--jq', '.permissions.push'], 20_000, env)
+        : Promise.resolve(null),
+    ])
+
     add(`p:${name}:disk`, `${name} · 状态库体积`, 'ok', diskUsed)
 
-    const client = port ? await management(port, logs).catch(() => undefined) : undefined
     const state = client ? await client.get('state').catch(() => undefined) : undefined
     if (!state) {
       const busy = Boolean(port && listening.has(port))
@@ -367,15 +350,8 @@ async function collect(
       if (!state.masterId) add(`p:${name}:master`, `${name} · 主会话`, 'warn', '没有 masterId')
     }
 
-    const project = readJson<any>(join(projectDir, 'project.json'))
     if (project?.repo) {
-      if (loggedIn) {
-        const access = await run(
-          join(paths.bin, 'gh-agent'),
-          ['api', `repos/${project.repo}`, '--jq', '.permissions.push'],
-          20_000,
-          env,
-        )
+      if (access) {
         add(
           `p:${name}:repo`,
           `${name} · 仓库写权限`,
@@ -389,24 +365,24 @@ async function collect(
         add(
           `p:${name}:clone`,
           `${name} · 基线 clone`,
-          existsSync(join(clone, '.git')) ? 'ok' : 'fail',
-          `${clone}${existsSync(join(clone, '.git')) ? '' : ' （不存在）'}`,
+          rtExists(posix.join(clone, '.git')) ? 'ok' : 'fail',
+          `${clone}${rtExists(posix.join(clone, '.git')) ? '' : ' （不存在）'}`,
         )
       }
     }
 
     if (feishuOn) {
-      const botConfig = join(homedir(), '.lark-cli-dsh-superagent', 'config.json')
+      const botConfig = posix.join(RUNTIME_HOME, '.lark-cli-dsh-superagent', 'config.json')
       add(
         `p:${name}:feishu-bot`,
         `${name} · 飞书 bot 配置`,
-        existsSync(botConfig) ? 'ok' : 'fail',
-        existsSync(botConfig) ? botConfig : '还没有 robot-only 配置',
+        rtExists(botConfig) ? 'ok' : 'fail',
+        rtExists(botConfig) ? botConfig : '还没有 robot-only 配置',
         'printf %s "$SECRET" | lark-cli config init --app-id cli_xxx --app-secret-stdin',
       )
     }
 
-    if (sessionsDir && existsSync(sessionsDir)) {
+    if (sessionsDir && rtExists(sessionsDir)) {
       const dangling = danglingSessionCwds(sessionsDir)
       add(
         `p:${name}:sessions`,
@@ -417,26 +393,24 @@ async function collect(
     }
 
     if (storagesDir) {
-      const registry = readJson<any>(join(storagesDir, 'workspace.json'))
+      const registry = readJson<any>(posix.join(storagesDir, 'workspace.json'))
       const wsPaths: string[] = Object.values(registry?.tables?.workspaces ?? {}).map((ws: any) => ws.path)
-      const missing = wsPaths.filter((path) => !existsSync(path))
+      const missing = wsPaths.filter(path => !rtExists(path))
       if (wsPaths.length) {
         add(
           `p:${name}:workspaces`,
           `${name} · 工作区登记`,
           missing.length ? 'warn' : 'ok',
-          missing.length
-            ? `指向已删目录：${missing.map((p) => p.replace(runtime, '~')).join(', ')}`
-            : `${wsPaths.length} 个工作区可解析`,
+          missing.length ? `指向已删目录：${missing.map(p => p.replace(runtime, '~')).join(', ')}` : `${wsPaths.length} 个工作区可解析`,
         )
       }
     }
   }
 
   const summary = {
-    ok: checks.filter((c) => c.status === 'ok').length,
-    warn: checks.filter((c) => c.status === 'warn').length,
-    fail: checks.filter((c) => c.status === 'fail').length,
+    ok: checks.filter(c => c.status === 'ok').length,
+    warn: checks.filter(c => c.status === 'warn').length,
+    fail: checks.filter(c => c.status === 'fail').length,
   }
   return { checkedAt: new Date().toISOString(), summary, checks }
 }

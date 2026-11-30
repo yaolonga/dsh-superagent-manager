@@ -1,8 +1,6 @@
-import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
+import type { ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { posix } from 'node:path'
 import type {
   DeviceFlowState,
   FeishuChatsResponse,
@@ -10,9 +8,19 @@ import type {
   IdentityResponse,
 } from '../../shared/types.js'
 import { listDir } from '../infra/dsh-client.js'
-import { CHILD_ENV, PATHS, proxyEnv, run, runWithInput } from '../infra/exec.js'
+import { PATHS, proxyEnv, RUNTIME_BASE_ENV, run, runWithInput } from '../infra/exec.js'
+import {
+  RUNTIME_HOME,
+  rtExecSync,
+  rtExists,
+  rtReadBuffer,
+  rtReadText,
+  rtRemoveFileSync,
+  rtSpawn,
+  rtWriteBuffer,
+} from '../infra/runtime.js'
 
-const LARK_CONFIG_DIR = join(homedir(), '.lark-cli-dsh-superagent')
+const LARK_CONFIG_DIR = posix.join(RUNTIME_HOME, '.lark-cli-dsh-superagent')
 const DEVICE_FLOW_TTL_MS = 15 * 60_000
 
 let identityCache: { at: number; value: IdentityResponse | null } = { at: 0, value: null }
@@ -31,17 +39,10 @@ export async function identity(options: { fresh?: boolean } = {}): Promise<Ident
 }
 
 async function collectIdentity(): Promise<IdentityResponse> {
-  const ghAgent = join(PATHS.bin, 'gh-agent')
-  const github = { loggedIn: false, login: null as string | null, detail: '' }
-  if (existsSync(ghAgent)) {
-    const status = await run(ghAgent, ['auth', 'status'], 30_000, proxyEnv())
-    github.detail = (status.stdout || status.stderr).slice(0, 600)
-    const account = /account (\S+)/.exec(github.detail)?.[1]
-    github.loggedIn = status.ok && Boolean(account)
-    github.login = account ?? null
-  }
+  const ghAgent = posix.join(PATHS.bin, 'gh-agent')
+  const larkBot = posix.join(PATHS.bin, 'lark-bot')
+  const larkFile = posix.join(LARK_CONFIG_DIR, 'config.json')
 
-  const larkBot = join(PATHS.bin, 'lark-bot')
   const feishu = {
     configured: false,
     appId: null as string | null,
@@ -49,10 +50,9 @@ async function collectIdentity(): Promise<IdentityResponse> {
     strictMode: null as string | null,
     detail: '',
   }
-  const larkFile = join(LARK_CONFIG_DIR, 'config.json')
-  if (existsSync(larkFile)) {
+  if (rtExists(larkFile)) {
     try {
-      const config = JSON.parse(readFileSync(larkFile, 'utf8'))
+      const config = JSON.parse(rtReadText(larkFile))
       feishu.appId = config.apps?.[0]?.appId ?? null
       feishu.configured = Boolean(feishu.appId)
       feishu.strictMode = config.strictMode ?? null
@@ -60,9 +60,21 @@ async function collectIdentity(): Promise<IdentityResponse> {
       /* unreadable config */
     }
   }
-  if (existsSync(larkBot) && feishu.configured) {
-    const status = await run(larkBot, ['auth', 'status'], 45_000)
-    const text = status.stdout || status.stderr
+
+  const [ghRes, fsRes] = await Promise.all([
+    rtExists(ghAgent) ? run(ghAgent, ['auth', 'status'], 30_000, proxyEnv()) : Promise.resolve(null),
+    rtExists(larkBot) && feishu.configured ? run(larkBot, ['auth', 'status'], 45_000) : Promise.resolve(null),
+  ])
+
+  const github = { loggedIn: false, login: null as string | null, detail: '' }
+  if (ghRes) {
+    github.detail = (ghRes.stdout || ghRes.stderr).slice(0, 600)
+    const account = /account (\S+)/.exec(github.detail)?.[1]
+    github.loggedIn = ghRes.ok && Boolean(account)
+    github.login = account ?? null
+  }
+  if (fsRes) {
+    const text = fsRes.stdout || fsRes.stderr
     feishu.detail = text.slice(0, 800)
     feishu.botReady = /"bot"\s*:\s*\{[^}]*"status"\s*:\s*"ready"/.test(text) || /bot[^\n]*ready/i.test(text)
   }
@@ -72,15 +84,9 @@ async function collectIdentity(): Promise<IdentityResponse> {
 export async function saveGithubToken(token: string) {
   const value = String(token ?? '').trim()
   if (!value) throw new Error('token 为空')
-  const ghAgent = join(PATHS.bin, 'gh-agent')
-  if (!existsSync(ghAgent)) throw new Error('gh-agent 未安装')
-  const login = await runWithInput(
-    ghAgent,
-    ['auth', 'login', '--with-token'],
-    `${value}\n`,
-    60_000,
-    proxyEnv(),
-  )
+  const ghAgent = posix.join(PATHS.bin, 'gh-agent')
+  if (!rtExists(ghAgent)) throw new Error('gh-agent 未安装')
+  const login = await runWithInput(ghAgent, ['auth', 'login', '--with-token'], `${value}\n`, 60_000, proxyEnv())
   if (!login.ok) throw new Error((login.stderr || login.stdout).slice(0, 400) || 'gh 登录失败')
   const status = await run(ghAgent, ['auth', 'status'], 30_000, proxyEnv())
   invalidateIdentity()
@@ -92,14 +98,9 @@ export async function checkGithubRepo(repo: string) {
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(clean)) {
     return { ok: false, push: false, repo: clean, detail: '仓库要写成 owner/name' }
   }
-  const ghAgent = join(PATHS.bin, 'gh-agent')
-  if (!existsSync(ghAgent)) return { ok: false, push: false, repo: clean, detail: 'gh-agent 未安装' }
-  const result = await run(
-    ghAgent,
-    ['api', `repos/${clean}`, '--jq', '.permissions.push'],
-    20_000,
-    proxyEnv(),
-  )
+  const ghAgent = posix.join(PATHS.bin, 'gh-agent')
+  if (!rtExists(ghAgent)) return { ok: false, push: false, repo: clean, detail: 'gh-agent 未安装' }
+  const result = await run(ghAgent, ['api', `repos/${clean}`, '--jq', '.permissions.push'], 20_000, proxyEnv())
   const push = result.ok && result.stdout === 'true'
   const detail = push
     ? '机器人具备该仓库的写权限'
@@ -109,17 +110,13 @@ export async function checkGithubRepo(repo: string) {
   return { ok: push, push, repo: clean, detail }
 }
 
-/**
- * Configures the Feishu bot via lark-cli after pre-validating credentials against Feishu,
- * and backs up/restores both config.json and ~/.local/share/lark-cli/appsecret_*.enc.
- */
 export async function saveFeishuApp(appId: string, appSecret: string, brand = 'feishu') {
   const id = String(appId ?? '').trim()
   const secret = String(appSecret ?? '').trim()
   if (!/^cli_[A-Za-z0-9]+$/.test(id)) throw new Error('App ID 应以 cli_ 开头')
   if (!secret) throw new Error('App Secret 为空，无法初始化（已有配置可留空不改）')
-  const larkBot = join(PATHS.bin, 'lark-bot')
-  if (!existsSync(larkBot)) throw new Error('lark-bot 未安装')
+  const larkBot = posix.join(PATHS.bin, 'lark-bot')
+  if (!rtExists(larkBot)) throw new Error('lark-bot 未安装')
 
   const host = brand === 'lark' ? 'open.larksuite.com' : 'open.feishu.cn'
   try {
@@ -137,21 +134,21 @@ export async function saveFeishuApp(appId: string, appSecret: string, brand = 'f
     if (error?.message?.startsWith('飞书凭证校验失败')) throw error
   }
 
-  const larkFile = join(LARK_CONFIG_DIR, 'config.json')
-  if (existsSync(larkFile)) {
+  const larkFile = posix.join(LARK_CONFIG_DIR, 'config.json')
+  if (rtExists(larkFile)) {
     try {
-      writeFileSync(`${larkFile}.bak`, readFileSync(larkFile), { mode: 0o600 })
+      rtWriteBuffer(`${larkFile}.bak`, rtReadBuffer(larkFile), 0o600)
     } catch {
       /* ignore */
     }
   }
-  const secretDir = join(homedir(), '.local', 'share', 'lark-cli')
+  const secretDir = posix.join(RUNTIME_HOME, '.local', 'share', 'lark-cli')
   const secretBackup = new Map<string, Buffer>()
-  if (existsSync(secretDir)) {
+  if (rtExists(secretDir)) {
     for (const entry of listDir(secretDir)) {
       if (entry.isFile() && entry.name.startsWith('appsecret_') && entry.name.endsWith('.enc')) {
         try {
-          secretBackup.set(entry.name, readFileSync(join(secretDir, entry.name)))
+          secretBackup.set(entry.name, rtReadBuffer(posix.join(secretDir, entry.name)))
         } catch {
           /* ignore */
         }
@@ -176,14 +173,13 @@ export async function saveFeishuApp(appId: string, appSecret: string, brand = 'f
   )
   if (!init.ok) {
     try {
-      if (existsSync(`${larkFile}.bak`))
-        writeFileSync(larkFile, readFileSync(`${larkFile}.bak`), { mode: 0o600 })
+      if (rtExists(`${larkFile}.bak`)) rtWriteBuffer(larkFile, rtReadBuffer(`${larkFile}.bak`), 0o600)
       for (const [file, data] of secretBackup) {
-        writeFileSync(join(secretDir, file), data, { mode: 0o600 })
+        rtWriteBuffer(posix.join(secretDir, file), data, 0o600)
       }
       const bogus = `appsecret_${id}.enc`
-      if (!secretBackup.has(bogus) && existsSync(join(secretDir, bogus))) {
-        rmSync(join(secretDir, bogus), { force: true })
+      if (!secretBackup.has(bogus) && rtExists(posix.join(secretDir, bogus))) {
+        rtRemoveFileSync(posix.join(secretDir, bogus))
       }
     } catch {
       /* best effort */
@@ -218,17 +214,13 @@ interface ActiveFlow {
 const deviceFlows = new Map<string, ActiveFlow>()
 
 export async function startGithubDeviceFlow(): Promise<DeviceFlowState> {
-  const ghAgent = join(PATHS.bin, 'gh-agent')
-  if (!existsSync(ghAgent)) throw new Error('gh-agent 未安装')
+  const ghAgent = posix.join(PATHS.bin, 'gh-agent')
+  if (!rtExists(ghAgent)) throw new Error('gh-agent 未安装')
 
   const id = randomBytes(6).toString('hex')
-  const child = spawn(
-    ghAgent,
-    ['auth', 'login', '--hostname', 'github.com', '--git-protocol', 'https', '--web'],
-    {
-      env: { ...CHILD_ENV, ...proxyEnv(), GH_BROWSER: 'echo', GH_PROMPT_DISABLED: '1' },
-    },
-  )
+  const child = rtSpawn(ghAgent, ['auth', 'login', '--hostname', 'github.com', '--git-protocol', 'https', '--web'], {
+    env: { ...RUNTIME_BASE_ENV, ...proxyEnv(), GH_BROWSER: 'echo', GH_PROMPT_DISABLED: '1' },
+  })
 
   const flow: ActiveFlow = {
     id,
@@ -259,7 +251,7 @@ export async function startGithubDeviceFlow(): Promise<DeviceFlowState> {
   child.stdout?.on('data', collect)
   child.stderr?.on('data', collect)
   child.stdin?.end()
-  child.on('exit', async (code) => {
+  child.on('exit', async code => {
     clearTimeout(flow.ttl)
     flow.status = code === 0 ? 'done' : 'error'
     flow.exitCode = code ?? -1
@@ -273,7 +265,7 @@ export async function startGithubDeviceFlow(): Promise<DeviceFlowState> {
 
   const deadline = Date.now() + 30_000
   while (Date.now() < deadline && !(flow.code && flow.url)) {
-    await new Promise((resolve) => setTimeout(resolve, 400))
+    await new Promise(resolve => setTimeout(resolve, 400))
   }
   if (!flow.code) {
     flow.status = 'error'
@@ -301,24 +293,24 @@ export function cancelGithubDeviceFlow(id: string) {
   try {
     flow.child.kill()
   } catch {
-    /* already gone */
+    /* gone */
   }
   deviceFlows.delete(id)
   return { cancelled: true }
 }
 
 function extractQr(text: string): string {
-  const lines = text.split('\n').filter((line) => /[█▀▄]/.test(line))
+  const lines = text.split('\n').filter(line => /[█▀▄]/.test(line))
   return lines.length >= 5 ? lines.join('\n') : ''
 }
 
 export async function startFeishuDeviceFlow(): Promise<DeviceFlowState> {
-  const larkBot = join(PATHS.bin, 'lark-bot')
-  if (!existsSync(larkBot)) throw new Error('lark-bot 未安装')
+  const larkBot = posix.join(PATHS.bin, 'lark-bot')
+  if (!rtExists(larkBot)) throw new Error('lark-bot 未安装')
 
   const id = randomBytes(6).toString('hex')
-  const child = spawn(larkBot, ['config', 'init', '--new', '--force-init'], {
-    env: { ...CHILD_ENV, ...proxyEnv(), LARKSUITE_CLI_NO_UPDATE_NOTIFIER: '1' },
+  const child = rtSpawn(larkBot, ['config', 'init', '--new', '--force-init'], {
+    env: { ...RUNTIME_BASE_ENV, ...proxyEnv(), LARKSUITE_CLI_NO_UPDATE_NOTIFIER: '1' },
   })
 
   const flow: ActiveFlow = {
@@ -342,9 +334,7 @@ export async function startFeishuDeviceFlow(): Promise<DeviceFlowState> {
 
   const collect = (chunk: Buffer) => {
     flow.output = (flow.output + chunk.toString()).slice(-20000)
-    const page = /(https:\/\/open\.(?:feishu|lar[k]?s?)\.[a-z.]+\/\S*user_code=[A-Za-z0-9-]+)/.exec(
-      flow.output,
-    )?.[1]
+    const page = /(https:\/\/open\.(?:feishu|lar[k]?s?)\.[a-z.]+\/\S*user_code=[A-Za-z0-9-]+)/.exec(flow.output)?.[1]
     const generic = /(https:\/\/open\.[a-z.]+\/[^\s"']+user_code=[A-Za-z0-9-]+)/.exec(flow.output)?.[1]
     const userCode = /user_code=([A-Za-z0-9-]+)/.exec(flow.output)?.[1]
     if (page || generic) flow.url = page ?? generic ?? null
@@ -354,7 +344,7 @@ export async function startFeishuDeviceFlow(): Promise<DeviceFlowState> {
   child.stdout?.on('data', collect)
   child.stderr?.on('data', collect)
   child.stdin?.end()
-  child.on('exit', async (exitCode) => {
+  child.on('exit', async exitCode => {
     clearTimeout(flow.ttl)
     flow.exitCode = exitCode ?? -1
     if (exitCode === 0) {
@@ -373,7 +363,7 @@ export async function startFeishuDeviceFlow(): Promise<DeviceFlowState> {
 
   const deadline = Date.now() + 45_000
   while (Date.now() < deadline && !flow.url) {
-    await new Promise((resolve) => setTimeout(resolve, 500))
+    await new Promise(resolve => setTimeout(resolve, 500))
   }
   if (!flow.url) {
     return { id, status: flow.status, url: null, code: null, output: flow.output.slice(-1500) }
@@ -397,7 +387,7 @@ export function sweepStrayFlows(): string[] {
   const killed: string[] = []
   for (const pattern of ['lark-cli config init --new', 'gh auth login --web']) {
     try {
-      execFileSync('pkill', ['-f', pattern], { stdio: 'ignore' })
+      rtExecSync('pkill', ['-f', pattern], { timeout: 5000 })
       killed.push(pattern)
     } catch {
       /* nothing matched */
@@ -405,8 +395,6 @@ export function sweepStrayFlows(): string[] {
   }
   return killed
 }
-
-/* ---------- Feishu chats & probe ---------- */
 
 const FEISHU_REQUIRED_SCOPES = [
   { scope: 'im:message:readonly', why: '读群历史、批量取消息、线程消息（补收依赖）' },
@@ -418,16 +406,15 @@ const FEISHU_REQUIRED_SCOPES = [
 const FEISHU_REQUIRED_EVENTS = ['im.message.receive_v1']
 
 const FEISHU_ERROR_HINTS: Record<number, string> = {
-  230027:
-    '机器人缺权限：到飞书开放平台「权限管理」加上 im:message:readonly 与 im:message.group_msg，再「创建版本并发布」，管理员审批后才生效',
+  230027: '机器人缺权限：到飞书开放平台「权限管理」加上 im:message:readonly 与 im:message.group_msg，再「创建版本并发布」，管理员审批后才生效',
   99991672: '应用未开通或已停用',
   230013: '机器人不在该群里：把应用加进这个群',
   99991663: '应用凭证无效：App ID / App Secret 需要重新配置',
 }
 
 export async function listFeishuChats(): Promise<FeishuChatsResponse> {
-  const larkBot = join(PATHS.bin, 'lark-bot')
-  if (!existsSync(larkBot)) return { ok: false, chats: [], error: 'lark-bot 未安装' }
+  const larkBot = posix.join(PATHS.bin, 'lark-bot')
+  if (!rtExists(larkBot)) return { ok: false, chats: [], error: 'lark-bot 未安装' }
   const result = await run(larkBot, ['im', '+chat-list', '--json'], 60_000)
   const text = result.stdout || result.stderr
   let payload: any
@@ -450,18 +437,18 @@ export async function listFeishuChats(): Promise<FeishuChatsResponse> {
   ]
   const rawList: any[] = candidates.find(Array.isArray) ?? []
   const chats = rawList
-    .map((item) => ({
+    .map(item => ({
       chatId: item.chat_id ?? item.chatId ?? item.id ?? '',
       name: item.name ?? item.title ?? item.chat_name ?? '',
       members: item.user_count ?? item.member_count ?? null,
     }))
-    .filter((item) => /^oc_[A-Za-z0-9]+$/.test(item.chatId))
+    .filter(item => /^oc_[A-Za-z0-9]+$/.test(item.chatId))
   return { ok: true, chats, next: payload.page_token ?? payload.data?.page_token ?? null }
 }
 
 export async function probeFeishu(): Promise<FeishuProbeResponse> {
-  const larkBot = join(PATHS.bin, 'lark-bot')
-  if (!existsSync(larkBot)) return { ok: false, botOk: false, historyOk: false, error: 'lark-bot 未安装' }
+  const larkBot = posix.join(PATHS.bin, 'lark-bot')
+  if (!rtExists(larkBot)) return { ok: false, botOk: false, historyOk: false, error: 'lark-bot 未安装' }
 
   let appId: string | null = null
   try {
@@ -496,8 +483,7 @@ export async function probeFeishu(): Promise<FeishuProbeResponse> {
   const chats: string[] = (payload.data?.chats ?? payload.data?.items ?? payload.items ?? [])
     .map((item: any) => item.chat_id ?? item.chatId)
     .filter(Boolean)
-  if (!chats.length)
-    return { ok: true, botOk: true, historyOk: null, appId, chats: 0, note: '机器人还没加入任何群' }
+  if (!chats.length) return { ok: true, botOk: true, historyOk: null, appId, chats: 0, note: '机器人还没加入任何群' }
 
   const probe = await run(
     larkBot,
