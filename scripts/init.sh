@@ -44,18 +44,10 @@ ok()  { printf '  [x] %s\n' "$*"; }
 no()  { printf '  [ ] %s\n' "$*"; }
 warn(){ printf '  [!] %s\n' "$*"; }
 
-# Detect WSL host proxy as fallback when direct download fails.
+# Use explicitly configured proxy environment if provided by user/manager.
 detect_proxy() {
-  if [ -n "${HTTPS_PROXY:-${https_proxy:-}}" ]; then
-    printf '%s' "${HTTPS_PROXY:-${https_proxy:-}}"
-    return
-  fi
-  if grep -qi microsoft /proc/version 2>/dev/null; then
-    local gw
-    gw=$(ip route 2>/dev/null | awk '/default/ {print $3; exit}')
-    if [ -n "$gw" ]; then
-      printf 'http://%s:%s' "$gw" "${PROXY_PORT:-7897}"
-    fi
+  if [ -n "${HTTPS_PROXY:-${https_proxy:-${HTTP_PROXY:-${http_proxy:-}}}}" ]; then
+    printf '%s' "${HTTPS_PROXY:-${https_proxy:-${HTTP_PROXY:-${http_proxy:-}}}}"
   fi
 }
 

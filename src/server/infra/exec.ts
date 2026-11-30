@@ -154,27 +154,13 @@ export function getProxyConfig(): {
   if (saved.url) {
     return { url: saved.url, noProxy: saved.noProxy, effective: saved.url, source: 'config' }
   }
-  const envUrl =
-    process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy || ''
-  if (!IS_WIN_HOST && envUrl.trim()) {
-    return {
-      url: '',
-      noProxy: process.env.NO_PROXY || process.env.no_proxy || DEFAULT_NO_PROXY,
-      effective: envUrl.trim(),
-      source: 'env',
-    }
-  }
-  const gw = gatewayProxy()
-  if (gw) {
-    return { url: '', noProxy: DEFAULT_NO_PROXY, effective: gw, source: 'wsl-gateway' }
-  }
   return { url: '', noProxy: saved.noProxy, effective: null, source: 'none' }
 }
 
 export function saveProxyConfig(input: { url?: string | null; noProxy?: string | null }) {
   const url = String(input.url ?? '').trim()
   if (url && !/^(https?|socks5h?):\/\/[^\s]+$/i.test(url)) {
-    throw new Error('代理地址格式不合法，示例：http://10.1.102.48:7897')
+    throw new Error('代理地址格式不合法，应以 http://、https:// 或 socks5:// 开头')
   }
   const noProxy = String(input.noProxy ?? '').trim() || DEFAULT_NO_PROXY
   const cfg = rtReadJson<any>(PATHS.configFile) ?? {
@@ -214,7 +200,7 @@ export async function testProxyConnection(overrideUrl?: string | null): Promise<
 }> {
   const trimmed = String(overrideUrl ?? '').trim()
   if (trimmed && !/^(https?|socks5h?):\/\/[^\s]+$/i.test(trimmed)) {
-    throw new Error('代理地址格式不合法，示例：http://10.1.102.48:7897')
+    throw new Error('代理地址格式不合法，应以 http://、https:// 或 socks5:// 开头')
   }
   const proxy = trimmed || getProxyConfig().effective
   const extraEnv: Record<string, string | undefined> = proxy

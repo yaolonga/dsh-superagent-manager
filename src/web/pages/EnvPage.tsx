@@ -606,11 +606,7 @@ export function EnvPage({
             <input
               value={proxyInput}
               onChange={(e) => setProxyInput(e.target.value)}
-              placeholder={
-                proxyCfg?.effective
-                  ? `当前生效：${proxyCfg.effective}（输入新地址覆盖，例如 http://10.1.102.48:7897）`
-                  : '例如：http://10.1.102.48:7897 或 socks5://127.0.0.1:7897'
-              }
+              placeholder="请输入代理地址（支持 http://、https://、socks5://）"
             />
           </div>
           {proxyTestRes ? (
