@@ -102,15 +102,11 @@ for extra in gh lark; do
   fi
 done
 
-# ---------- 3. code ----------
+# ---------- 3. shims ----------
 if [ "$MODE" != check ]; then
   say ""
-  say "== 同步 web/ =="
-  bash "$PKG/bin/sync-web" --root "$ROOT"
-
-  say ""
   say "== 生成 bin/ =="
-  bash "$PKG/bin/gen-shims" --root "$ROOT"
+  bash "$PKG/scripts/gen-shims.sh" --root "$ROOT"
 fi
 
 # ---------- 4. config ----------
@@ -146,10 +142,10 @@ for file in config/env.local config/models.patch.yml; do
 done
 
 # ---------- 5. plugin library ----------
-if [ "$MODE" = install ] && [ -x "$NODE_BIN" ] && [ -f "$PKG/bin/seed-plugins.mjs" ]; then
+if [ "$MODE" = install ] && [ -x "$NODE_BIN" ] && [ -f "$PKG/scripts/seed-plugins.mjs" ]; then
   say ""
   say "== 预置插件库 =="
-  "$NODE_BIN" "$PKG/bin/seed-plugins.mjs" --root "$ROOT" 2>&1 | sed 's/^/  /' || \
+  "$NODE_BIN" "$PKG/scripts/seed-plugins.mjs" --root "$ROOT" 2>&1 | sed 's/^/  /' || \
     warn "插件预置未完成，可在「插件」页手动下载"
 fi
 
@@ -158,7 +154,6 @@ say ""
 if [ "$MODE" = check ]; then
   say "检查完成。运行不带 --check 的同一命令进行安装。"
 else
-  say "完成。启动："
-  say "  bash $ROOT/web/../bin/gen-shims --root $ROOT   # 仅在改了模板后需要"
-  say "  DSH_SA_BASE=$ROOT $NODE_BIN $ROOT/web/cli.mjs"
+  say "完成。在宿主机直接启动："
+  say "  npm run build && npm start"
 fi

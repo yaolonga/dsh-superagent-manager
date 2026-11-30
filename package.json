@@ -8,17 +8,11 @@
   },
   "files": [
     "dist/",
-    "bin/init",
-    "bin/gen-shims",
-    "bin/sync-web",
-    "bin/seed-plugins.mjs",
-    "bin/migrate-layout",
+    "scripts/",
     "templates/",
-    "run.sh",
     "start.bat",
     "README.md",
-    "DESIGN.md",
-    "HANDOVER.md"
+    "DESIGN.md"
   ],
   "engines": {
     "node": ">=20.11"
@@ -33,8 +27,8 @@
     "format": "biome format --write src",
     "test": "vitest run",
     "start": "node dist/server/cli.mjs",
-    "init": "bash bin/init",
-    "upgrade": "bash bin/init --upgrade"
+    "init": "bash scripts/init.sh",
+    "upgrade": "bash scripts/init.sh --upgrade"
   },
   "dependencies": {
     "react": "^19.0.0",
