@@ -151,9 +151,12 @@ else
   if [ "$MODE" = install ] && [ -x "$NODE_BIN" ]; then
     say ""
     say "== 安装 DSH CLI $DSH_VERSION =="
+    # Clean legacy non-global layout if present so --global installs cleanly into bin/ and lib/node_modules/
+    [ -f "$ROOT/toolchain/dsh/package.json" ] && rm -rf "$ROOT/toolchain/dsh/node_modules" "$ROOT/toolchain/dsh/package.json" "$ROOT/toolchain/dsh/package-lock.json"
+    mkdir -p "$ROOT/toolchain/dsh"
     run_with_proxy_fallback "$NODE_BIN" "$NPM_CLI" \
-      install --prefix "$ROOT/toolchain/dsh" --global-style=false \
-      "@deepseek-ai/dsh@$DSH_VERSION" 2>&1 | tail -5 | sed 's/^/  /'
+      install --global --prefix "$ROOT/toolchain/dsh" \
+      "@deepseek-ai/dsh@$DSH_VERSION" pnpm 2>&1 | tail -5 | sed 's/^/  /'
     [ -x "$DSH_BIN" ] && ok "dsh $("$DSH_BIN" --version 2>/dev/null | tail -1)"
   fi
 fi

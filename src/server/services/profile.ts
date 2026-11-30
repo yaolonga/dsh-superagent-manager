@@ -197,14 +197,12 @@ export async function platformInfo(): Promise<PlatformInfoResponse> {
   checks.push({ id: 'zip', label: '压缩包解压', value: '内置（纯 Node，支持 zip / tar.gz）', ok: true })
   checks.push({ id: 'node', label: 'Node', value: nodeVersion, ok: true })
 
-  const binaries = ['node', 'dsh', 'gh', 'lark-cli'].map(bin => ({
-    bin,
-    ok:
-      rtExists(posix.join(PATHS.bin, bin)) ||
-      rtExists(posix.join(PATHS.node, 'bin', bin)) ||
-      rtExists(posix.join(PATHS.gh, 'bin', bin)) ||
-      rtExists(posix.join(PATHS.lark, 'bin', bin)),
-  }))
+  const binaries = [
+    { bin: 'node', ok: rtExists(posix.join(PATHS.node, 'bin', 'node')) },
+    { bin: 'dsh', ok: rtExists(posix.join(PATHS.dsh, 'bin', 'dsh')) },
+    { bin: 'gh', ok: rtExists(posix.join(PATHS.gh, 'bin', 'gh')) || rtExists(posix.join(PATHS.bin, 'gh')) },
+    { bin: 'lark-cli', ok: rtExists(posix.join(PATHS.lark, 'bin', 'lark-cli')) },
+  ]
 
   const steps: { id: string; title: string; done: boolean; hint: string }[] = []
   if (USES_WSL) {
