@@ -18,9 +18,13 @@
   <a href="./README.md">简体中文</a> | <strong>English</strong>
 </p>
 
-A cross-platform local web console for **multi-project management of the `ds-superagent` prototype** (upstream: [deepseek-ai/dsh-superagent-prototype](https://github.com/deepseek-ai/dsh-superagent-prototype), active fork: [yaolonga/dsh-superagent-prototype](https://github.com/yaolonga/dsh-superagent-prototype)).
+A cross-platform local web console for the **DSH SuperAgent prototype plugin** (upstream: [deepseek-ai/dsh-superagent-prototype](https://github.com/deepseek-ai/dsh-superagent-prototype), active fork: [yaolonga/dsh-superagent-prototype](https://github.com/yaolonga/dsh-superagent-prototype)).
 
-It focuses on running **multiple SuperAgent projects side by side** on one machine: visually **creating and managing multiple isolated profiles**, dramatically **simplifying GitHub and Feishu/Lark configuration** (bot authentication, repository/chat bindings, allowlists, and scope-conflict checks), and **syncing plugins and model providers across multiple profiles** alongside health diagnostics and GitHub Releases updates.
+### Why This Project?
+
+When running the SuperAgent prototype plugin in DeepSeek Harness (`dsh`), **each DSH profile can only manage a single project**. Running multiple projects on one machine requires creating and maintaining multiple isolated profiles by hand—repeatedly configuring ports, GitHub/Feishu sources, plugins, model providers, and guarding against cross-profile resource conflicts.
+
+`dsh-superagent-manager` was built to solve exactly that: visually **creating and managing multiple per-project profiles**, dramatically **simplifying GitHub and Feishu/Lark configuration** (bot authentication, repository/chat bindings, allowlists, and scope-conflict checks), and **syncing plugins and model providers across multiple profiles** alongside health diagnostics and GitHub Releases updates.
 
 > **Scope**: `dsh-superagent-manager` is a single-user local operations console bound strictly to `127.0.0.1`. It handles orchestration, isolation, and visual configuration while delegating runtime semantics to DSH and the `ds-superagent` prototype.
 

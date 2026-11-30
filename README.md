@@ -18,9 +18,13 @@
   <strong>简体中文</strong> | <a href="./README.en.md">English</a>
 </p>
 
-面向 **ds-superagent 原型**（上游：[deepseek-ai/dsh-superagent-prototype](https://github.com/deepseek-ai/dsh-superagent-prototype)，当前维护分支：[yaolonga/dsh-superagent-prototype](https://github.com/yaolonga/dsh-superagent-prototype)）的跨平台本地 Web 多项目管理控制台。
+面向 **DSH SuperAgent 原型插件**（上游：[deepseek-ai/dsh-superagent-prototype](https://github.com/deepseek-ai/dsh-superagent-prototype)，当前维护分支：[yaolonga/dsh-superagent-prototype](https://github.com/yaolonga/dsh-superagent-prototype)）的跨平台本地 Web 管理控制台。
 
-它专注于解决 **单个开发/运维环境同时跑多个 SuperAgent 项目** 的痛点：通过可视化界面**一键创建和管理多个独立 profile**，大幅**简化 SuperAgent 的 GitHub 与飞书配置**（机器人授权、仓库/飞书群绑定、允许名单、作用域防冲突），并支持**插件库与模型 Provider 一次维护、多 profile 共享同步**，配合环境体检与基于 GitHub Releases 的插件更新。
+### 为什么需要这个项目？
+
+在 DeepSeek Harness (`dsh`) 中使用 SuperAgent 原型插件时，**一个 profile 只能管理一个项目**。当你希望在同一台机器上同时托管多个代码仓库时，就需要手动创建和维护多个独立 profile，并反复处理端口分配、GitHub/飞书配置、插件安装、模型 Provider 同步以及跨 profile 冲突检查。
+
+`dsh-superagent-manager` 正是为了解决这一痛点而生：通过统一的可视化界面**一键创建和管理多个项目对应的 profile**，大幅**简化 GitHub 与飞书配置**（机器人授权、仓库/飞书群绑定、允许名单、作用域防冲突），并支持**插件库与模型 Provider 一次维护、多 profile 共享同步**，配合环境体检与基于 GitHub Releases 的插件更新。
 
 > **定位说明**：`dsh-superagent-manager` 是单用户本地运维控制台，只监听 `127.0.0.1`。它负责编排、隔离与可视化配置，不重造 DSH / SuperAgent 自身概念，底层运行语义仍完全由 DSH 与 SuperAgent 原型承担。
 
