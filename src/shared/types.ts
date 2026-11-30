@@ -257,3 +257,47 @@ export interface RestartSummary {
   restarted?: string[]
   skipped?: { name: string; reason: string }[]
 }
+
+export interface GitHubReleaseInfo {
+  tag: string
+  name: string
+  url: string
+  publishedAt: string | null
+  body: string
+}
+
+export interface UpdateTargetState {
+  repo: string | null
+  currentVersion: string
+  currentCommit?: string | null
+  currentTag?: string | null
+  latest: GitHubReleaseInfo | null
+  hasUpdate: boolean
+  error: string | null
+}
+
+export interface SuperagentUpdateState extends UpdateTargetState {
+  dshVersion: string | null
+  enginesDsh: string | null
+  previousCommit: string | null
+  previousTag: string | null
+  updatedAt: string | null
+}
+
+export interface UpdatesResponse {
+  checkedAt: string
+  manager: UpdateTargetState
+  superagent: SuperagentUpdateState
+}
+
+export interface SuperagentApplyResult {
+  ok: boolean
+  from: string
+  to: string
+  tag: string
+  installed: boolean
+  built: boolean
+  needRestart: boolean
+  runningProfiles: string[]
+  error?: string
+}

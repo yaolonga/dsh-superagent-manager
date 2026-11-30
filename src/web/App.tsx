@@ -5,6 +5,7 @@ import type {
   OverviewResponse,
   PlatformInfoResponse,
   ScopeConflict,
+  UpdatesResponse,
 } from '@shared/types'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { client } from './api/client'
@@ -34,6 +35,7 @@ export function App() {
   const [doctor, setDoctor] = useState<DoctorResponse | null>(null)
   const [platform, setPlatform] = useState<PlatformInfoResponse | null>(null)
   const [identities, setIdentities] = useState<IdentityResponse | null>(null)
+  const [updates, setUpdates] = useState<UpdatesResponse | null>(null)
 
   const [expanded, setExpanded] = useState<Set<string>>(() => {
     try {
@@ -417,17 +419,22 @@ export function App() {
                   onIdentityUpdated={setIdentities}
                   onMarkPendingRestart={markPendingRestart}
                 />
-              ) : route.page === 'doctor' || route.page === 'bootstrap' ? (
+              ) : route.page === 'doctor' || route.page === 'bootstrap' || route.page === 'updates' ? (
                 <EnvPage
-                  initialTab={route.page === 'bootstrap' ? 'bootstrap' : 'doctor'}
+                  initialTab={
+                    route.page === 'bootstrap' ? 'bootstrap' : route.page === 'updates' ? 'updates' : 'doctor'
+                  }
                   doctor={doctor}
                   platform={platform}
                   overview={overview}
                   catalog={catalog}
                   identities={identities}
+                  updates={updates}
                   onDoctorLoaded={setDoctor}
                   onPlatformLoaded={setPlatform}
                   onIdentityLoaded={setIdentities}
+                  onUpdatesLoaded={setUpdates}
+                  onMarkPendingRestart={markPendingRestart}
                   onRemoveProfile={handleRemoveProfile}
                   onToast={showToast}
                   onConfirm={askConfirm}

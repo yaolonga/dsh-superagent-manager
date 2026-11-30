@@ -1,0 +1,455 @@
+import { existsSync, readFileSync } from 'node:fs'
+import { dirname, posix, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import type {
+  GitHubReleaseInfo,
+  SuperagentApplyResult,
+  SuperagentUpdateState,
+  UpdatesResponse,
+  UpdateTargetState,
+} from '../../shared/types.js'
+import { readJson } from '../infra/dsh-client.js'
+import { PATHS, proxyEnv, run } from '../infra/exec.js'
+import { rtExists, rtReadJson, rtWriteText } from '../infra/runtime.js'
+import { overview } from './profile.js'
+
+const CACHE_TTL_MS = 10 * 60 * 1000
+const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/
+const TAG_RE = /^[A-Za-z0-9._/-]+$/
+
+interface UpdateConfig {
+  managerRepo?: string | null
+  superagentRepo?: string | null
+}
+
+interface UpdateStateRecord {
+  previousCommit: string | null
+  previousTag: string | null
+  currentCommit: string | null
+  currentTag: string | null
+  updatedAt: string
+}
+
+let cachedResponse: { at: number; data: UpdatesResponse } | null = null
+
+const BUNDLE_DIR = posix.join(PATHS.root, 'bundles', 'dsh-superagent')
+const UPDATE_STATE_FILE = posix.join(PATHS.state, 'superagent-update.json')
+
+function readManagerPackage(): { version: string; repo: string | null } {
+  const here = dirname(fileURLToPath(import.meta.url))
+  const candidates = [resolve(here, '../../package.json'), resolve(here, '../../../package.json')]
+  for (const file of candidates) {
+    if (!existsSync(file)) continue
+    try {
+      const pkg = JSON.parse(readFileSync(file, 'utf8'))
+      const rawRepo = typeof pkg.repository === 'string' ? pkg.repository : pkg.repository?.url
+      return {
+        version: String(pkg.version || '0.0.0'),
+        repo: parseGithubRepo(rawRepo),
+      }
+    } catch {
+      /* try next */
+    }
+  }
+  return { version: '0.0.0', repo: null }
+}
+
+export function parseGithubRepo(input: string | null | undefined): string | null {
+  if (!input) return null
+  const trimmed = input.trim().replace(/\.git$/, '')
+  if (REPO_RE.test(trimmed)) return trimmed
+  const match = /github\.com[:/]([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)/.exec(trimmed)
+  return match ? match[1] : null
+}
+
+function readUpdateConfig(): UpdateConfig {
+  const config = readJson<any>(PATHS.configFile) ?? {}
+  return {
+    managerRepo: parseGithubRepo(config.updates?.managerRepo),
+    superagentRepo: parseGithubRepo(config.updates?.superagentRepo),
+  }
+}
+
+export function saveUpdateConfig(input: UpdateConfig): UpdateConfig {
+  const config = readJson<any>(PATHS.configFile) ?? {
+    version: 1,
+    port: 3090,
+    dshHome: null,
+    market: { indexes: ['https://cdn.jsdelivr.net/npm/dsh-plugin-catalog/index.json'] },
+    managedProfiles: [],
+  }
+  const managerRepo = input.managerRepo ? parseGithubRepo(input.managerRepo) : null
+  const superagentRepo = input.superagentRepo ? parseGithubRepo(input.superagentRepo) : null
+  if (input.managerRepo && !managerRepo) throw new Error('管理台仓库格式应为 owner/repo')
+  if (input.superagentRepo && !superagentRepo) throw new Error('SuperAgent 仓库格式应为 owner/repo')
+  config.updates = {
+    ...(config.updates ?? {}),
+    managerRepo,
+    superagentRepo,
+  }
+  config.updatedAt = new Date().toISOString()
+  rtWriteText(PATHS.configFile, `${JSON.stringify(config, null, 2)}\n`)
+  cachedResponse = null
+  return config.updates
+}
+
+function parseSemver(raw: string): [number, number, number, string] | null {
+  const cleaned = raw.trim().replace(/^v/i, '')
+  const match = /^(\d+)\.(\d+)\.(\d+)(?:-(.+))?$/.exec(cleaned)
+  if (!match) return null
+  return [Number(match[1]), Number(match[2]), Number(match[3]), match[4] ?? '']
+}
+
+/** Returns > 0 if a > b, < 0 if a < b, 0 if equal. */
+export function compareSemver(a: string, b: string): number {
+  const pa = parseSemver(a)
+  const pb = parseSemver(b)
+  if (!pa || !pb) return a.replace(/^v/i, '') === b.replace(/^v/i, '') ? 0 : 1
+  for (let i = 0; i < 3; i++) {
+    if (pa[i] !== pb[i]) return (pa[i] as number) - (pb[i] as number)
+  }
+  if (!pa[3] && pb[3]) return 1
+  if (pa[3] && !pb[3]) return -1
+  return pa[3].localeCompare(pb[3])
+}
+
+function isDshCompatible(installed: string | null, range: string | null): boolean {
+  if (!installed || !range) return true
+  const v = installed.replace(/^v/i, '')
+  const r = range.trim()
+  if (r.startsWith('^0.2.1')) return v.startsWith('0.2.1')
+  const caret = /^\^(\d+)\.(\d+)\.(\d+)/.exec(r)
+  if (caret) {
+    const pv = parseSemver(v)
+    if (!pv) return true
+    const [maj, min] = [Number(caret[1]), Number(caret[2])]
+    if (maj === 0) return pv[0] === 0 && pv[1] === min && compareSemver(v, r.slice(1)) >= 0
+    return pv[0] === maj && compareSemver(v, r.slice(1)) >= 0
+  }
+  return true
+}
+
+async function fetchLatestRelease(repo: string): Promise<{ release: GitHubReleaseInfo | null; error: string | null }> {
+  const url = `https://api.github.com/repos/${repo}/releases/latest`
+  try {
+    const res = await fetch(url, {
+      headers: {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'dsh-superagent-manager',
+      },
+      signal: AbortSignal.timeout(8_000),
+    })
+    if (res.status === 404) {
+      return { release: null, error: '该仓库尚无已发布的 GitHub Release' }
+    }
+    if (res.ok) {
+      const data = (await res.json()) as any
+      return {
+        release: {
+          tag: String(data.tag_name || ''),
+          name: String(data.name || data.tag_name || ''),
+          url: String(data.html_url || `https://github.com/${repo}/releases`),
+          publishedAt: data.published_at ? String(data.published_at) : null,
+          body: String(data.body || ''),
+        },
+        error: null,
+      }
+    }
+  } catch {
+    /* fall back to gh-agent with proxy */
+  }
+
+  // Fallback via gh-agent (authenticated + WSL proxy aware, higher rate limit & works for private repos).
+  const ghRes = await run(
+    posix.join(PATHS.bin, 'gh-agent'),
+    ['api', `repos/${repo}/releases/latest`],
+    15_000,
+    proxyEnv(),
+  )
+  if (ghRes.ok && ghRes.stdout) {
+    try {
+      const data = JSON.parse(ghRes.stdout)
+      return {
+        release: {
+          tag: String(data.tag_name || ''),
+          name: String(data.name || data.tag_name || ''),
+          url: String(data.html_url || `https://github.com/${repo}/releases`),
+          publishedAt: data.published_at ? String(data.published_at) : null,
+          body: String(data.body || ''),
+        },
+        error: null,
+      }
+    } catch {
+      return { release: null, error: '解析 GitHub Release 响应失败' }
+    }
+  }
+  const combined = `${ghRes.stdout}\n${ghRes.stderr}`
+  if (/404|Not Found/i.test(combined)) {
+    return { release: null, error: '该仓库尚无已发布的 GitHub Release' }
+  }
+  return { release: null, error: '无法连接 GitHub Releases API（请检查网络或代理）' }
+}
+
+async function detectSuperagentLocal() {
+  const pkg = rtReadJson<any>(posix.join(BUNDLE_DIR, 'package.json'))
+  const version = String(pkg?.version || '0.0.0')
+  const enginesDsh = pkg?.engines?.dsh ? String(pkg.engines.dsh) : null
+  const [headRes, tagRes, remoteRes, dshRes] = await Promise.all([
+    rtExists(BUNDLE_DIR) ? run('git', ['-C', BUNDLE_DIR, 'rev-parse', '--short', 'HEAD'], 10_000) : null,
+    rtExists(BUNDLE_DIR) ? run('git', ['-C', BUNDLE_DIR, 'describe', '--tags', '--exact-match'], 10_000) : null,
+    rtExists(BUNDLE_DIR) ? run('git', ['-C', BUNDLE_DIR, 'remote', 'get-url', 'origin'], 10_000) : null,
+    run(posix.join(PATHS.dsh, 'bin', 'dsh'), ['--version'], 10_000),
+  ])
+  const dshVersion = dshRes.ok ? (dshRes.stdout.split('\n').pop()?.trim() ?? null) : null
+  return {
+    version,
+    enginesDsh,
+    commit: headRes?.ok ? headRes.stdout.trim() : null,
+    tag: tagRes?.ok ? tagRes.stdout.trim() : null,
+    originRepo: remoteRes?.ok ? parseGithubRepo(remoteRes.stdout) : null,
+    dshVersion,
+  }
+}
+
+export async function checkUpdates(fresh = false): Promise<UpdatesResponse> {
+  if (!fresh && cachedResponse && Date.now() - cachedResponse.at < CACHE_TTL_MS) {
+    return cachedResponse.data
+  }
+  const cfg = readUpdateConfig()
+  const mgrPkg = readManagerPackage()
+  const localSa = await detectSuperagentLocal()
+  const savedState = rtReadJson<UpdateStateRecord>(UPDATE_STATE_FILE)
+
+  const managerRepo = cfg.managerRepo ?? mgrPkg.repo
+  const superagentRepo = cfg.superagentRepo ?? localSa.originRepo
+
+  const [mgrRelease, saRelease] = await Promise.all([
+    managerRepo ? fetchLatestRelease(managerRepo) : Promise.resolve({ release: null, error: null }),
+    superagentRepo ? fetchLatestRelease(superagentRepo) : Promise.resolve({ release: null, error: null }),
+  ])
+
+  const manager: UpdateTargetState = {
+    repo: managerRepo,
+    currentVersion: mgrPkg.version,
+    latest: mgrRelease.release,
+    hasUpdate: Boolean(mgrRelease.release?.tag && compareSemver(mgrRelease.release.tag, mgrPkg.version) > 0),
+    error: mgrRelease.error,
+  }
+
+  const saCurrentRef = localSa.tag || localSa.version
+  const superagent: SuperagentUpdateState = {
+    repo: superagentRepo,
+    currentVersion: localSa.version,
+    currentCommit: localSa.commit,
+    currentTag: localSa.tag,
+    latest: saRelease.release,
+    hasUpdate: Boolean(
+      saRelease.release?.tag &&
+        saRelease.release.tag !== localSa.tag &&
+        compareSemver(saRelease.release.tag, saCurrentRef) > 0,
+    ),
+    error: saRelease.error,
+    dshVersion: localSa.dshVersion,
+    enginesDsh: localSa.enginesDsh,
+    previousCommit: savedState?.previousCommit ?? null,
+    previousTag: savedState?.previousTag ?? null,
+    updatedAt: savedState?.updatedAt ?? null,
+  }
+
+  const data: UpdatesResponse = {
+    checkedAt: new Date().toISOString(),
+    manager,
+    superagent,
+  }
+  cachedResponse = { at: Date.now(), data }
+  return data
+}
+
+async function runPnpm(args: string[], timeoutMs = 300_000, useProxy = false) {
+  const nodeBin = posix.join(PATHS.node, 'bin', 'node')
+  const pnpmCjs = posix.join(PATHS.dsh, 'lib', 'node_modules', 'pnpm', 'bin', 'pnpm.cjs')
+  return run(nodeBin, [pnpmCjs, ...args], timeoutMs, useProxy ? proxyEnv() : {}, BUNDLE_DIR)
+}
+
+async function listRunningProfiles(): Promise<string[]> {
+  try {
+    const ov = await overview()
+    return ov.profiles
+      .filter(p => !p.orphan && p.health?.state && p.health.state !== 'stopped' && p.health.state !== 'down')
+      .map(p => p.name)
+  } catch {
+    return []
+  }
+}
+
+async function gitFetchTarget(remoteUrl: string, tag?: string) {
+  const args = tag
+    ? ['-C', BUNDLE_DIR, 'fetch', '--force', remoteUrl, `refs/tags/${tag}:refs/tags/${tag}`]
+    : ['-C', BUNDLE_DIR, 'fetch', '--tags', '--force', remoteUrl]
+  let res = await run('git', args, 60_000)
+  if (!res.ok) {
+    res = await run('git', args, 60_000, proxyEnv())
+  }
+  return res
+}
+
+export async function applySuperagentUpdate(requestedTag?: string): Promise<SuperagentApplyResult> {
+  if (!rtExists(BUNDLE_DIR)) {
+    throw new Error(`找不到 SuperAgent 目录：${BUNDLE_DIR}`)
+  }
+  const status = await checkUpdates(true)
+  const targetTag = (requestedTag || status.superagent.latest?.tag || '').trim()
+  if (!targetTag) throw new Error('没有可用的 GitHub Release 版本可更新')
+  if (!TAG_RE.test(targetTag)) throw new Error(`非法的 Release 标签：${targetTag}`)
+  const repo = status.superagent.repo
+  if (!repo) throw new Error('未配置 SuperAgent GitHub 仓库')
+
+  const beforeFull = await run('git', ['-C', BUNDLE_DIR, 'rev-parse', 'HEAD'], 10_000)
+  if (!beforeFull.ok) throw new Error(`读取当前 commit 失败：${beforeFull.stderr}`)
+  const beforeCommit = beforeFull.stdout.trim()
+  const beforeShort = beforeCommit.slice(0, 7)
+  const beforeTagRes = await run('git', ['-C', BUNDLE_DIR, 'describe', '--tags', '--exact-match'], 10_000)
+  const beforeTag = beforeTagRes.ok ? beforeTagRes.stdout.trim() : null
+
+  const remoteUrl = `https://github.com/${repo}.git`
+  const fetchRes = await gitFetchTarget(remoteUrl, targetTag)
+  if (!fetchRes.ok) {
+    throw new Error(`拉取 Release ${targetTag} 失败：${fetchRes.stderr || fetchRes.stdout}`)
+  }
+
+  const targetCommitRes = await run('git', ['-C', BUNDLE_DIR, 'rev-parse', `${targetTag}^{commit}`], 10_000)
+  if (!targetCommitRes.ok) {
+    throw new Error(`无法解析标签 ${targetTag}：${targetCommitRes.stderr}`)
+  }
+  const targetCommit = targetCommitRes.stdout.trim()
+
+  // Version wall check against engines.dsh before touching working tree.
+  const pkgShow = await run('git', ['-C', BUNDLE_DIR, 'show', `${targetCommit}:package.json`], 10_000)
+  if (pkgShow.ok) {
+    try {
+      const nextPkg = JSON.parse(pkgShow.stdout)
+      const nextEngines = nextPkg?.engines?.dsh ? String(nextPkg.engines.dsh) : null
+      if (!isDshCompatible(status.superagent.dshVersion, nextEngines)) {
+        throw new Error(
+          `版本墙拦截：${targetTag} 要求 DSH CLI ${nextEngines}，当前内置版本为 ${status.superagent.dshVersion}。请先升级 dsh-superagent-manager。`,
+        )
+      }
+    } catch (e: any) {
+      if (String(e?.message || '').startsWith('版本墙拦截')) throw e
+    }
+  }
+
+  const diffRes = await run('git', ['-C', BUNDLE_DIR, 'diff', '--name-only', beforeCommit, targetCommit], 10_000)
+  const changed = diffRes.ok ? diffRes.stdout.split('\n').filter(Boolean) : []
+  const needInstall = changed.some(f => /^(pnpm-lock\.yaml|package\.json)$/.test(f))
+  const needBuild = changed.some(f => /^(src\/|tsdown\.config\.ts$|package\.json$)/.test(f))
+  const needRestart =
+    changed.length === 0 ||
+    changed.some(f => /^(src\/|prompts\/|locale\/|skills\/|cordis\.patch\.yml$|package\.json$|tsdown\.config\.ts$)/.test(f))
+
+  const checkoutRes = await run('git', ['-C', BUNDLE_DIR, 'checkout', '-f', '-B', 'deploy', targetCommit], 30_000)
+  if (!checkoutRes.ok) {
+    throw new Error(`切换到 ${targetTag} 失败：${checkoutRes.stderr}`)
+  }
+
+  const rollbackOnFail = async (reason: string): Promise<SuperagentApplyResult> => {
+    await run('git', ['-C', BUNDLE_DIR, 'checkout', '-f', '-B', 'deploy', beforeCommit], 30_000)
+    cachedResponse = null
+    return {
+      ok: false,
+      from: beforeTag || beforeShort,
+      to: targetTag,
+      tag: targetTag,
+      installed: false,
+      built: false,
+      needRestart: false,
+      runningProfiles: [],
+      error: `${reason}（已自动回滚到 ${beforeTag || beforeShort}）`,
+    }
+  }
+
+  if (needInstall) {
+    let inst = await runPnpm(['install', '--prefer-offline'], 300_000, false)
+    if (!inst.ok) inst = await runPnpm(['install'], 300_000, true)
+    if (!inst.ok) return rollbackOnFail(`依赖安装失败：${inst.stderr || inst.stdout}`.slice(0, 400))
+  }
+
+  if (needBuild) {
+    const built = await runPnpm(['build'], 180_000, false)
+    if (!built.ok) return rollbackOnFail(`构建失败：${built.stderr || built.stdout}`.slice(0, 400))
+  }
+
+  const record: UpdateStateRecord = {
+    previousCommit: beforeCommit,
+    previousTag: beforeTag,
+    currentCommit: targetCommit,
+    currentTag: targetTag,
+    updatedAt: new Date().toISOString(),
+  }
+  rtWriteText(UPDATE_STATE_FILE, `${JSON.stringify(record, null, 2)}\n`)
+  cachedResponse = null
+
+  const runningProfiles = needRestart ? await listRunningProfiles() : []
+  return {
+    ok: true,
+    from: beforeTag || beforeShort,
+    to: targetTag,
+    tag: targetTag,
+    installed: needInstall,
+    built: needBuild,
+    needRestart,
+    runningProfiles,
+  }
+}
+
+export async function rollbackSuperagent(): Promise<SuperagentApplyResult> {
+  const record = rtReadJson<UpdateStateRecord>(UPDATE_STATE_FILE)
+  if (!record?.previousCommit) {
+    throw new Error('没有可回滚的上一版本记录')
+  }
+  const beforeRes = await run('git', ['-C', BUNDLE_DIR, 'rev-parse', 'HEAD'], 10_000)
+  const currentCommit = beforeRes.ok ? beforeRes.stdout.trim() : ''
+  const targetCommit = record.previousCommit
+
+  const diffRes = currentCommit
+    ? await run('git', ['-C', BUNDLE_DIR, 'diff', '--name-only', currentCommit, targetCommit], 10_000)
+    : { ok: false, stdout: '' }
+  const changed = diffRes.ok ? diffRes.stdout.split('\n').filter(Boolean) : ['package.json', 'src/']
+  const needInstall = changed.some(f => /^(pnpm-lock\.yaml|package\.json)$/.test(f))
+  const needBuild = changed.some(f => /^(src\/|tsdown\.config\.ts$|package\.json$)/.test(f))
+
+  const checkoutRes = await run('git', ['-C', BUNDLE_DIR, 'checkout', '-f', '-B', 'deploy', targetCommit], 30_000)
+  if (!checkoutRes.ok) throw new Error(`回滚切换失败：${checkoutRes.stderr}`)
+
+  if (needInstall) {
+    let inst = await runPnpm(['install', '--prefer-offline'], 300_000, false)
+    if (!inst.ok) inst = await runPnpm(['install'], 300_000, true)
+    if (!inst.ok) throw new Error(`回滚依赖安装失败：${inst.stderr || inst.stdout}`.slice(0, 400))
+  }
+  if (needBuild) {
+    const built = await runPnpm(['build'], 180_000, false)
+    if (!built.ok) throw new Error(`回滚构建失败：${built.stderr || built.stdout}`.slice(0, 400))
+  }
+
+  const nextRecord: UpdateStateRecord = {
+    previousCommit: currentCommit || null,
+    previousTag: record.currentTag,
+    currentCommit: targetCommit,
+    currentTag: record.previousTag,
+    updatedAt: new Date().toISOString(),
+  }
+  rtWriteText(UPDATE_STATE_FILE, `${JSON.stringify(nextRecord, null, 2)}\n`)
+  cachedResponse = null
+
+  const runningProfiles = await listRunningProfiles()
+  return {
+    ok: true,
+    from: record.currentTag || currentCommit.slice(0, 7),
+    to: record.previousTag || targetCommit.slice(0, 7),
+    tag: record.previousTag || targetCommit.slice(0, 7),
+    installed: needInstall,
+    built: needBuild,
+    needRestart: true,
+    runningProfiles,
+  }
+}

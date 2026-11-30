@@ -5,20 +5,24 @@ import type {
   IdentityResponse,
   OverviewResponse,
   PlatformInfoResponse,
+  UpdatesResponse,
 } from '@shared/types'
 import { useEffect, useState } from 'react'
 import { client, copyToClipboard } from '../api/client'
 
 interface EnvPageProps {
-  initialTab: 'doctor' | 'bootstrap'
+  initialTab: 'doctor' | 'bootstrap' | 'updates'
   doctor: DoctorResponse | null
   platform: PlatformInfoResponse | null
   overview: OverviewResponse | null
   catalog: CatalogResponse | null
   identities: IdentityResponse | null
+  updates: UpdatesResponse | null
   onDoctorLoaded: (d: DoctorResponse) => void
   onPlatformLoaded: (p: PlatformInfoResponse) => void
   onIdentityLoaded: (i: IdentityResponse) => void
+  onUpdatesLoaded: (u: UpdatesResponse) => void
+  onMarkPendingRestart: (names: string[], reason: string) => void
   onRemoveProfile: (name: string) => void
   onToast: (msg: string, err?: boolean) => void
   onConfirm: (opts: {
@@ -36,15 +40,23 @@ export function EnvPage({
   overview,
   catalog,
   identities,
+  updates,
   onDoctorLoaded,
   onPlatformLoaded,
   onIdentityLoaded,
+  onUpdatesLoaded,
+  onMarkPendingRestart,
   onRemoveProfile,
   onToast,
   onConfirm,
 }: EnvPageProps) {
-  const [tab, setTab] = useState<'doctor' | 'bootstrap'>(initialTab)
+  const [tab, setTab] = useState<'doctor' | 'bootstrap' | 'updates'>(initialTab)
   const [busyDoctor, setBusyDoctor] = useState(false)
+  const [busyUpdates, setBusyUpdates] = useState(false)
+  const [applyingSa, setApplyingSa] = useState(false)
+  const [editingRepos, setEditingRepos] = useState(false)
+  const [mgrRepoInput, setMgrRepoInput] = useState('')
+  const [saRepoInput, setSaRepoInput] = useState('')
 
   useEffect(() => {
     setTab(initialTab)
@@ -69,7 +81,109 @@ export function EnvPage({
           .then(onIdentityLoaded)
           .catch(() => {})
     }
+    if (tab === 'updates' && !updates) {
+      setBusyUpdates(true)
+      client
+        .updates(false)
+        .then(onUpdatesLoaded)
+        .catch((e) => onToast(e.message, true))
+        .finally(() => setBusyUpdates(false))
+    }
   }, [tab])
+
+  const recheckUpdates = async () => {
+    setBusyUpdates(true)
+    try {
+      onUpdatesLoaded(await client.updates(true))
+    } catch (error: any) {
+      onToast(error.message, true)
+    } finally {
+      setBusyUpdates(false)
+    }
+  }
+
+  const openRepoEditor = () => {
+    setMgrRepoInput(updates?.manager.repo ?? '')
+    setSaRepoInput(updates?.superagent.repo ?? '')
+    setEditingRepos(true)
+  }
+
+  const saveRepos = async () => {
+    setBusyUpdates(true)
+    try {
+      await client.saveUpdateConfig({
+        managerRepo: mgrRepoInput.trim() || null,
+        superagentRepo: saRepoInput.trim() || null,
+      })
+      setEditingRepos(false)
+      onUpdatesLoaded(await client.updates(true))
+      onToast('更新源仓库配置已保存')
+    } catch (error: any) {
+      onToast(error.message, true)
+    } finally {
+      setBusyUpdates(false)
+    }
+  }
+
+  const handleApplySuperagent = async (tag?: string) => {
+    const target = tag || updates?.superagent.latest?.tag
+    if (!target) return
+    const yes = await onConfirm({
+      title: `更新 SuperAgent 到 ${target}`,
+      message:
+        '将拉取该 GitHub Release 标签、校验 DSH 版本兼容性并按需安装依赖与构建。构建失败会自动回滚，成功后不会自动重启正在运行的 profile。',
+      confirmLabel: '开始更新',
+    })
+    if (!yes) return
+    setApplyingSa(true)
+    try {
+      onToast(`正在更新 SuperAgent 到 ${target}…`)
+      const res = await client.applySuperagentUpdate(target)
+      if (!res.ok) {
+        onToast(res.error || '更新失败', true)
+      } else {
+        if (res.needRestart && res.runningProfiles.length) {
+          onMarkPendingRestart(res.runningProfiles, `SuperAgent 已更新到 ${res.to}`)
+        }
+        onToast(
+          res.runningProfiles.length
+            ? `已更新到 ${res.to}，请按需手动重启运行中的 profile 使新版本生效`
+            : `SuperAgent 已更新到 ${res.to}`,
+        )
+        onUpdatesLoaded(await client.updates(true))
+      }
+    } catch (error: any) {
+      onToast(error.message, true)
+    } finally {
+      setApplyingSa(false)
+    }
+  }
+
+  const handleRollbackSuperagent = async () => {
+    const prev = updates?.superagent.previousTag || updates?.superagent.previousCommit?.slice(0, 7)
+    if (!prev) return
+    const yes = await onConfirm({
+      title: `回滚 SuperAgent 到 ${prev}`,
+      message: '将把 bundles/dsh-superagent 切回更新前的版本并重新构建，不会自动重启正在运行的 profile。',
+      confirmLabel: '回滚',
+      danger: true,
+    })
+    if (!yes) return
+    setApplyingSa(true)
+    try {
+      onToast(`正在回滚 SuperAgent 到 ${prev}…`)
+      const res = await client.rollbackSuperagent()
+      if (res.runningProfiles.length) {
+        onMarkPendingRestart(res.runningProfiles, `SuperAgent 已回滚到 ${res.to}`)
+      }
+      onToast(`已回滚到 ${res.to}，重启相关 profile 后生效`)
+      onUpdatesLoaded(await client.updates(true))
+    } catch (error: any) {
+      onToast(error.message, true)
+    } finally {
+      setApplyingSa(false)
+    }
+  }
 
   const rerunDoctor = async () => {
     setBusyDoctor(true)
@@ -305,18 +419,18 @@ export function EnvPage({
         ? [
             {
               title: '首次安装（Windows 管理员 PowerShell + WSL）',
-              code: `# 1. Windows 管理员 PowerShell 安装 WSL2（如已安装可跳过）\nwsl --install -d Ubuntu-22.04\n\n# 2. 进入 WSL，初始化独立运行根与工具链\nbash bin/init`,
+              code: `# 1. Windows 管理员 PowerShell 安装 WSL2（如已安装可跳过）\nwsl --install -d Ubuntu-22.04\n\n# 2. 进入 WSL，初始化独立运行根与工具链\nbash scripts/init.sh`,
             },
           ]
         : [
             {
               title: '首次安装（本机终端）',
-              code: `# 初始化独立运行根与工具链（幂等，可重复执行）\nbash bin/init`,
+              code: `# 初始化独立运行根与工具链（幂等，可重复执行）\nbash scripts/init.sh`,
             },
           ]),
       {
-        title: '日常构建与部署',
-        code: `npm run build\nbash run.sh`,
+        title: '日常构建与启动（宿主机）',
+        code: `npm run build\nnpm start`,
       },
       {
         title: '按需补装飞书 CLI（仅启用飞书来源时需要）',
@@ -450,6 +564,219 @@ export function EnvPage({
     )
   }
 
+  const renderUpdatesBody = () => {
+    if (!updates) return <div className="skeleton">正在通过 GitHub Releases API 检测更新…</div>
+    const { manager, superagent } = updates
+    const anyUpdate = manager.hasUpdate || superagent.hasUpdate
+
+    return (
+      <>
+        <div className="tiles">
+          <div className="tile">
+            <div className="k">管理台版本</div>
+            <div className="v">v{manager.currentVersion}</div>
+            <div className="d">
+              {manager.hasUpdate
+                ? `有新版 ${manager.latest?.tag}`
+                : manager.latest
+                  ? `最新 ${manager.latest.tag}`
+                  : manager.repo
+                    ? '暂无 Release'
+                    : '未配置仓库'}
+            </div>
+          </div>
+          <div className="tile">
+            <div className="k">SuperAgent 底座</div>
+            <div className="v">{superagent.currentTag || `v${superagent.currentVersion}`}</div>
+            <div className="d">
+              {superagent.currentCommit ? `commit ${superagent.currentCommit}` : '本地源码'}
+              {superagent.hasUpdate ? ` · 有新版 ${superagent.latest?.tag}` : ''}
+            </div>
+          </div>
+          <div className="tile">
+            <div className="k">内置 DSH CLI</div>
+            <div className="v">{superagent.dshVersion || '—'}</div>
+            <div className="d">
+              {superagent.enginesDsh ? `要求 ${superagent.enginesDsh}` : '版本墙受保护'}
+            </div>
+          </div>
+          <div className="tile">
+            <div className="k">检测时间</div>
+            <div className="v">{new Date(updates.checkedAt).toLocaleTimeString('zh-CN')}</div>
+            <div className="d">{anyUpdate ? '发现可用更新' : 'GitHub Releases API'}</div>
+          </div>
+        </div>
+
+        <div className="card">
+          <div className="row" style={{ marginBottom: 10 }}>
+            <h2 style={{ margin: 0 }}>更新源（GitHub Releases）</h2>
+            <span style={{ flex: 1 }} />
+            <button type="button" disabled={busyUpdates || applyingSa} onClick={openRepoEditor}>
+              配置仓库
+            </button>
+            <button type="button" disabled={busyUpdates || applyingSa} onClick={recheckUpdates}>
+              {busyUpdates ? '检测中…' : '重新检测'}
+            </button>
+          </div>
+          {editingRepos ? (
+            <div style={{ display: 'grid', gap: 10, marginTop: 8 }}>
+              <label style={{ display: 'grid', gap: 4 }}>
+                <span className="muted" style={{ fontSize: 12 }}>
+                  管理台仓库（owner/repo，留空则不检测管理台）
+                </span>
+                <input
+                  value={mgrRepoInput}
+                  onChange={(e) => setMgrRepoInput(e.target.value)}
+                  placeholder="例如：yaolonga/dsh-superagent-manager"
+                />
+              </label>
+              <label style={{ display: 'grid', gap: 4 }}>
+                <span className="muted" style={{ fontSize: 12 }}>
+                  SuperAgent 仓库（owner/repo，默认读取 bundles/dsh-superagent 的 origin）
+                </span>
+                <input
+                  value={saRepoInput}
+                  onChange={(e) => setSaRepoInput(e.target.value)}
+                  placeholder="例如：yaolonga/dsh-superagent-prototype"
+                />
+              </label>
+              <div className="row">
+                <button type="button" className="primary" disabled={busyUpdates} onClick={saveRepos}>
+                  保存并检测
+                </button>
+                <button type="button" onClick={() => setEditingRepos(false)}>
+                  取消
+                </button>
+              </div>
+            </div>
+          ) : (
+            <dl className="kv">
+              <div style={{ display: 'contents' }}>
+                <dt>管理台仓库</dt>
+                <dd className="mono">{manager.repo || '未配置（点击「配置仓库」填入 owner/repo）'}</dd>
+              </div>
+              <div style={{ display: 'contents' }}>
+                <dt>SuperAgent 仓库</dt>
+                <dd className="mono">{superagent.repo || '未检测到 origin'}</dd>
+              </div>
+            </dl>
+          )}
+        </div>
+
+        <div className="card">
+          <div className="row" style={{ marginBottom: 8 }}>
+            <h2 style={{ margin: 0 }}>SuperAgent 底座</h2>
+            {superagent.hasUpdate ? (
+              <span className="tag warn">可更新至 {superagent.latest?.tag}</span>
+            ) : superagent.latest ? (
+              <span className="tag ok">已是最新</span>
+            ) : (
+              <span className="tag">暂无 Release</span>
+            )}
+            <span style={{ flex: 1 }} />
+            {superagent.previousCommit ? (
+              <button
+                type="button"
+                className="sm"
+                disabled={applyingSa}
+                onClick={handleRollbackSuperagent}
+              >
+                回滚上一版（{superagent.previousTag || superagent.previousCommit.slice(0, 7)}）
+              </button>
+            ) : null}
+            {superagent.latest?.tag ? (
+              <button
+                type="button"
+                className={superagent.hasUpdate ? 'primary sm' : 'sm'}
+                disabled={applyingSa}
+                onClick={() => handleApplySuperagent(superagent.latest?.tag)}
+              >
+                {applyingSa
+                  ? '更新中…'
+                  : superagent.hasUpdate
+                    ? `更新到 ${superagent.latest.tag}`
+                    : `重新部署 ${superagent.latest.tag}`}
+              </button>
+            ) : null}
+          </div>
+          <div className="muted" style={{ fontSize: 13, marginBottom: 8 }}>
+            当前版本：<span className="mono">{superagent.currentTag || `v${superagent.currentVersion}`}</span>
+            {superagent.currentCommit ? (
+              <>
+                {' '}
+                (<span className="mono">{superagent.currentCommit}</span>)
+              </>
+            ) : null}
+            {superagent.latest?.publishedAt ? (
+              <> · 最新发布：{new Date(superagent.latest.publishedAt).toLocaleString('zh-CN')}</>
+            ) : null}
+          </div>
+          {superagent.error ? <div className="muted">{superagent.error}</div> : null}
+          {superagent.latest ? (
+            <div style={{ marginTop: 8 }}>
+              <div className="row" style={{ marginBottom: 6 }}>
+                <strong>{superagent.latest.name || superagent.latest.tag}</strong>
+                <span style={{ flex: 1 }} />
+                <a className="btn sm" href={superagent.latest.url} target="_blank" rel="noreferrer">
+                  在 GitHub 查看 Release
+                </a>
+              </div>
+              {superagent.latest.body ? <pre>{superagent.latest.body}</pre> : null}
+            </div>
+          ) : null}
+        </div>
+
+        <div className="card">
+          <div className="row" style={{ marginBottom: 8 }}>
+            <h2 style={{ margin: 0 }}>dsh-superagent-manager 管理台</h2>
+            {manager.hasUpdate ? (
+              <span className="tag warn">发现新版本 {manager.latest?.tag}</span>
+            ) : manager.latest ? (
+              <span className="tag ok">已是最新</span>
+            ) : (
+              <span className="tag">{manager.repo ? '暂无 Release' : '未配置仓库'}</span>
+            )}
+            <span style={{ flex: 1 }} />
+            {manager.latest?.url ? (
+              <a className="btn sm" href={manager.latest.url} target="_blank" rel="noreferrer">
+                查看 Release
+              </a>
+            ) : null}
+          </div>
+          <div className="muted" style={{ fontSize: 13, marginBottom: 8 }}>
+            当前版本：<span className="mono">v{manager.currentVersion}</span>
+            {manager.latest?.publishedAt ? (
+              <> · 最新发布：{new Date(manager.latest.publishedAt).toLocaleString('zh-CN')}</>
+            ) : null}
+          </div>
+          {manager.error ? <div className="muted">{manager.error}</div> : null}
+          {manager.latest?.body ? <pre>{manager.latest.body}</pre> : null}
+          {manager.hasUpdate ? (
+            <div style={{ marginTop: 10 }}>
+              <div className="row" style={{ marginBottom: 6 }}>
+                <span className="muted" style={{ fontSize: 12 }}>
+                  升级命令（拉取新版并重启管理台）
+                </span>
+                <span style={{ flex: 1 }} />
+                <button
+                  type="button"
+                  className="sm"
+                  onClick={async () => {
+                    await copyToClipboard('git pull && npm install && npm run build && npm start')
+                    onToast('已复制升级命令')
+                  }}
+                >
+                  复制
+                </button>
+              </div>
+              <pre>git pull && npm install && npm run build && npm start</pre>
+            </div>
+          ) : null}
+        </div>
+      </>
+    )
+  }
+
   return (
     <>
       <div className="tabs">
@@ -463,8 +790,18 @@ export function EnvPage({
         >
           安装引导
         </button>
+        <button type="button" className={tab === 'updates' ? 'active' : ''} onClick={() => setTab('updates')}>
+          版本与更新
+          {updates && (updates.manager.hasUpdate || updates.superagent.hasUpdate) ? (
+            <span className="tag warn" style={{ marginLeft: 6 }}>
+              有新版
+            </span>
+          ) : null}
+        </button>
       </div>
-      <div className="scroll-pane">{tab === 'doctor' ? renderDoctorBody() : renderBootstrapBody()}</div>
+      <div className="scroll-pane">
+        {tab === 'doctor' ? renderDoctorBody() : tab === 'bootstrap' ? renderBootstrapBody() : renderUpdatesBody()}
+      </div>
     </>
   )
 }

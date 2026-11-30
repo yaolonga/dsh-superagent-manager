@@ -14,6 +14,8 @@ import type {
   ProfileSourceResponse,
   RestartSummary,
   ScopeConflict,
+  SuperagentApplyResult,
+  UpdatesResponse,
 } from '@shared/types'
 
 export async function api<T = any>(path: string, options?: RequestInit): Promise<T> {
@@ -139,6 +141,25 @@ export const client = {
     api<{ removed: number; kept: number; days: number }>('/api/archive/prune', {
       method: 'POST',
       body: JSON.stringify({ days }),
+    }),
+  updates: (fresh = false) => api<UpdatesResponse>(`/api/updates${fresh ? '?fresh=1' : ''}`),
+  saveUpdateConfig: (payload: { managerRepo?: string | null; superagentRepo?: string | null }) =>
+    api<{ ok: boolean; updates: { managerRepo: string | null; superagentRepo: string | null } }>(
+      '/api/updates/config',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
+  applySuperagentUpdate: (tag?: string) =>
+    api<SuperagentApplyResult>('/api/updates/superagent/apply', {
+      method: 'POST',
+      body: JSON.stringify({ tag }),
+    }),
+  rollbackSuperagent: () =>
+    api<SuperagentApplyResult>('/api/updates/superagent/rollback', {
+      method: 'POST',
+      body: JSON.stringify({}),
     }),
 }
 

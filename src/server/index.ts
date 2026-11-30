@@ -25,6 +25,12 @@ import {
 } from './services/catalog.js'
 import { runChecks, runProfileChecks } from './services/checks.js'
 import {
+  applySuperagentUpdate,
+  checkUpdates,
+  rollbackSuperagent,
+  saveUpdateConfig,
+} from './services/updates.js'
+import {
   cancelGithubDeviceFlow,
   checkGithubRepo,
   feishuDeviceStatus,
@@ -208,6 +214,24 @@ const server = createServer(async (req, res) => {
     if (req.method === 'POST' && url.pathname === '/api/archive/prune') {
       const input = await readBody(req)
       json(res, 200, await pruneArchive(input.days ?? 7))
+      return
+    }
+    if (req.method === 'GET' && url.pathname === '/api/updates') {
+      json(res, 200, await checkUpdates(url.searchParams.get('fresh') === '1'))
+      return
+    }
+    if (req.method === 'POST' && url.pathname === '/api/updates/config') {
+      const input = await readBody(req)
+      json(res, 200, { ok: true, updates: saveUpdateConfig(input) })
+      return
+    }
+    if (req.method === 'POST' && url.pathname === '/api/updates/superagent/apply') {
+      const input = await readBody(req)
+      json(res, 200, await applySuperagentUpdate(input.tag))
+      return
+    }
+    if (req.method === 'POST' && url.pathname === '/api/updates/superagent/rollback') {
+      json(res, 200, await rollbackSuperagent())
       return
     }
 
