@@ -129,7 +129,7 @@ export function EnvPage({
     const target = tag || updates?.superagent.latest?.tag
     if (!target) return
     const yes = await onConfirm({
-      title: `更新 SuperAgent 到 ${target}`,
+      title: `更新 DSH SuperAgent 插件到 ${target}`,
       message:
         '将拉取该 GitHub Release 标签、校验 DSH 版本兼容性并按需安装依赖与构建。构建失败会自动回滚，成功后不会自动重启正在运行的 profile。',
       confirmLabel: '开始更新',
@@ -137,18 +137,18 @@ export function EnvPage({
     if (!yes) return
     setApplyingSa(true)
     try {
-      onToast(`正在更新 SuperAgent 到 ${target}…`)
+      onToast(`正在更新 DSH SuperAgent 插件到 ${target}…`)
       const res = await client.applySuperagentUpdate(target)
       if (!res.ok) {
         onToast(res.error || '更新失败', true)
       } else {
         if (res.needRestart && res.runningProfiles.length) {
-          onMarkPendingRestart(res.runningProfiles, `SuperAgent 已更新到 ${res.to}`)
+          onMarkPendingRestart(res.runningProfiles, `DSH SuperAgent 插件已更新到 ${res.to}`)
         }
         onToast(
           res.runningProfiles.length
             ? `已更新到 ${res.to}，请按需手动重启运行中的 profile 使新版本生效`
-            : `SuperAgent 已更新到 ${res.to}`,
+            : `DSH SuperAgent 插件已更新到 ${res.to}`,
         )
         onUpdatesLoaded(await client.updates(true))
       }
@@ -163,7 +163,7 @@ export function EnvPage({
     const prev = updates?.superagent.previousTag || updates?.superagent.previousCommit?.slice(0, 7)
     if (!prev) return
     const yes = await onConfirm({
-      title: `回滚 SuperAgent 到 ${prev}`,
+      title: `回滚 DSH SuperAgent 插件到 ${prev}`,
       message: '将把 bundles/dsh-superagent 切回更新前的版本并重新构建，不会自动重启正在运行的 profile。',
       confirmLabel: '回滚',
       danger: true,
@@ -171,10 +171,10 @@ export function EnvPage({
     if (!yes) return
     setApplyingSa(true)
     try {
-      onToast(`正在回滚 SuperAgent 到 ${prev}…`)
+      onToast(`正在回滚 DSH SuperAgent 插件到 ${prev}…`)
       const res = await client.rollbackSuperagent()
       if (res.runningProfiles.length) {
-        onMarkPendingRestart(res.runningProfiles, `SuperAgent 已回滚到 ${res.to}`)
+        onMarkPendingRestart(res.runningProfiles, `DSH SuperAgent 插件已回滚到 ${res.to}`)
       }
       onToast(`已回滚到 ${res.to}，重启相关 profile 后生效`)
       onUpdatesLoaded(await client.updates(true))
@@ -586,7 +586,7 @@ export function EnvPage({
             </div>
           </div>
           <div className="tile">
-            <div className="k">SuperAgent 底座</div>
+            <div className="k">DSH SuperAgent 插件</div>
             <div className="v">{superagent.currentTag || `v${superagent.currentVersion}`}</div>
             <div className="d">
               {superagent.currentCommit ? `commit ${superagent.currentCommit}` : '本地源码'}
@@ -632,7 +632,7 @@ export function EnvPage({
               </label>
               <label style={{ display: 'grid', gap: 4 }}>
                 <span className="muted" style={{ fontSize: 12 }}>
-                  SuperAgent 仓库（owner/repo，默认读取 bundles/dsh-superagent 的 origin）
+                  DSH SuperAgent 插件更新源（owner/repo，默认读取 bundles/dsh-superagent 的 origin）
                 </span>
                 <input
                   value={saRepoInput}
@@ -652,11 +652,11 @@ export function EnvPage({
           ) : (
             <dl className="kv">
               <div style={{ display: 'contents' }}>
-                <dt>管理台仓库</dt>
+                <dt>管理台更新源</dt>
                 <dd className="mono">{manager.repo || '未配置（点击「配置仓库」填入 owner/repo）'}</dd>
               </div>
               <div style={{ display: 'contents' }}>
-                <dt>SuperAgent 仓库</dt>
+                <dt>DSH SuperAgent 插件更新源</dt>
                 <dd className="mono">{superagent.repo || '未检测到 origin'}</dd>
               </div>
             </dl>
@@ -665,7 +665,7 @@ export function EnvPage({
 
         <div className="card">
           <div className="row" style={{ marginBottom: 8 }}>
-            <h2 style={{ margin: 0 }}>SuperAgent 底座</h2>
+            <h2 style={{ margin: 0 }}>DSH SuperAgent 插件</h2>
             {superagent.hasUpdate ? (
               <span className="tag warn">可更新至 {superagent.latest?.tag}</span>
             ) : superagent.latest ? (
