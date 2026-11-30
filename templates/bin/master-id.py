@@ -20,7 +20,7 @@ import urllib.request
 parser = argparse.ArgumentParser()
 parser.add_argument("--profile", required=True)
 parser.add_argument("--port", required=True, type=int)
-parser.add_argument("--root", default=os.environ.get("DSH_SAM_ROOT", os.path.expanduser("~/.dsh-super-agent-manager")))
+parser.add_argument("--root", default=os.environ.get("DSH_SAM_ROOT", os.path.expanduser("~/.dsh-superagent-manager")))
 parser.add_argument("--timeout", type=int, default=120, help="seconds to keep polling for a usable service")
 args = parser.parse_args()
 

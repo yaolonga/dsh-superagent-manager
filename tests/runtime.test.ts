@@ -10,10 +10,10 @@ describe('RuntimeAdapter', () => {
   })
 
   it('maps POSIX runtime paths to host paths correctly', () => {
-    const sample = '/home/demo/.dsh-super-agent-manager/config/config.json'
+    const sample = '/home/demo/.dsh-superagent-manager/config/config.json'
     const mapped = toHostPath(sample)
     if (IS_WIN_HOST && WSL_INFO.available && WSL_INFO.distro) {
-      expect(mapped).toBe(`\\\\wsl.localhost\\${WSL_INFO.distro}\\home\\demo\\.dsh-super-agent-manager\\config\\config.json`)
+      expect(mapped).toBe(`\\\\wsl.localhost\\${WSL_INFO.distro}\\home\\demo\\.dsh-superagent-manager\\config\\config.json`)
     } else {
       expect(mapped).toBe(sample)
     }

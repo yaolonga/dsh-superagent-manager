@@ -1,6 +1,6 @@
 import { posix } from 'node:path'
 
-export const ROOT_DIR_NAME = '.dsh-super-agent-manager'
+export const ROOT_DIR_NAME = '.dsh-superagent-manager'
 export const CONFIG_VERSION = 1
 
 export interface RootLayout {

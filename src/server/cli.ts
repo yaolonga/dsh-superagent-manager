@@ -22,7 +22,7 @@ const HELP = `dsh-superagent-manager — 管理 DeepSeek Harness profile 的本�
 
 选项:
   -p, --port <n>       监听端口（默认 3090，也可用 PORT）
-  -r, --root <dir>     管理器根目录（默认 $DSH_SAM_ROOT 或 ~/.dsh-super-agent-manager）
+  -r, --root <dir>     管理器根目录（默认 $DSH_SAM_ROOT 或 ~/.dsh-superagent-manager）
       --wsl-distro <d> Windows 下指定 WSL 发行版（默认自动检测）
       --open           启动后自动打开系统浏览器
       --print-token    只打印当前 token 和 URL，不启动
@@ -89,7 +89,7 @@ if (!token) {
       }
     }
   } else {
-    const hostFallbackDir = join(homedir(), '.dsh-super-agent-manager')
+    const hostFallbackDir = join(homedir(), '.dsh-superagent-manager')
     const hostTokenFile = join(hostFallbackDir, 'token')
     try {
       if (existsSync(hostTokenFile)) token = readFileSync(hostTokenFile, 'utf8').trim()

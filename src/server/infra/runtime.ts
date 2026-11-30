@@ -48,7 +48,7 @@ function detectWsl(): WslDetection {
   }
   const distro = (preferred && distros.includes(preferred) ? preferred : distros[0]) ?? distros[0]
 
-  // Auto-detect the target Linux user: explicit env > user owning .dsh-super-agent-manager > matching winUser > default WSL user.
+  // Auto-detect the target Linux user: explicit env > user owning .dsh-superagent-manager > matching winUser > default WSL user.
   let user: string | null = preferredUser || null
   let home = `/home/${winUser}`
   if (!user) {
@@ -58,7 +58,11 @@ function detectWsl(): WslDetection {
         .filter(e => e.isDirectory())
         .map(e => e.name)
       const owner =
-        homeUsers.find(u => existsSync(`${uncHomeRoot}\\${u}\\.dsh-super-agent-manager`)) ??
+        homeUsers.find(
+          u =>
+            existsSync(`${uncHomeRoot}\\${u}\\.dsh-superagent-manager`) ||
+            existsSync(`${uncHomeRoot}\\${u}\\.dsh-super-agent-manager`),
+        ) ??
         homeUsers.find(u => u.toLowerCase() === winUser)
       if (owner) {
         user = owner

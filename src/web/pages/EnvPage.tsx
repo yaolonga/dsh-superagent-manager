@@ -226,7 +226,7 @@ export function EnvPage({
     const fsReady = identities?.feishu.botReady === true
     const profCount = (overview?.profiles ?? []).length
     const dlCount = catalog?.downloaded?.length ?? 0
-    const root = platform.runtime || '~/.dsh-super-agent-manager'
+    const root = platform.runtime || '~/.dsh-superagent-manager'
 
     const guideSteps = [
       {

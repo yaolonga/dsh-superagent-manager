@@ -13,7 +13,7 @@ set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PKG="$(cd "$HERE/.." && pwd)"
 MODE=install
-ROOT="${DSH_SAM_ROOT:-$HOME/.dsh-super-agent-manager}"
+ROOT="${DSH_SAM_ROOT:-$HOME/.dsh-superagent-manager}"
 NODE_VERSION="${NODE_VERSION:-22.20.0}"
 DSH_VERSION="${DSH_VERSION:-0.2.1-rc.3}"
 

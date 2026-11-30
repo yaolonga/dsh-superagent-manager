@@ -10,7 +10,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TEMPLATES="$HERE/../templates/bin"
 
-ROOT="${DSH_SAM_ROOT:-$HOME/.dsh-super-agent-manager}"
+ROOT="${DSH_SAM_ROOT:-$HOME/.dsh-superagent-manager}"
 while [ $# -gt 0 ]; do
   case "$1" in
     --root) ROOT="$2"; shift 2 ;;
