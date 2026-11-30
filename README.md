@@ -8,7 +8,7 @@
 [![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)](https://react.dev/)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20(WSL2)%20%7C%20Linux%20%7C%20macOS-informational)](#架构概览)
 
-面向 **ds-superagent 原型（DeepSeek Harness SuperAgent）** 的跨平台本地 Web 多项目管理控制台。
+面向 **ds-superagent 原型**（上游：[deepseek-ai/dsh-superagent-prototype](https://github.com/deepseek-ai/dsh-superagent-prototype)，当前维护分支：[yaolonga/dsh-superagent-prototype](https://github.com/yaolonga/dsh-superagent-prototype)）的跨平台本地 Web 多项目管理控制台。
 
 它专注于解决 **单个开发/运维环境同时跑多个 SuperAgent 项目** 的痛点：通过可视化界面**一键创建和管理多个独立 profile**，大幅**简化 SuperAgent 的 GitHub 与飞书配置**（机器人授权、仓库/飞书群绑定、允许名单、作用域防冲突），并支持**插件库与模型 Provider 一次维护、多 profile 共享同步**，配合环境体检与基于 GitHub Releases 的底座更新。
 
@@ -145,6 +145,15 @@ dsh-superagent-manager [选项]
 ---
 
 ## 版本检测与更新机制
+
+### SuperAgent 原型仓库与分支约定
+
+- **上游原型仓库**：[deepseek-ai/dsh-superagent-prototype](https://github.com/deepseek-ai/dsh-superagent-prototype)
+- **当前维护的更新源仓库**：[yaolonga/dsh-superagent-prototype](https://github.com/yaolonga/dsh-superagent-prototype)
+  - `master` 分支：作为当前 SuperAgent 原型插件的**主要更新源**（日常迭代与发版基线）
+  - `main` 分支：用于跟踪和同步上游 `deepseek-ai/dsh-superagent-prototype` 的远程更新
+
+### 基于 GitHub Releases API 的更新流程
 
 管理台本体与 SuperAgent 底座均在 **「环境 → 版本与更新」** 中统一通过 **GitHub Releases API** 管理：
 

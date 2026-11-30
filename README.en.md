@@ -8,7 +8,7 @@
 [![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)](https://react.dev/)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20(WSL2)%20%7C%20Linux%20%7C%20macOS-informational)](#architecture)
 
-A cross-platform local web console for **multi-project management of the `ds-superagent` prototype (DeepSeek Harness SuperAgent)**.
+A cross-platform local web console for **multi-project management of the `ds-superagent` prototype** (upstream: [deepseek-ai/dsh-superagent-prototype](https://github.com/deepseek-ai/dsh-superagent-prototype), active fork: [yaolonga/dsh-superagent-prototype](https://github.com/yaolonga/dsh-superagent-prototype)).
 
 It focuses on running **multiple SuperAgent projects side by side** on one machine: visually **creating and managing multiple isolated profiles**, dramatically **simplifying GitHub and Feishu/Lark configuration** (bot authentication, repository/chat bindings, allowlists, and scope-conflict checks), and **syncing plugins and model providers across multiple profiles** alongside health diagnostics and GitHub Releases updates.
 
@@ -139,6 +139,15 @@ Options:
 ---
 
 ## Updates & Releases
+
+### SuperAgent Prototype Repositories & Branch Convention
+
+- **Upstream prototype**: [deepseek-ai/dsh-superagent-prototype](https://github.com/deepseek-ai/dsh-superagent-prototype)
+- **Active update source**: [yaolonga/dsh-superagent-prototype](https://github.com/yaolonga/dsh-superagent-prototype)
+  - `master` branch: primary update source for the SuperAgent prototype bundle (active development and release baseline)
+  - `main` branch: tracks and syncs remote upstream updates from `deepseek-ai/dsh-superagent-prototype`
+
+### GitHub Releases API Update Flow
 
 Both `dsh-superagent-manager` and `dsh-superagent` use the **GitHub Releases API** under **Environment -> Updates**:
 
