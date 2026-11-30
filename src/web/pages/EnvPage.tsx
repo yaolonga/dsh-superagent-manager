@@ -1,4 +1,5 @@
 import type {
+  BootstrapJobState,
   CatalogResponse,
   CheckItem,
   DoctorResponse,
@@ -7,7 +8,7 @@ import type {
   PlatformInfoResponse,
   UpdatesResponse,
 } from '@shared/types'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { client, copyToClipboard } from '../api/client'
 
 interface EnvPageProps {
@@ -57,6 +58,10 @@ export function EnvPage({
   const [editingRepos, setEditingRepos] = useState(false)
   const [mgrRepoInput, setMgrRepoInput] = useState('')
   const [saRepoInput, setSaRepoInput] = useState('')
+  const [bootJob, setBootJob] = useState<BootstrapJobState | null>(null)
+  const [bootWithLark, setBootWithLark] = useState(true)
+  const [startingBoot, setStartingBoot] = useState(false)
+  const bootLogRef = useRef<HTMLPreElement | null>(null)
 
   useEffect(() => {
     setTab(initialTab)
@@ -80,6 +85,12 @@ export function EnvPage({
           .identity()
           .then(onIdentityLoaded)
           .catch(() => {})
+      client
+        .latestBootstrapJob()
+        .then((res) => {
+          if (res.job) setBootJob(res.job)
+        })
+        .catch(() => {})
     }
     if (tab === 'updates' && !updates) {
       setBusyUpdates(true)
@@ -90,6 +101,46 @@ export function EnvPage({
         .finally(() => setBusyUpdates(false))
     }
   }, [tab])
+
+  useEffect(() => {
+    if (!bootJob || bootJob.status !== 'running') return
+    const timer = window.setInterval(async () => {
+      try {
+        const next = await client.readBootstrapJob(bootJob.id)
+        setBootJob(next)
+        if (bootLogRef.current) {
+          bootLogRef.current.scrollTop = bootLogRef.current.scrollHeight
+        }
+        if (next.status !== 'running') {
+          clearInterval(timer)
+          if (next.status === 'done') {
+            onToast('运行环境初始化完成')
+            client.platform().then(onPlatformLoaded).catch(() => {})
+            client.doctor().then(onDoctorLoaded).catch(() => {})
+            client.updates(true).then(onUpdatesLoaded).catch(() => {})
+          } else {
+            onToast('初始化过程中出现错误，请查看下方日志', true)
+          }
+        }
+      } catch {
+        /* keep polling */
+      }
+    }, 1200)
+    return () => clearInterval(timer)
+  }, [bootJob?.id, bootJob?.status])
+
+  const handleStartBootstrap = async () => {
+    setStartingBoot(true)
+    try {
+      const job = await client.startBootstrap(bootWithLark)
+      setBootJob(job)
+      onToast('已启动环境初始化，请查看实时日志…')
+    } catch (error: any) {
+      onToast(error.message, true)
+    } finally {
+      setStartingBoot(false)
+    }
+  }
 
   const recheckUpdates = async () => {
     setBusyUpdates(true)
@@ -476,6 +527,77 @@ export function EnvPage({
             <div className="v">内置</div>
             <div className="d">纯 Node zip / tar.gz</div>
           </div>
+        </div>
+
+        <div className="card">
+          <div className="row" style={{ marginBottom: 8 }}>
+            <h2 style={{ margin: 0 }}>一键初始化运行环境</h2>
+            {bootJob?.status === 'running' ? (
+              <span className="tag warn">
+                <span className="spinner" style={{ marginRight: 6 }} />
+                执行中
+              </span>
+            ) : bootJob?.status === 'done' ? (
+              <span className="tag ok">最近一次已完成</span>
+            ) : bootJob?.status === 'failed' ? (
+              <span className="tag fail">最近一次失败</span>
+            ) : platform.binaries.every((b) => b.ok) ? (
+              <span className="tag ok">工具链已就绪</span>
+            ) : (
+              <span className="tag warn">有缺失项</span>
+            )}
+            <span style={{ flex: 1 }} />
+            <button
+              type="button"
+              className={platform.binaries.every((b) => b.ok) ? '' : 'primary'}
+              disabled={
+                startingBoot ||
+                bootJob?.status === 'running' ||
+                (platform.platform === 'win32' && !platform.distro)
+              }
+              onClick={handleStartBootstrap}
+            >
+              {bootJob?.status === 'running'
+                ? '初始化中…'
+                : platform.binaries.every((b) => b.ok)
+                  ? '检查并补齐运行环境（幂等）'
+                  : '一键初始化运行环境'}
+            </button>
+          </div>
+          <div className="muted" style={{ fontSize: 13, marginBottom: 10 }}>
+            自动创建运行目录、安装内置 Node / DSH CLI / GitHub CLI、拉取并构建 DSH SuperAgent
+            插件、生成全部命令垫片并预置插件库。操作完全幂等，已装好的组件会自动跳过。
+          </div>
+          {platform.platform === 'win32' && !platform.distro ? (
+            <div className="muted" style={{ fontSize: 13, marginBottom: 8 }}>
+              尚未检测到 WSL2，请先以管理员身份打开 Windows PowerShell 执行{' '}
+              <code className="mono">wsl --install -d Ubuntu-22.04</code> 并完成 Ubuntu 初始化后再点击上方按钮。
+            </div>
+          ) : (
+            <label className="row" style={{ fontSize: 13, gap: 6, cursor: 'pointer', userSelect: 'none' }}>
+              <input
+                type="checkbox"
+                checked={bootWithLark}
+                disabled={bootJob?.status === 'running'}
+                onChange={(e) => setBootWithLark(e.target.checked)}
+              />
+              <span>同时安装飞书 CLI（@larksuite/cli，仅启用飞书来源时需要）</span>
+            </label>
+          )}
+          {bootJob ? (
+            <pre
+              ref={bootLogRef}
+              style={{
+                marginTop: 12,
+                maxHeight: 280,
+                overflow: 'auto',
+                whiteSpace: 'pre-wrap',
+                fontSize: 12,
+              }}
+            >
+              {bootJob.log || '正在启动初始化脚本…'}
+            </pre>
+          ) : null}
         </div>
 
         <div className="card">

@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# Creates / repairs the manager root.
+# Creates / repairs the manager root (idempotent).
 #
-#   bash scripts/init.sh                 # 建骨架 + 缺什么装什么
+#   bash scripts/init.sh                 # 建骨架 + 缺什么装什么（Node / DSH / gh / SuperAgent 插件）
+#   bash scripts/init.sh --with-lark     # 同时安装飞书 CLI (@larksuite/cli)
 #   bash scripts/init.sh --check         # 只报告
 #   bash scripts/init.sh --upgrade       # 只刷新 shims（不动配置和数据）
 #   bash scripts/init.sh --root <dir>
 #
 # Layout:
-#   <root>/config/  dsh-home/  data/  toolchain/  cache/  web/  state/  logs/  bin/  _archive/
+#   <root>/config/  dsh-home/  data/  toolchain/  bundles/  cache/  state/  logs/  bin/  _archive/
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -16,13 +17,22 @@ MODE=install
 ROOT="${DSH_SAM_ROOT:-$HOME/.dsh-superagent-manager}"
 NODE_VERSION="${NODE_VERSION:-22.20.0}"
 DSH_VERSION="${DSH_VERSION:-0.2.1-rc.3}"
+GH_VERSION="${GH_VERSION:-2.83.1}"
+WITH_LARK="${WITH_LARK:-0}"
+SUPERAGENT_REPO="${SUPERAGENT_REPO:-yaolonga/dsh-superagent-prototype}"
+SUPERAGENT_BRANCH="${SUPERAGENT_BRANCH:-master}"
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --check) MODE=check; shift ;;
     --upgrade) MODE=upgrade; shift ;;
+    --with-lark) WITH_LARK=1; shift ;;
     --root) ROOT="$2"; shift 2 ;;
     --root=*) ROOT="${1#--root=}"; shift ;;
+    --superagent-repo) SUPERAGENT_REPO="$2"; shift 2 ;;
+    --superagent-repo=*) SUPERAGENT_REPO="${1#--superagent-repo=}"; shift ;;
+    --superagent-branch) SUPERAGENT_BRANCH="$2"; shift 2 ;;
+    --superagent-branch=*) SUPERAGENT_BRANCH="${1#--superagent-branch=}"; shift ;;
     -h|--help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) shift ;;
   esac
@@ -34,13 +44,65 @@ ok()  { printf '  [x] %s\n' "$*"; }
 no()  { printf '  [ ] %s\n' "$*"; }
 warn(){ printf '  [!] %s\n' "$*"; }
 
+# Detect WSL host proxy as fallback when direct download fails.
+detect_proxy() {
+  if [ -n "${HTTPS_PROXY:-${https_proxy:-}}" ]; then
+    printf '%s' "${HTTPS_PROXY:-${https_proxy:-}}"
+    return
+  fi
+  if grep -qi microsoft /proc/version 2>/dev/null; then
+    local gw
+    gw=$(ip route 2>/dev/null | awk '/default/ {print $3; exit}')
+    if [ -n "$gw" ]; then
+      printf 'http://%s:%s' "$gw" "${PROXY_PORT:-7897}"
+    fi
+  fi
+}
+
+net_download() {
+  local dest="$1" url="$2"
+  if curl -fsSL --max-time 300 -o "$dest" "$url" 2>/dev/null; then
+    return 0
+  fi
+  local proxy
+  proxy="$(detect_proxy)"
+  if [ -n "$proxy" ]; then
+    say "  直连失败，尝试代理 $proxy ..."
+    http_proxy="$proxy" https_proxy="$proxy" no_proxy=localhost,127.0.0.1 \
+      curl -fsSL --max-time 300 -o "$dest" "$url" && return 0
+  fi
+  return 1
+}
+
+run_with_proxy_fallback() {
+  if "$@"; then return 0; fi
+  local proxy
+  proxy="$(detect_proxy)"
+  if [ -n "$proxy" ]; then
+    say "  直连失败，尝试代理 $proxy ..."
+    http_proxy="$proxy" https_proxy="$proxy" no_proxy=localhost,127.0.0.1 "$@" && return 0
+  fi
+  return 1
+}
+
 say "root:  $ROOT"
 say "mode:  $MODE"
 say ""
 
+# ---------- 0. system prerequisites ----------
+say "== 检查系统基础工具 =="
+for sysbin in python3 git curl tar; do
+  if command -v "$sysbin" >/dev/null 2>&1; then
+    ok "$sysbin ($(command -v "$sysbin"))"
+  else
+    warn "缺少系统工具 $sysbin（请运行：sudo apt-get update && sudo apt-get install -y python3 git curl xz-utils）"
+  fi
+done
+say ""
+
 # ---------- 1. skeleton ----------
 DIRS="config dsh-home dsh-home/profiles data/projects data/plugin-store data/plugins \
-      toolchain cache state logs bin _archive/removed-profiles"
+      bundles toolchain cache state logs bin _archive/removed-profiles"
 if [ "$MODE" != check ]; then
   mkdir -p "$ROOT"
   for dir in $DIRS; do mkdir -p "$ROOT/$dir"; done
@@ -53,7 +115,17 @@ done
 
 # ---------- 2. toolchain ----------
 NODE_BIN="$ROOT/toolchain/node/bin/node"
+NPM_CLI="$ROOT/toolchain/node/lib/node_modules/npm/bin/npm-cli.js"
 DSH_BIN="$ROOT/toolchain/dsh/bin/dsh"
+GH_BIN="$ROOT/toolchain/gh/bin/gh"
+LARK_BIN="$ROOT/toolchain/lark/bin/lark-cli"
+
+arch="$(uname -m)"
+case "$arch" in
+  x86_64) narch=x64; garch=amd64 ;;
+  aarch64|arm64) narch=arm64; garch=arm64 ;;
+  *) narch=x64; garch=amd64 ;;
+esac
 
 if [ -x "$NODE_BIN" ]; then
   ok "node $("$NODE_BIN" --version)"
@@ -62,20 +134,19 @@ else
   if [ "$MODE" = install ]; then
     say ""
     say "== 安装 Node $NODE_VERSION =="
-    arch="$(uname -m)"; case "$arch" in x86_64) narch=x64;; aarch64|arm64) narch=arm64;; *) narch=x64;; esac
-    mkdir -p "$ROOT/toolchain/node"
+    mkdir -p "$ROOT/toolchain/node" "$ROOT/cache"
     archive="$ROOT/cache/node.tar.xz"
-    mkdir -p "$ROOT/cache"
     for url in \
       "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${narch}.tar.xz" \
       "https://nodejs.cn/download/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${narch}.tar.xz"; do
       say "  $url"
-      if curl -fsSL --max-time 300 -o "$archive" "$url"; then break; fi
+      if net_download "$archive" "$url"; then break; fi
     done
     if [ -s "$archive" ]; then
       tar -xJf "$archive" -C "$ROOT/toolchain/node" --strip-components=1 && rm -f "$archive"
+      ok "node $("$NODE_BIN" --version)"
     else
-      warn "Node 下载失败，检查网络或代理"
+      warn "Node 下载失败，请检查网络或代理"
     fi
   fi
 fi
@@ -88,19 +159,80 @@ else
   if [ "$MODE" = install ] && [ -x "$NODE_BIN" ]; then
     say ""
     say "== 安装 DSH CLI $DSH_VERSION =="
-    "$NODE_BIN" "$ROOT/toolchain/node/lib/node_modules/npm/bin/npm-cli.js" \
+    run_with_proxy_fallback "$NODE_BIN" "$NPM_CLI" \
       install --prefix "$ROOT/toolchain/dsh" --global-style=false \
-      "@deepseek-ai/dsh@$DSH_VERSION" 2>&1 | tail -3 | sed 's/^/  /'
+      "@deepseek-ai/dsh@$DSH_VERSION" 2>&1 | tail -5 | sed 's/^/  /'
+    [ -x "$DSH_BIN" ] && ok "dsh $("$DSH_BIN" --version 2>/dev/null | tail -1)"
   fi
 fi
 
-for extra in gh lark; do
-  if [ -x "$ROOT/toolchain/$extra/bin/$( [ "$extra" = gh ] && echo gh || echo lark-cli )" ]; then
-    ok "$extra"
-  else
-    no "$extra（可选，缺失时相关来源不可用）"
+# GitHub CLI: reuse system binary if present, otherwise download release tarball.
+if [ -x "$GH_BIN" ]; then
+  ok "gh $("$GH_BIN" --version 2>/dev/null | head -1)"
+else
+  no "gh"
+  if [ "$MODE" = install ]; then
+    SYS_GH="$(command -v gh 2>/dev/null || true)"
+    if [ -n "$SYS_GH" ] && [ -x "$SYS_GH" ]; then
+      mkdir -p "$ROOT/toolchain/gh/bin"
+      ln -sfn "$SYS_GH" "$GH_BIN"
+      ok "gh（复用系统二进制：$SYS_GH）"
+    else
+      say ""
+      say "== 安装 GitHub CLI $GH_VERSION =="
+      mkdir -p "$ROOT/toolchain/gh" "$ROOT/cache"
+      gh_tgz="$ROOT/cache/gh.tar.gz"
+      gh_url="https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_${garch}.tar.gz"
+      say "  $gh_url"
+      if net_download "$gh_tgz" "$gh_url" && [ -s "$gh_tgz" ]; then
+        tar -xzf "$gh_tgz" -C "$ROOT/toolchain/gh" --strip-components=1 && rm -f "$gh_tgz"
+        [ -x "$GH_BIN" ] && ok "gh $("$GH_BIN" --version 2>/dev/null | head -1)"
+      else
+        warn "GitHub CLI 下载失败，请检查网络或代理后重试"
+      fi
+    fi
   fi
-done
+fi
+
+# Feishu CLI (optional, installed when --with-lark is passed).
+if [ -x "$LARK_BIN" ]; then
+  ok "lark-cli $("$LARK_BIN" --version 2>/dev/null | tail -1)"
+else
+  no "lark-cli（可选，启用飞书来源时需要）"
+  if [ "$MODE" = install ] && [ "$WITH_LARK" = "1" ] && [ -x "$NODE_BIN" ]; then
+    say ""
+    say "== 安装飞书 CLI (@larksuite/cli) =="
+    mkdir -p "$ROOT/toolchain/lark"
+    run_with_proxy_fallback "$NODE_BIN" "$NPM_CLI" \
+      install --global --prefix "$ROOT/toolchain/lark" @larksuite/cli 2>&1 | tail -5 | sed 's/^/  /'
+    [ -x "$LARK_BIN" ] && ok "lark-cli $("$LARK_BIN" --version 2>/dev/null | tail -1)"
+  fi
+fi
+
+# ---------- 2.5 SuperAgent plugin bundle ----------
+BUNDLE_DIR="$ROOT/bundles/dsh-superagent"
+PNPM_CJS="$ROOT/toolchain/dsh/lib/node_modules/pnpm/bin/pnpm.cjs"
+if [ -d "$BUNDLE_DIR/.git" ]; then
+  ok "bundles/dsh-superagent ($(git -C "$BUNDLE_DIR" rev-parse --short HEAD 2>/dev/null || echo present))"
+else
+  no "bundles/dsh-superagent"
+  if [ "$MODE" = install ] && command -v git >/dev/null 2>&1; then
+    say ""
+    say "== 拉取 DSH SuperAgent 插件 ($SUPERAGENT_REPO @ $SUPERAGENT_BRANCH) =="
+    mkdir -p "$ROOT/bundles"
+    if run_with_proxy_fallback git -c http.version=HTTP/1.1 clone -b "$SUPERAGENT_BRANCH" \
+      "https://github.com/${SUPERAGENT_REPO}.git" "$BUNDLE_DIR" 2>&1 | sed 's/^/  /'; then
+      if [ -x "$NODE_BIN" ] && [ -f "$PNPM_CJS" ]; then
+        say "== 安装依赖并构建 DSH SuperAgent 插件 =="
+        (cd "$BUNDLE_DIR" && run_with_proxy_fallback "$NODE_BIN" "$PNPM_CJS" install --prefer-offline 2>&1 | tail -5 | sed 's/^/  /')
+        (cd "$BUNDLE_DIR" && "$NODE_BIN" "$PNPM_CJS" build 2>&1 | tail -5 | sed 's/^/  /')
+      fi
+      ok "bundles/dsh-superagent 已就绪"
+    else
+      warn "拉取 DSH SuperAgent 插件失败，请检查网络或代理"
+    fi
+  fi
+fi
 
 # ---------- 3. shims ----------
 if [ "$MODE" != check ]; then
@@ -116,24 +248,26 @@ else
   no "config/config.json"
 fi
 if [ "$MODE" != check ] && [ -x "$NODE_BIN" ]; then
-  # Record what the toolchain actually is, so the UI and later upgrades can compare.
   NODE_V=$("$NODE_BIN" --version 2>/dev/null | tr -d '\n')
   DSH_V=$("$DSH_BIN" --version 2>/dev/null | tail -1 | tr -d '\n')
   PNPM_V=""
-  [ -f "$ROOT/toolchain/dsh/lib/node_modules/pnpm/bin/pnpm.cjs" ] && \
-    PNPM_V=$("$NODE_BIN" "$ROOT/toolchain/dsh/lib/node_modules/pnpm/bin/pnpm.cjs" --version 2>/dev/null | tr -d '\n')
+  [ -f "$PNPM_CJS" ] && PNPM_V=$("$NODE_BIN" "$PNPM_CJS" --version 2>/dev/null | tr -d '\n')
   GH_V=""
-  [ -x "$ROOT/toolchain/gh/bin/gh" ] && GH_V=$("$ROOT/toolchain/gh/bin/gh" --version 2>/dev/null | head -1 | awk '{print $3}')
+  [ -x "$GH_BIN" ] && GH_V=$("$GH_BIN" --version 2>/dev/null | head -1 | awk '{print $3}')
   "$NODE_BIN" -e '
     const { readFileSync, writeFileSync, existsSync } = require("node:fs")
-    const [file, node, dsh, pnpm, gh] = process.argv.slice(1)
+    const [file, node, dsh, pnpm, gh, saRepo] = process.argv.slice(1)
     const config = existsSync(file)
       ? JSON.parse(readFileSync(file, "utf8"))
       : { version: 1, port: 3090, dshHome: null, market: { indexes: ["https://cdn.jsdelivr.net/npm/dsh-plugin-catalog/index.json"] }, managedProfiles: [] }
     config.toolchain = { node: node || null, dsh: dsh || null, pnpm: pnpm || null, gh: gh || null }
+    config.updates = {
+      managerRepo: config.updates?.managerRepo ?? "yaolonga/dsh-superagent-manager",
+      superagentRepo: config.updates?.superagentRepo ?? (saRepo || "yaolonga/dsh-superagent-prototype"),
+    }
     config.updatedAt = new Date().toISOString()
     writeFileSync(file, JSON.stringify(config, null, 2) + "\n")
-  ' "$ROOT/config/config.json" "$NODE_V" "$DSH_V" "$PNPM_V" "$GH_V" 2>/dev/null \
+  ' "$ROOT/config/config.json" "$NODE_V" "$DSH_V" "$PNPM_V" "$GH_V" "$SUPERAGENT_REPO" 2>/dev/null \
     && ok "config.json 已记录工具链版本（node $NODE_V / dsh $DSH_V）"
 fi
 
@@ -141,19 +275,10 @@ for file in config/env.local config/models.patch.yml; do
   if [ -f "$ROOT/$file" ]; then ok "$file"; else no "$file（首次启动后按需创建）"; fi
 done
 
-# ---------- 5. plugin library ----------
-if [ "$MODE" = install ] && [ -x "$NODE_BIN" ] && [ -f "$PKG/scripts/seed-plugins.mjs" ]; then
-  say ""
-  say "== 预置插件库 =="
-  "$NODE_BIN" "$PKG/scripts/seed-plugins.mjs" --root "$ROOT" 2>&1 | sed 's/^/  /' || \
-    warn "插件预置未完成，可在「插件」页手动下载"
-fi
-
-# ---------- 6. summary ----------
+# ---------- 5. summary ----------
 say ""
 if [ "$MODE" = check ]; then
   say "检查完成。运行不带 --check 的同一命令进行安装。"
 else
-  say "完成。在宿主机直接启动："
-  say "  npm run build && npm start"
+  say "初始化完成！现在可以配置共享模型、机器人身份并在「插件」页按需下载插件。"
 fi

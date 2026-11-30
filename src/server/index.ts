@@ -24,6 +24,7 @@ import {
   validateSpec,
 } from './services/catalog.js'
 import { runChecks, runProfileChecks } from './services/checks.js'
+import { latestBootstrapJob, readBootstrapJob, startBootstrapJob } from './services/bootstrap.js'
 import {
   applySuperagentUpdate,
   checkUpdates,
@@ -232,6 +233,25 @@ const server = createServer(async (req, res) => {
     }
     if (req.method === 'POST' && url.pathname === '/api/updates/superagent/rollback') {
       json(res, 200, await rollbackSuperagent())
+      return
+    }
+    if (req.method === 'POST' && url.pathname === '/api/bootstrap/init') {
+      const input = await readBody(req)
+      json(res, 200, startBootstrapJob({ withLark: Boolean(input.withLark) }))
+      return
+    }
+    if (req.method === 'GET' && url.pathname === '/api/bootstrap/latest') {
+      json(res, 200, { job: latestBootstrapJob() })
+      return
+    }
+    const bootJob = /^\/api\/bootstrap\/jobs\/([a-f0-9]+)$/.exec(url.pathname)
+    if (bootJob && req.method === 'GET') {
+      const job = readBootstrapJob(bootJob[1])
+      if (!job) {
+        json(res, 404, { error: '初始化任务不存在' })
+        return
+      }
+      json(res, 200, job)
       return
     }
 

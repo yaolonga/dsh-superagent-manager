@@ -134,43 +134,36 @@ Track releases and collapsible changelogs for both `dsh-superagent-manager` and 
 
 ## Quick Start
 
-### 1. Clone the Repository
+> On Windows, just make sure WSL2 is installed (`wsl --install -d Ubuntu-22.04` in an elevated PowerShell). No manual toolchain commands inside WSL are required.
+
+### 1. Clone, Build, and Start on the Host Machine
+
+Run in your **host terminal** (Windows PowerShell, macOS, or Linux):
 
 ```bash
 git clone https://github.com/yaolonga/dsh-superagent-manager.git
 cd dsh-superagent-manager
-```
-
-### 2. Initialize the Linux / WSL2 Runtime Root
-
-On Windows, first install WSL2 (`wsl --install -d Ubuntu-22.04`) if needed, then run the following **inside WSL2** (Linux/macOS users run directly in a local terminal):
-
-```bash
-# Install system prerequisites (Ubuntu / Debian)
-sudo apt-get update && sudo apt-get install -y python3 git curl xz-utils
-
-# Create runtime layout, install isolated Node & DSH CLI, generate shims, seed plugins
-bash scripts/init.sh
-
-# (Optional) Install Feishu CLI if you plan to use Feishu sources
-~/.dsh-superagent-manager/toolchain/node/bin/npm install --global \
-  --prefix ~/.dsh-superagent-manager/toolchain/lark @larksuite/cli
-
-# Re-generate shims after adding optional CLI tools
-bash scripts/gen-shims.sh --root ~/.dsh-superagent-manager
-```
-
-### 3. Build and Start the Web Console
-
-Run on your **host machine** (Windows PowerShell, macOS, or Linux):
-
-```bash
 npm install
 npm run build
 npm start
 ```
 
-Open the printed authenticated URL (`http://127.0.0.1:3090/?token=...`) in your browser and follow **Environment -> Setup Guide** to configure your shared model provider, GitHub/Feishu bot identities, and first profile.
+The server prints an authenticated local URL (`http://127.0.0.1:3090/?token=...`).
+
+### 2. One-Click Environment Initialization in the Web UI
+
+Open the URL in your browser, go to **Environment -> Setup Guide**, and click **Initialize Runtime Environment** (optionally check Feishu CLI):
+
+- Automatically creates the `~/.dsh-superagent-manager` runtime layout
+- Installs isolated Node, `DSH CLI`, `GitHub CLI` (reusing system `gh` if present), and optional Feishu CLI
+- Clones and builds the DSH SuperAgent plugin, generates all shims, and seeds the plugin library
+- Streams live logs in the browser and is fully idempotent
+
+> If a minimal Linux/WSL image lacks system `python3` / `git` / `curl`, run `sudo apt-get update && sudo apt-get install -y python3 git curl xz-utils` once and retry.
+
+### 3. Configure Models & Bot Identities, Then Create Profiles
+
+Follow the Setup Guide checklist to configure your shared model provider, authenticate the GitHub / Feishu bot identities, and click **+ New profile** to spin up your first project.
 
 ### CLI Options
 

@@ -134,37 +134,15 @@
 
 ## 快速开始
 
-### 1. 克隆仓库
+> Windows 用户仅需提前确保系统已安装 WSL2（若未安装，在管理员 PowerShell 运行 `wsl --install -d Ubuntu-22.04` 即可），无需手动在 WSL 里执行复杂安装命令。
 
-```bash
-git clone https://github.com/yaolonga/dsh-superagent-manager.git
-cd dsh-superagent-manager
-```
-
-### 2. 初始化 Linux / WSL2 运行根目录
-
-Windows 用户若未安装 WSL2，请先在管理员 PowerShell 中运行 `wsl --install -d Ubuntu-22.04`。随后在 **WSL2 终端**内执行（Linux / macOS 用户直接在本机终端执行）：
-
-```bash
-# 安装基础系统依赖（Ubuntu / Debian）
-sudo apt-get update && sudo apt-get install -y python3 git curl xz-utils
-
-# 创建运行根骨架、安装内置 Node 与 DSH CLI、生成 shim、预置插件库
-bash scripts/init.sh
-
-# （可选）如需使用飞书来源，安装飞书 CLI
-~/.dsh-superagent-manager/toolchain/node/bin/npm install --global \
-  --prefix ~/.dsh-superagent-manager/toolchain/lark @larksuite/cli
-
-# 补装外部工具后重新生成一次 shim
-bash scripts/gen-shims.sh --root ~/.dsh-superagent-manager
-```
-
-### 3. 构建并启动管理台
+### 1. 克隆并启动管理台
 
 在**宿主机终端**（Windows PowerShell / macOS / Linux）运行：
 
 ```bash
+git clone https://github.com/yaolonga/dsh-superagent-manager.git
+cd dsh-superagent-manager
 npm install
 npm run build
 npm start
@@ -176,7 +154,23 @@ npm start
 dsh-superagent-manager: http://127.0.0.1:3090/?token=<你的 token>
 ```
 
-在浏览器中打开该地址，进入「环境 → 安装引导」即可按清单完成共享模型、GitHub / 飞书机器人身份与首个 profile 的创建。
+### 2. 在 Web 界面一键初始化环境
+
+打开浏览器链接，进入 **「环境 → 安装引导」**，点击 **「一键初始化运行环境」**（可勾选同时安装飞书 CLI）：
+
+- 自动创建 `~/.dsh-superagent-manager` 运行目录骨架
+- 自动安装内置 Node、`DSH CLI`、`GitHub CLI`（若系统已有则自动复用）与可选的飞书 CLI
+- 自动拉取并构建 DSH SuperAgent 插件、生成全部命令垫片并预置插件库
+- 全程实时展示安装日志，操作幂等可重复执行
+
+> 若 Linux / WSL 精简镜像缺少系统基础命令 `python3` / `git` / `curl`，初始化日志会给出提示，在终端执行一次 `sudo apt-get update && sudo apt-get install -y python3 git curl xz-utils` 后重试即可。
+
+### 3. 配置身份与模型，创建项目 Profile
+
+按「安装引导」页清单依次完成：
+1. 在 **「共享模型」** 添加 Provider 并填写 API Key；
+2. 在 **「机器人身份」** 授权登录 GitHub 机器人（如需飞书再配置飞书机器人）；
+3. 点击左侧 **「+ 新建 profile」** 为你的项目一键创建并启动 SuperAgent。
 
 ### CLI 参数
 

@@ -303,3 +303,13 @@ export interface SuperagentApplyResult {
   runningProfiles: string[]
   error?: string
 }
+
+export interface BootstrapJobState {
+  id: string
+  status: 'running' | 'done' | 'failed'
+  withLark: boolean
+  startedAt: string
+  endedAt: string | null
+  exitCode: number | string | null
+  log: string
+}

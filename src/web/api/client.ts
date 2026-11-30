@@ -1,4 +1,5 @@
 import type {
+  BootstrapJobState,
   CatalogResponse,
   CreateJobState,
   DeviceFlowState,
@@ -161,6 +162,13 @@ export const client = {
       method: 'POST',
       body: JSON.stringify({}),
     }),
+  startBootstrap: (withLark = false) =>
+    api<BootstrapJobState>('/api/bootstrap/init', {
+      method: 'POST',
+      body: JSON.stringify({ withLark }),
+    }),
+  readBootstrapJob: (id: string) => api<BootstrapJobState>(`/api/bootstrap/jobs/${id}`),
+  latestBootstrapJob: () => api<{ job: BootstrapJobState | null }>('/api/bootstrap/latest'),
 }
 
 export async function copyToClipboard(text: string): Promise<boolean> {
