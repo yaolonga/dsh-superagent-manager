@@ -456,7 +456,7 @@ button.danger:hover:not(:disabled) {
   background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 9%, var(--dsw-alias-bg-layer-1));
   border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 60%, transparent);
 }
-input,
+input:not([type="checkbox"]):not([type="radio"]),
 select {
   height: 32px;
   padding: 0 11px;
@@ -470,11 +470,52 @@ select {
   transition: border-color var(--ds-transition-duration-fast) var(--ds-ease-in-out), box-shadow
     var(--ds-transition-duration-fast) var(--ds-ease-in-out);
 }
-input:focus,
+input:not([type="checkbox"]):not([type="radio"]):focus,
 select:focus {
   outline: none;
-  border-color: var(--dsw-alias-state-business-primary);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, transparent);
+  border-color: var(--dsw-alias-label-primary);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--dsw-alias-label-primary) 14%, transparent);
+}
+input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 16px;
+  height: 16px;
+  min-width: 16px;
+  padding: 0;
+  margin: 0;
+  flex: none;
+  display: inline-grid;
+  place-content: center;
+  border-radius: 4px;
+  border: 1.5px solid var(--dsw-alias-border-l4, var(--dsw-alias-border-l3));
+  background: var(--dsw-alias-bg-layer-1);
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+input[type="checkbox"]::after {
+  content: '';
+  width: 9px;
+  height: 5px;
+  border-left: 2px solid var(--dsw-alias-bg-base);
+  border-bottom: 2px solid var(--dsw-alias-bg-base);
+  transform: rotate(-45deg) translate(0.5px, -0.5px) scale(0);
+  transition: transform 0.12s ease;
+}
+input[type="checkbox"]:checked {
+  background: var(--dsw-alias-label-primary);
+  border-color: var(--dsw-alias-label-primary);
+}
+input[type="checkbox"]:checked::after {
+  transform: rotate(-45deg) translate(0.5px, -0.5px) scale(1);
+}
+input[type="checkbox"]:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--dsw-alias-label-primary) 16%, transparent);
+}
+input[type="checkbox"]:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 .field label {
   display: block;
@@ -856,9 +897,8 @@ pre {
   cursor: default;
 }
 .plugin-row input[type="checkbox"] {
-  width: 15px;
-  height: 15px;
-  accent-color: var(--dsw-alias-state-business-primary);
+  width: 16px;
+  height: 16px;
   flex: none;
 }
 .plugin-row .pname {
