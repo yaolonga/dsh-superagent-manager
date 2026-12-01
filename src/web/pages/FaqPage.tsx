@@ -70,7 +70,31 @@ export function FaqPage({ onToast }: FaqPageProps) {
 
       <div className="card">
         <div className="card-head">
-          <h2>2 · 为什么每个 Profile 都固定监听 127.0.0.1，不能直接绑定局域网 IP？</h2>
+          <h2>2 · 飞书来源状态显示 error（Feishu event consumer exited (2)）怎么办？</h2>
+          <span className="spacer" />
+          <span className="tag warn">高频问题</span>
+        </div>
+        <p className="muted" style={{ margin: '0 0 10px', lineHeight: 1.7 }}>
+          <b>原因：</b>飞书事件长连接（<code>lark-cli event consume</code>）为防止消息重复投递，<b>同一个飞书应用（App ID）全局只允许 1 个事件总线长连接在线</b>（报错{' '}
+          <code>another event bus is already connected to this app (online_instance_cnt=1)</code>）。当本机与云服务器（或同一台机器的多个非共享总线进程）同时使用同一个飞书应用时，后启动的一方会被拒绝并以退出码{' '}
+          <code>2</code> 退出。
+        </p>
+        <p style={{ margin: '0 0 8px', fontWeight: 500 }}>解决方法（二选一）：</p>
+        <ul style={{ margin: 0, paddingLeft: 20, lineHeight: 1.8 }}>
+          <li>
+            <b>仅在一台机器运行该应用：</b>停止另一台设备上占用同一飞书应用的 profile 或 <code>lark-cli event</code>{' '}
+            进程，等待约数十秒飞书侧释放旧连接后，在当前设备上点击「重启服务」即可恢复为 <code>ready</code>。
+          </li>
+          <li>
+            <b>多台机器同时运行：</b>在飞书开放平台为不同服务器分别创建独立的飞书自建应用（独立的 App ID / App Secret），在左侧{' '}
+            <a href="#/g/identity">机器人身份</a> 中填入新应用凭据即可互不抢占连接。
+          </li>
+        </ul>
+      </div>
+
+      <div className="card">
+        <div className="card-head">
+          <h2>3 · 为什么每个 Profile 都固定监听 127.0.0.1，不能直接绑定局域网 IP？</h2>
         </div>
         <ul style={{ margin: 0, paddingLeft: 20, lineHeight: 1.8 }}>
           <li>
@@ -90,7 +114,7 @@ export function FaqPage({ onToast }: FaqPageProps) {
 
       <div className="card">
         <div className="card-head">
-          <h2>3 · 面板顶栏的「反代」开关什么时候开启或关闭？</h2>
+          <h2>4 · 面板顶栏的「反代」开关什么时候开启或关闭？</h2>
         </div>
         <ul style={{ margin: 0, paddingLeft: 20, lineHeight: 1.8 }}>
           <li>
@@ -104,7 +128,7 @@ export function FaqPage({ onToast }: FaqPageProps) {
 
       <div className="card">
         <div className="card-head">
-          <h2>4 · 插件市场加载失败或 GitHub 访问超时怎么办？</h2>
+          <h2>5 · 插件市场加载失败或 GitHub 访问超时怎么办？</h2>
         </div>
         <p className="muted" style={{ margin: 0, lineHeight: 1.75 }}>
           请前往左侧 <a href="#/g/doctor">环境</a> 页面配置网络代理并点击测试连通性。保存后，一键初始化、插件市场索引与下载、版本更新检查以及{' '}
@@ -114,7 +138,7 @@ export function FaqPage({ onToast }: FaqPageProps) {
 
       <div className="card">
         <div className="card-head">
-          <h2>5 · 修改模型、同步插件或更新版本后为什么没有立刻生效？</h2>
+          <h2>6 · 修改模型、同步插件或更新版本后为什么没有立刻生效？</h2>
         </div>
         <p className="muted" style={{ margin: 0, lineHeight: 1.75 }}>
           为避免中断正在执行中的任务，Manager <b>不会自动重启</b>正在运行的 profile。配置变更后顶部会出现「待重启生效」提示条，确认任务空闲后手动点击对应 profile 的「重启服务」即可生效。
