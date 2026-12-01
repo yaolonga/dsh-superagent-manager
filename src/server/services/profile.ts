@@ -20,7 +20,6 @@ import {
   readProject,
 } from '../infra/dsh-client.js'
 import {
-  HOST,
   isPortListening,
   LOGS,
   MODELS,
@@ -33,7 +32,6 @@ import {
   run,
   runStreaming,
 } from '../infra/exec.js'
-import { closePanelProxy, ensurePanelProxy, resolveProxyBindIp } from '../infra/panel-proxy.js'
 import {
   IS_WIN_HOST,
   rtExists,
@@ -74,21 +72,17 @@ export function writeDefaultModel(provider: string, model: string): void {
   rtWriteText(MODELS, next)
 }
 
-export async function detail(name: string, panelHost = '127.0.0.1'): Promise<ProfileDetailResponse> {
+export async function detail(name: string, _panelHost = '127.0.0.1'): Promise<ProfileDetailResponse> {
   const overlay = readOverlay(name)
   const project = readProject(name)
   const pkg = readProfilePackage(name)
   const client = overlay.port ? await management(overlay.port).catch(() => undefined) : undefined
-  if (overlay.port && client) {
-    const proxyIp = resolveProxyBindIp(panelHost, HOST)
-    if (proxyIp) await ensurePanelProxy(overlay.port, proxyIp)
-  }
   const result: ProfileDetailResponse = {
     name,
     alias: project.alias ?? null,
     port: overlay.port,
     feishu: overlay.feishu === true,
-    panelUrl: client ? `http://${panelHost}:${overlay.port}/?token=${client.token}` : null,
+    panelUrl: client ? `/panel/${encodeURIComponent(name)}/?token=${client.token}` : null,
     repo: project.repo ?? null,
     branch: project.branch ?? null,
     allow: project.allow ?? null,
@@ -469,12 +463,11 @@ export async function sourceConflicts(): Promise<ScopeConflict[]> {
   return out
 }
 
-export async function overview(panelHost = '127.0.0.1'): Promise<OverviewResponse> {
+export async function overview(_panelHost = '127.0.0.1'): Promise<OverviewResponse> {
   const names = listDir(PROFILES)
     .filter(entry => entry.isDirectory())
     .map(entry => entry.name)
     .sort()
-  const proxyIp = resolveProxyBindIp(panelHost, HOST)
   const profiles = await Promise.all(
     names.map(async name => {
       const overlay = readOverlay(name)
@@ -482,15 +475,12 @@ export async function overview(panelHost = '127.0.0.1'): Promise<OverviewRespons
       const pkg = readProfilePackage(name)
       const found = panelToken(overlay.port)
       const orphan = !rtExists(posix.join(PROJECTS, name, 'project.json'))
-      if (proxyIp && overlay.port && found && !orphan) {
-        await ensurePanelProxy(overlay.port, proxyIp)
-      }
       return {
         name,
         alias: project.alias ?? null,
         orphan,
         port: overlay.port,
-        panelUrl: found ? `http://${panelHost}:${overlay.port}/?token=${found.token}` : null,
+        panelUrl: found ? `/panel/${encodeURIComponent(name)}/?token=${found.token}` : null,
         feishu: overlay.feishu === true,
         repo: project.repo ?? null,
         branch: project.branch ?? null,
@@ -776,8 +766,6 @@ export async function serviceAction(name: string, action: string) {
   if (!overlay.port) throw new Error('这台设备的 machine 覆盖层里没有端口')
   if (action === 'start' || action === 'restart') {
     syncOverlayBindHost(name)
-  } else if (action === 'stop') {
-    closePanelProxy(overlay.port)
   }
   const startedAt = Date.now()
   const result = await run(
@@ -793,16 +781,7 @@ export async function serviceAction(name: string, action: string) {
     6 * 60_000,
   )
   const output = (result.stdout || result.stderr).slice(-4000)
-  const ensureProxyIfRemote = async () => {
-    if (action === 'start' || action === 'restart') {
-      const proxyIp = resolveProxyBindIp(HOST, HOST)
-      if (proxyIp && overlay.port) await ensurePanelProxy(overlay.port, proxyIp)
-    }
-  }
-  if (result.ok) {
-    await ensureProxyIfRemote()
-    return { action, ok: true, output }
-  }
+  if (result.ok) return { action, ok: true, output }
 
   if (action === 'start' || action === 'restart') {
     const fatal = readLatestStartupError(name, startedAt)
@@ -823,7 +802,6 @@ export async function serviceAction(name: string, action: string) {
     state = await health(overlay.port)
   }
   if (desired.includes(state.state)) {
-    await ensureProxyIfRemote()
     return { action, ok: true, output, verified: true, state: state.state }
   }
   const latestErr = action === 'stop' ? null : readLatestStartupError(name, startedAt)

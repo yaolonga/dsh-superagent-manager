@@ -5,7 +5,7 @@ import { networkInterfaces } from 'node:os'
 import { dirname, extname, join, posix, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { listDir, readOverlay, readProject } from './infra/dsh-client.js'
-import { closeAllPanelProxies } from './infra/panel-proxy.js'
+import { parsePanelRoute, proxyPanelHttp, proxyPanelUpgrade } from './infra/panel-proxy.js'
 import {
   HOST,
   LOGS,
@@ -201,6 +201,33 @@ const server = createServer(async (req, res) => {
         res.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' })
         res.end(`missing web build in ${WEB_DIR}\n`)
       }
+      return
+    }
+
+    if (url.pathname.startsWith('/panel/')) {
+      if (!authed(req)) {
+        res.writeHead(401, { 'content-type': 'text/plain; charset=utf-8' })
+        res.end('unauthorized\n')
+        return
+      }
+      const parsed = parsePanelRoute(req.url ?? '/')
+      if (!parsed) {
+        res.writeHead(404)
+        res.end('invalid panel path\n')
+        return
+      }
+      if (parsed.needsSlashRedirect && parsed.redirectLocation) {
+        res.writeHead(302, { location: parsed.redirectLocation })
+        res.end()
+        return
+      }
+      const overlay = readOverlay(parsed.profile)
+      if (!overlay.port) {
+        res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' })
+        res.end(`profile ${parsed.profile} has no configured port\n`)
+        return
+      }
+      proxyPanelHttp(req, res, overlay.port, parsed.prefix, parsed.upstreamPath)
       return
     }
 
@@ -569,18 +596,33 @@ const server = createServer(async (req, res) => {
   }
 })
 
+server.on('upgrade', (req, socket, head) => {
+  if (!authed(req)) {
+    socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n')
+    socket.destroy()
+    return
+  }
+  const parsed = parsePanelRoute(req.url ?? '/')
+  if (!parsed) {
+    socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n')
+    socket.destroy()
+    return
+  }
+  const overlay = readOverlay(parsed.profile)
+  if (!overlay.port) {
+    socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n')
+    socket.destroy()
+    return
+  }
+  proxyPanelUpgrade(req, socket, head, overlay.port, parsed.upstreamPath)
+})
+
 process.on('unhandledRejection', (reason) => {
   console.error('[unhandledRejection]', reason instanceof Error ? reason.stack : reason)
 })
 process.on('uncaughtException', (error) => {
   console.error('[uncaughtException]', error instanceof Error ? error.stack : error)
 })
-for (const sig of ['SIGINT', 'SIGTERM'] as const) {
-  process.on(sig, () => {
-    closeAllPanelProxies()
-    server.close(() => process.exit(0))
-  })
-}
 
 server.listen(PORT, HOST, () => {
   const localHost = HOST === '0.0.0.0' || HOST === '::' ? '127.0.0.1' : HOST
