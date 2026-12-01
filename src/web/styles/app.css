@@ -1388,3 +1388,110 @@ tr.row-busy {
   user-select: none;
   opacity: 0.42;
 }
+
+.panel-view {
+  display: flex;
+  flex-direction: column;
+  height: calc(100vh - 78px);
+  gap: 8px;
+}
+.panel-view .frame {
+  flex: 1;
+  height: auto;
+  min-height: 0;
+}
+.panel-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  padding: 8px 12px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-layer-1);
+  font-size: 12.5px;
+}
+.panel-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px 4px 6px;
+  border: 1px solid var(--dsw-alias-border-l3);
+  border-radius: 999px;
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-text-primary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.panel-switch:hover {
+  border-color: var(--dsw-alias-border-l4);
+}
+.panel-switch-track {
+  position: relative;
+  width: 30px;
+  height: 17px;
+  border-radius: 999px;
+  background: var(--dsw-alias-border-l4);
+  transition: background 0.16s ease;
+  flex-shrink: 0;
+}
+.panel-switch.on .panel-switch-track {
+  background: var(--dsw-alias-text-primary);
+}
+.panel-switch-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: var(--dsw-alias-bg-base);
+  transition: transform 0.16s ease;
+}
+.panel-switch.on .panel-switch-thumb {
+  transform: translateX(13px);
+}
+.panel-addr {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--dsw-alias-text-secondary);
+}
+.panel-addr.active {
+  color: var(--dsw-alias-text-primary);
+}
+.panel-addr.dim {
+  opacity: 0.55;
+}
+.panel-addr-tag {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--dsw-alias-border-l3);
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-text-secondary);
+  white-space: nowrap;
+}
+.panel-addr.active .panel-addr-tag {
+  border-color: var(--dsw-alias-text-primary);
+  color: var(--dsw-alias-text-primary);
+  font-weight: 600;
+}
+.panel-addr a {
+  color: inherit;
+  text-decoration: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.panel-addr a:hover {
+  text-decoration: underline;
+}
+.panel-addr code {
+  font-size: 12px;
+  background: transparent;
+  padding: 0;
+  border: none;
+}

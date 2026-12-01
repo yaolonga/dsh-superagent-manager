@@ -33,6 +33,11 @@ export async function api<T = any>(path: string, options?: RequestInit): Promise
 
 export const client = {
   overview: () => api<OverviewResponse>('/api/overview'),
+  setPanelProxy: (enabled: boolean) =>
+    api<{ ok: boolean; enabled: boolean }>('/api/panel-proxy', {
+      method: 'POST',
+      body: JSON.stringify({ enabled }),
+    }),
   catalog: () => api<CatalogResponse>('/api/catalog'),
   conflicts: () => api<{ conflicts: ScopeConflict[] }>('/api/conflicts'),
   doctor: () => api<DoctorResponse>('/api/doctor'),

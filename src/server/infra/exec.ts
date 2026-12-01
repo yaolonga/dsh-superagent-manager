@@ -173,6 +173,27 @@ export function gatewayProxy(): string | undefined {
   }
 }
 
+export function getPanelProxyEnabled(): boolean {
+  const cfg = rtReadJson<any>(PATHS.configFile)
+  if (typeof cfg?.panelProxyEnabled === 'boolean') return cfg.panelProxyEnabled
+  return true
+}
+
+export function setPanelProxyEnabled(enabled: boolean): boolean {
+  const next = Boolean(enabled)
+  const cfg = rtReadJson<any>(PATHS.configFile) ?? {
+    version: 1,
+    port: 3090,
+    dshHome: null,
+    market: { indexes: ['https://cdn.jsdelivr.net/npm/dsh-plugin-catalog/index.json'] },
+    managedProfiles: [],
+  }
+  cfg.panelProxyEnabled = next
+  cfg.updatedAt = new Date().toISOString()
+  rtWriteText(PATHS.configFile, `${JSON.stringify(cfg, null, 2)}\n`)
+  return next
+}
+
 export function getProxyConfig(): {
   url: string
   noProxy: string

@@ -20,6 +20,7 @@ import {
   readProject,
 } from '../infra/dsh-client.js'
 import {
+  getPanelProxyEnabled,
   isPortListening,
   LOGS,
   MODELS,
@@ -83,6 +84,7 @@ export async function detail(name: string, _panelHost = '127.0.0.1'): Promise<Pr
     port: overlay.port,
     feishu: overlay.feishu === true,
     panelUrl: client ? `/panel/${encodeURIComponent(name)}/?token=${client.token}` : null,
+    directPanelUrl: client && overlay.port ? `http://127.0.0.1:${overlay.port}/?token=${client.token}` : null,
     repo: project.repo ?? null,
     branch: project.branch ?? null,
     allow: project.allow ?? null,
@@ -481,6 +483,7 @@ export async function overview(_panelHost = '127.0.0.1'): Promise<OverviewRespon
         orphan,
         port: overlay.port,
         panelUrl: found ? `/panel/${encodeURIComponent(name)}/?token=${found.token}` : null,
+        directPanelUrl: found && overlay.port ? `http://127.0.0.1:${overlay.port}/?token=${found.token}` : null,
         feishu: overlay.feishu === true,
         repo: project.repo ?? null,
         branch: project.branch ?? null,
@@ -498,6 +501,7 @@ export async function overview(_panelHost = '127.0.0.1'): Promise<OverviewRespon
   return {
     runtime: RUNTIME,
     port: PORT,
+    panelProxyEnabled: getPanelProxyEnabled(),
     models: readModels(),
     profiles,
   }

@@ -13,8 +13,10 @@ import {
   PROJECTS,
   RUNTIME,
   TOKEN,
+  getPanelProxyEnabled,
   getProxyConfig,
   saveProxyConfig,
+  setPanelProxyEnabled,
   testProxyConnection,
 } from './infra/exec.js'
 import { rtReadText, rtStat, rtWriteText } from './infra/runtime.js'
@@ -210,6 +212,11 @@ const server = createServer(async (req, res) => {
         res.end('unauthorized\n')
         return
       }
+      if (!getPanelProxyEnabled()) {
+        res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' })
+        res.end('panel reverse proxy is disabled\n')
+        return
+      }
       const parsed = parsePanelRoute(req.url ?? '/')
       if (!parsed) {
         res.writeHead(404)
@@ -251,6 +258,11 @@ const server = createServer(async (req, res) => {
     /* ---------- System & Overview ---------- */
     if (req.method === 'GET' && url.pathname === '/api/overview') {
       json(res, 200, await overview(requestHostname(req)))
+      return
+    }
+    if (req.method === 'POST' && url.pathname === '/api/panel-proxy') {
+      const input = await readBody(req)
+      json(res, 200, { ok: true, enabled: setPanelProxyEnabled(Boolean(input.enabled)) })
       return
     }
     if (req.method === 'GET' && url.pathname === '/api/conflicts') {
@@ -599,6 +611,11 @@ const server = createServer(async (req, res) => {
 server.on('upgrade', (req, socket, head) => {
   if (!authed(req)) {
     socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n')
+    socket.destroy()
+    return
+  }
+  if (!getPanelProxyEnabled()) {
+    socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
     socket.destroy()
     return
   }

@@ -23,6 +23,7 @@ export interface ProfileSummary {
   orphan: boolean
   port?: number
   panelUrl: string | null
+  directPanelUrl?: string | null
   feishu: boolean
   repo: string | null
   branch: string | null
@@ -43,6 +44,7 @@ export interface SharedModelsInfo {
 export interface OverviewResponse {
   runtime: string
   port: number
+  panelProxyEnabled?: boolean
   bindHosts?: string[]
   models: SharedModelsInfo
   profiles: ProfileSummary[]
@@ -215,6 +217,7 @@ export interface ProfileDetailResponse {
   port?: number
   feishu: boolean
   panelUrl: string | null
+  directPanelUrl?: string | null
   repo: string | null
   branch: string | null
   allow: string | null
