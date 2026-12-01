@@ -10,6 +10,31 @@ interface IdentityPageProps {
   onMarkPendingRestart: (names: string[], reason: string) => void
 }
 
+const FEISHU_BATCH_SCOPES_JSON = JSON.stringify(
+  {
+    scopes: {
+      tenant: [
+        'im:message:readonly',
+        'im:message.group_msg',
+        'im:message:send_as_bot',
+        'im:chat:readonly',
+        'im:resource',
+      ],
+      user: [],
+    },
+  },
+  null,
+  2,
+)
+
+const FEISHU_SCOPE_LIST = [
+  { scope: 'im:message:readonly', why: '读群历史、批量取消息、线程消息（补收依赖）' },
+  { scope: 'im:message.group_msg', why: '读群里其他人的消息，不只是发给机器人的' },
+  { scope: 'im:message:send_as_bot', why: '以机器人身份回复' },
+  { scope: 'im:chat:readonly', why: '列群、读群信息与成员' },
+  { scope: 'im:resource', why: '下载消息里的图片和文件' },
+]
+
 export function IdentityPage({
   identities,
   overview,
@@ -29,7 +54,7 @@ export function IdentityPage({
   const fsTimer = useRef<number | null>(null)
 
   useEffect(() => {
-    if (identities?.feishu.appId && !fsAppId) setFsAppId(identities.feishu.appId)
+    if (identities?.feishu.appId) setFsAppId(identities.feishu.appId)
   }, [identities?.feishu.appId])
 
   useEffect(() => {
@@ -149,9 +174,11 @@ export function IdentityPage({
           )
           if (res.status === 'done') {
             onMarkPendingRestart(feishuProfileNames, '飞书凭证已更新')
-            onToast('飞书机器人已就绪；请重启已启用飞书的 profile 使新凭证生效')
+            onToast('飞书机器人已就绪；请按下方指引在飞书后台开通权限并拉群')
             setFsFlow(null)
-            onIdentityUpdated(await client.identity(true))
+            const fresh = await client.identity(true)
+            onIdentityUpdated(fresh)
+            if (fresh.feishu.appId) setFsAppId(fresh.feishu.appId)
             return
           }
           if (res.status === 'error') {
@@ -174,13 +201,21 @@ export function IdentityPage({
   const runProbe = async () => {
     setBusy('fs-probe')
     try {
-      setProbe(await client.feishuProbe())
+      const res = await client.feishuProbe()
+      setProbe(res)
+      if (res.appId) setFsAppId(res.appId)
     } catch (error: any) {
       onToast(error.message, true)
     } finally {
       setBusy(null)
     }
   }
+
+  const activeFeishuAppId = /^cli_[A-Za-z0-9]+$/.test((probe?.appId || feishu.appId || fsAppId || '').trim())
+    ? (probe?.appId || feishu.appId || fsAppId || '').trim()
+    : ''
+  const feishuAppUrl = (sub: string) =>
+    activeFeishuAppId ? `https://open.feishu.cn/app/${activeFeishuAppId}/${sub}` : 'https://open.feishu.cn/app'
 
   return (
     <>
@@ -353,7 +388,7 @@ export function IdentityPage({
         </div>
 
         <div className="hint" style={{ marginTop: 8 }}>
-          「浏览器授权」只会创建新应用并拿到凭证，不会授予读消息权限——飞书权限需在开放平台「权限管理」勾选、发布版本并由管理员审批。
+          「浏览器授权」仅创建新应用并写入凭证（<code>lark-cli</code> 不支持静默开通敏感权限），请按下方<b>四步配置指引</b>在飞书开放平台完成权限、长连接、发布与拉群。
         </div>
 
         {probe ? (
@@ -363,18 +398,34 @@ export function IdentityPage({
               <span className="title">应用凭证</span>
               <span className="detail">{probe.appId ? `appId ${probe.appId}` : (probe.error ?? '')}</span>
             </div>
-            <div className={`check ${probe.botOk ? 'ok' : 'fail'}`}>
-              <span className={`dot ${probe.botOk ? 'ok' : 'fail'}`} />
+            <div className={`check ${!probe.botOk ? 'fail' : probe.chats ? 'ok' : 'warn'}`}>
+              <span className={`dot ${!probe.botOk ? 'fail' : probe.chats ? 'ok' : 'warn'}`} />
               <span className="title">列出机器人已加入的群</span>
-              <span className="detail">{probe.chats ? `${probe.chats} 个群` : (probe.error ?? '')}</span>
+              <span className="detail">
+                {!probe.botOk
+                  ? (probe.error ?? '')
+                  : probe.chats
+                    ? `${probe.chats} 个群`
+                    : '0 个群（请先把机器人拉入目标飞书群）'}
+              </span>
             </div>
-            <div className={`check ${probe.historyOk ? 'ok' : 'fail'}`}>
-              <span className={`dot ${probe.historyOk ? 'ok' : 'fail'}`} />
+            <div
+              className={`check ${
+                probe.historyOk === true ? 'ok' : probe.historyOk === null ? 'warn' : 'fail'
+              }`}
+            >
+              <span
+                className={`dot ${
+                  probe.historyOk === true ? 'ok' : probe.historyOk === null ? 'warn' : 'fail'
+                }`}
+              />
               <span className="title">读取群历史（补收依赖）</span>
               <span className="detail">
-                {probe.historyOk
+                {probe.historyOk === true
                   ? '可以读取'
-                  : `${probe.code ? `错误 ${probe.code}：` : ''}${probe.error ?? '不可用'}`}
+                  : probe.historyOk === null
+                    ? '待检测：先把机器人拉入飞书群后再点「检查能力」'
+                    : `${probe.code ? `错误 ${probe.code}：` : ''}${probe.error ?? '不可用'}`}
               </span>
             </div>
             {probe.hint ? (
@@ -382,43 +433,130 @@ export function IdentityPage({
                 {probe.hint}
               </p>
             ) : null}
-            {!probe.ok && (probe.requiredScopes?.length || probe.requiredEvents?.length) ? (
-              <div className="scope-box">
-                <div className="row">
-                  <b>飞书开放平台所需权限与事件</b>
-                  <span style={{ flex: 1 }} />
-                  <button
-                    type="button"
-                    className="sm"
-                    onClick={async () => {
-                      await copyToClipboard((probe.requiredScopes ?? []).map((s) => s.scope).join('\n'))
-                      onToast('已复制权限清单')
-                    }}
-                  >
-                    复制全部权限名
-                  </button>
-                </div>
-                {probe.requiredScopes?.length ? (
-                  <ul>
-                    {probe.requiredScopes.map((s) => (
-                      <li key={s.scope}>
-                        <code>{s.scope}</code> — <span className="muted">{s.why}</span>
-                      </li>
-                    ))}
-                  </ul>
-                ) : null}
-                {probe.requiredEvents?.length ? (
-                  <div className="muted" style={{ marginTop: 6 }}>
-                    事件订阅（长连接）：
-                    {probe.requiredEvents.map((e) => (
-                      <code key={e}>{e}</code>
-                    ))}
-                  </div>
-                ) : null}
-              </div>
-            ) : null}
           </div>
         ) : null}
+
+        <details open={!probe || probe.historyOk !== true} className="scope-box" style={{ marginTop: 12 }}>
+          <summary style={{ cursor: 'pointer', fontWeight: 600, userSelect: 'none' }}>
+            飞书新建应用必做 4 步配置指引
+            {activeFeishuAppId ? (
+              <span className="muted" style={{ fontWeight: 400, marginLeft: 8, fontSize: 12 }}>
+                当前应用：<code>{activeFeishuAppId}</code>
+              </span>
+            ) : null}
+          </summary>
+
+          <ol style={{ margin: '10px 0 0', paddingLeft: 20, lineHeight: 1.85 }}>
+            <li style={{ marginBottom: 10 }}>
+              <b>第 1 步：批量开通应用权限</b>
+              <div className="row" style={{ margin: '6px 0', gap: 8 }}>
+                <button
+                  type="button"
+                  className="sm primary"
+                  onClick={async () => {
+                    await copyToClipboard(FEISHU_BATCH_SCOPES_JSON)
+                    onToast('已复制批量导入 JSON，去飞书后台点「批量导入/导出权限」粘贴即可')
+                  }}
+                >
+                  复制批量导入权限 JSON
+                </button>
+                <a
+                  className="btn sm"
+                  href={feishuAppUrl('auth')}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  打开飞书权限管理页 ↗
+                </a>
+                <button
+                  type="button"
+                  className="sm"
+                  onClick={async () => {
+                    await copyToClipboard(FEISHU_SCOPE_LIST.map((s) => s.scope).join('\n'))
+                    onToast('已复制权限名清单')
+                  }}
+                >
+                  仅复制权限名
+                </button>
+              </div>
+              <div className="muted" style={{ fontSize: 12.5 }}>
+                进入「开发配置 → 权限管理」，点击右上角<b>「批量导入/导出权限」</b>，直接粘贴上方复制的 JSON 并确认导入以下 5 个应用身份权限：
+              </div>
+              <ul style={{ margin: '4px 0 0', paddingLeft: 18, fontSize: 12.5 }}>
+                {FEISHU_SCOPE_LIST.map((s) => (
+                  <li key={s.scope}>
+                    <code>{s.scope}</code> — <span className="muted">{s.why}</span>
+                  </li>
+                ))}
+              </ul>
+            </li>
+
+            <li style={{ marginBottom: 10 }}>
+              <b>第 2 步：启用机器人能力并配置长连接事件</b>
+              <div className="row" style={{ margin: '6px 0', gap: 8 }}>
+                <a
+                  className="btn sm"
+                  href={feishuAppUrl('bot')}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  打开机器人能力页 ↗
+                </a>
+                <a
+                  className="btn sm"
+                  href={feishuAppUrl('event')}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  打开事件与回调页 ↗
+                </a>
+                <button
+                  type="button"
+                  className="sm"
+                  onClick={async () => {
+                    await copyToClipboard('im.message.receive_v1')
+                    onToast('已复制事件名 im.message.receive_v1')
+                  }}
+                >
+                  复制事件名 im.message.receive_v1
+                </button>
+              </div>
+              <div className="muted" style={{ fontSize: 12.5 }}>
+                ① 在「应用能力 → 机器人」确认已添加机器人能力；
+                <br />② 在「开发配置 → 事件与回调」将事件配置方式设为<b>「使用长连接接收事件」</b>，并在下方「已添加事件」中添加{' '}
+                <code>im.message.receive_v1</code>（接收消息 v2.0）。
+                <br />
+                <span>
+                  提示：若保存长连接时提示「未检测到应用连接」，先启动一次已开启飞书的 profile（让本机发起连接），再回飞书页面点击保存即可。
+                </span>
+              </div>
+            </li>
+
+            <li style={{ marginBottom: 10 }}>
+              <b>第 3 步：创建版本并申请发布（权限生效必做）</b>
+              <div className="row" style={{ margin: '6px 0', gap: 8 }}>
+                <a
+                  className="btn sm"
+                  href={feishuAppUrl('version')}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  打开版本管理与发布页 ↗
+                </a>
+              </div>
+              <div className="muted" style={{ fontSize: 12.5 }}>
+                权限勾选后<b>不会立即生效</b>，必须点击飞书后台顶部的<b>「创建版本」</b>，填写版本号保存后点击<b>「申请线上发布」</b>，由企业管理员审批通过。
+              </div>
+            </li>
+
+            <li>
+              <b>第 4 步：把机器人拉进目标群并检查能力</b>
+              <div className="muted" style={{ fontSize: 12.5 }}>
+                在飞书客户端打开目标群聊 →「群设置 → 群机器人 → 添加机器人」搜索并添加该应用，最后回到上方点击<b>「检查能力」</b>确认三项全部变绿。
+              </div>
+            </li>
+          </ol>
+        </details>
 
         {feishu.detail ? <pre style={{ marginTop: 12, maxHeight: 220 }}>{feishu.detail}</pre> : null}
       </div>

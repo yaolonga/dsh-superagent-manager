@@ -483,7 +483,18 @@ export async function probeFeishu(): Promise<FeishuProbeResponse> {
   const chats: string[] = (payload.data?.chats ?? payload.data?.items ?? payload.items ?? [])
     .map((item: any) => item.chat_id ?? item.chatId)
     .filter(Boolean)
-  if (!chats.length) return { ok: true, botOk: true, historyOk: null, appId, chats: 0, note: '机器人还没加入任何群' }
+  if (!chats.length) {
+    return {
+      ok: true,
+      botOk: true,
+      historyOk: null,
+      appId,
+      chats: 0,
+      note: '机器人还没加入任何群',
+      requiredScopes: FEISHU_REQUIRED_SCOPES,
+      requiredEvents: FEISHU_REQUIRED_EVENTS,
+    }
+  }
 
   const probe = await run(
     larkBot,
