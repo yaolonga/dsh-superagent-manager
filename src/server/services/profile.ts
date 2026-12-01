@@ -25,6 +25,7 @@ import {
   LOGS,
   MODELS,
   proxyEnv,
+  resolveProfileBindHost,
   PATHS,
   PORT,
   PROFILES,
@@ -625,7 +626,7 @@ export async function createProfile(body: any, job?: InternalCreateJob) {
     posix.join(PATHS.bin, 'new-project'),
     [name, String(port), repo, branch],
     15 * 60_000,
-    { ...proxyEnv(), PLUGINS: plugins.join(' '), CLONE_DIR: cloneDir, ALLOW: allow, BIND_HOST: HOST },
+    { ...proxyEnv(), PLUGINS: plugins.join(' '), CLONE_DIR: cloneDir, ALLOW: allow, BIND_HOST: resolveProfileBindHost() },
     chunk => {
       if (!job) return
       job.log = (job.log + chunk).slice(-40000)
@@ -722,24 +723,28 @@ export function pruneLogs(keep = 30): number {
   }
 }
 
-function syncOverlayBindHost(name: string): void {
-  if (HOST !== '0.0.0.0' && HOST !== '::') return
+function syncOverlayBindHost(name: string): string {
+  const targetHost = resolveProfileBindHost()
   const path = posix.join(PROJECTS, name, 'machine.patch.yml')
-  if (!rtExists(path)) return
+  if (!rtExists(path)) return targetHost
   const text = rtReadText(path)
+  const shouldRewrite = HOST === '0.0.0.0' || HOST === '::' || /\bhost:\s*(?:0\.0\.0\.0|::)\b/.test(text)
+  if (!shouldRewrite) return readOverlay(name).host || targetHost
   const next = text.replace(
-    /(- id:\s*webserver\s*\n\s*config:\s*\n\s*host:\s*)127\.0\.0\.1\b/,
-    `$1${HOST}`,
+    /(- id:\s*webserver\s*\n\s*config:\s*\n\s*host:\s*)\S+/,
+    `$1${targetHost}`,
   )
   if (next !== text) rtWriteText(path, next)
+  return targetHost
 }
 
 export async function serviceAction(name: string, action: string) {
   if (!['start', 'stop', 'restart', 'status'].includes(action)) throw new Error('unknown action')
   const overlay = readOverlay(name)
   if (!overlay.port) throw new Error('这台设备的 machine 覆盖层里没有端口')
+  let bindHost = overlay.host && overlay.host !== '0.0.0.0' && overlay.host !== '::' ? overlay.host : resolveProfileBindHost()
   if (action === 'start' || action === 'restart') {
-    syncOverlayBindHost(name)
+    bindHost = syncOverlayBindHost(name)
   }
   const result = await run(
     'python3',
@@ -748,7 +753,7 @@ export async function serviceAction(name: string, action: string) {
       '--profile',
       name,
       '--url',
-      `http://127.0.0.1:${overlay.port}`,
+      `http://${bindHost}:${overlay.port}`,
       action,
     ],
     6 * 60_000,

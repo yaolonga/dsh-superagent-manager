@@ -24,11 +24,13 @@ parser.add_argument("--root", default=os.environ.get("DSH_SAM_ROOT", os.path.exp
 parser.add_argument("--timeout", type=int, default=120, help="seconds to keep polling for a usable service")
 args = parser.parse_args()
 
-base = f"http://127.0.0.1:{args.port}"
-pattern = re.compile(rf"http://127\.0\.0\.1:{args.port}/\?token=([A-Za-z0-9_-]+)")
+bind_host = os.environ.get("BIND_HOST", "127.0.0.1").strip() or "127.0.0.1"
+base = f"http://{bind_host}:{args.port}"
+pattern = re.compile(rf"http://([^/\s:]+):{args.port}/\?token=([A-Za-z0-9_-]+)")
 
 
 def newest_token():
+    global base
     logs = sorted(
         glob.glob(os.path.join(args.root, "bundles", "dsh-superagent", ".artifacts",
                                f"dsh-superagent-{args.profile}-*.log")),
@@ -39,7 +41,8 @@ def newest_token():
         except OSError:
             continue
         if match:
-            return match.group(1)
+            base = f"http://{match.group(1)}:{args.port}"
+            return match.group(2)
     return None
 
 

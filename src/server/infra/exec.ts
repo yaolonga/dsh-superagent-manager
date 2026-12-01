@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto'
+import { networkInterfaces } from 'node:os'
 import { posix } from 'node:path'
 import { layout, resolveRuntimeRoot } from './config.js'
 import {
@@ -23,6 +24,28 @@ export const LOGS = posix.join(PATHS.root, 'bundles', 'dsh-superagent', '.artifa
 export const MODELS = PATHS.modelsFile
 export const HOST = process.env.HOST || '127.0.0.1'
 export const PORT = Number(process.env.PORT || 3090)
+
+/**
+ * Resolves a concrete IPv4 address for DSH profile webservers.
+ * `@deepseek-ai/dsh-host-webserver` rejects wildcard addresses (`0.0.0.0` / `::`),
+ * so when the manager binds a wildcard we pick a concrete non-loopback LAN IPv4
+ * (skipping Docker/bridge virtual interfaces when possible).
+ */
+export function resolveProfileBindHost(): string {
+  if (HOST !== '0.0.0.0' && HOST !== '::') return HOST
+  const ifaces = networkInterfaces()
+  const preferred: string[] = []
+  const fallback: string[] = []
+  for (const [name, list] of Object.entries(ifaces)) {
+    const isVirtual = /^(docker|br-|veth|virbr|lo|tailscale|utun|wg)/i.test(name)
+    for (const item of list ?? []) {
+      if (item.family !== 'IPv4' || item.internal) continue
+      if (!isVirtual && !item.address.startsWith('172.17.')) preferred.push(item.address)
+      else fallback.push(item.address)
+    }
+  }
+  return preferred[0] ?? fallback[0] ?? '127.0.0.1'
+}
 export const TOKEN = process.env.PM_TOKEN || randomBytes(18).toString('base64url')
 
 export const RUNTIME_BASE_ENV: Record<string, string> = {

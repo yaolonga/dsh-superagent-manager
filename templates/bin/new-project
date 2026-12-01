@@ -97,7 +97,7 @@ BASE="@ROOT@"
 export PATH="\$BASE/bin:\$BASE/node/bin:\$BASE/cli/bin:/usr/local/bin:/usr/bin:/bin"
 export DSH_HOME="@DSH_HOME@"
 if [ -f "\$BASE/env.local" ]; then set -a; . "\$BASE/env.local"; set +a; fi
-exec python3 "\$BASE/source/scripts/dsh-superagent" --profile $PROFILE --url http://127.0.0.1:$PORT "\$@"
+exec python3 "\$BASE/source/scripts/dsh-superagent" --profile $PROFILE --url http://${BIND_HOST:-127.0.0.1}:$PORT "\$@"
 WRAP
 chmod 700 "$BASE/bin/superagent-cli-$PROFILE" "$BASE/bin/superagent-service-$PROFILE"
 echo "  bin/superagent-cli-$PROFILE, bin/superagent-service-$PROFILE"
@@ -179,5 +179,5 @@ fi
 echo "== 11. done =="
 "$BASE/bin/superagent-service-$PROFILE" status 2>&1 | grep -E '"(runtime|github)"|errors' | sed 's/^/  /' || true
 LOG=$(ls -t "$BASE"/bundles/dsh-superagent/.artifacts/dsh-superagent-"$PROFILE"-*.log 2>/dev/null | head -1 || true)
-echo "  panel: $([ -n "${LOG:-}" ] && grep -o "http://127.0.0.1:$PORT/?token=[A-Za-z0-9_-]*" "$LOG" | tail -1 || echo '见 bundles/dsh-superagent/.artifacts')"
+echo "  panel: $([ -n "${LOG:-}" ] && grep -Eo "http://[^/ ]+:$PORT/\?token=[A-Za-z0-9_-]*" "$LOG" | tail -1 || echo '见 bundles/dsh-superagent/.artifacts')"
 echo "  stop with: $BASE/bin/superagent-service-$PROFILE stop"

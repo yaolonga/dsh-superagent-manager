@@ -36,20 +36,26 @@ def main() -> None:
     allowed = (sys.argv[4] if len(sys.argv) > 4 else "").strip() or repo.split("/")[0]
     branch = sys.argv[5] if len(sys.argv) > 5 else "HEAD"
 
-    base = f"http://127.0.0.1:{port}"
+    bind_host = os.environ.get("BIND_HOST", "127.0.0.1").strip() or "127.0.0.1"
+    base = f"http://{bind_host}:{port}"
     api = base + "/orchestrator/api"
     log_glob = f"{BASE_DIR}/bundles/dsh-superagent/.artifacts/*-{port}-*.log"
     # Tokens appear in the startup log of the profile that owns this port.
     opener = {"h": None}
 
     def connect(timeout=240):
+        nonlocal base, api
         deadline = time.time() + timeout
+        pat = re.compile(rf"http://([^/\s:]+):{port}/\?token=([A-Za-z0-9_-]+)")
         while time.time() < deadline:
             for candidate in sorted(glob.glob(f"{BASE_DIR}/bundles/dsh-superagent/.artifacts/*.log"), key=os.path.getmtime, reverse=True):
                 text = open(candidate, encoding="utf-8", errors="replace").read()
-                if f"127.0.0.1:{port}/?token=" not in text:
+                m = pat.search(text)
+                if not m:
                     continue
-                tok = re.search(rf"http://127\.0\.0\.1:{port}/\?token=([A-Za-z0-9_-]+)", text).group(1)
+                found_host, tok = m.group(1), m.group(2)
+                base = f"http://{found_host}:{port}"
+                api = base + "/orchestrator/api"
                 jar = http.cookiejar.CookieJar()
                 candidate_opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
                 try:

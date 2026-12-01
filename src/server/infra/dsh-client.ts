@@ -7,6 +7,7 @@ export const listDir = rtListDir
 export const readJson = rtReadJson
 
 export interface OverlayInfo {
+  host?: string
   port?: number
   stateDir?: string
   feishu?: boolean
@@ -16,10 +17,11 @@ export function readOverlay(profile: string): OverlayInfo {
   const path = posix.join(PROJECTS, profile, 'machine.patch.yml')
   if (!rtExists(path)) return {}
   const text = rtReadText(path)
+  const host = /^\s*host:\s*(\S+)/m.exec(text)?.[1]?.trim()
   const port = /^\s*port:\s*(\d+)/m.exec(text)?.[1]
   const stateDir = /^\s*stateDir:\s*(.+)$/m.exec(text)?.[1]?.trim()
   const feishu = /- id:\s*dsh-superagent-feishu\s*\n\s*disabled:\s*false/.test(text)
-  return { port: port ? Number(port) : undefined, stateDir, feishu }
+  return { host, port: port ? Number(port) : undefined, stateDir, feishu }
 }
 
 export interface ProjectMeta {
@@ -68,12 +70,12 @@ export function keyFromEnv(name: string, envFile = PATHS.envFile): string {
   return normalizeKey(hit?.[1])
 }
 
-let panelTokenCache: { key: string; byPort: Map<number, { token: string; log: string } | undefined> } = {
+let panelTokenCache: { key: string; byPort: Map<number, { token: string; log: string; host: string } | undefined> } = {
   key: '',
   byPort: new Map(),
 }
 
-export function panelToken(port?: number, logsDir = LOGS): { token: string; log: string } | undefined {
+export function panelToken(port?: number, logsDir = LOGS): { token: string; log: string; host: string } | undefined {
   if (!port || !rtExists(logsDir)) return undefined
   const entries = rtListDir(logsDir)
   const key = `${logsDir}:${rtStat(logsDir).mtimeMs}:${entries.length}`
@@ -85,12 +87,12 @@ export function panelToken(port?: number, logsDir = LOGS): { token: string; log:
     .map(entry => ({ name: entry.name, at: rtStat(posix.join(logsDir, entry.name)).mtimeMs }))
     .sort((a, b) => b.at - a.at)
 
-  let found: { token: string; log: string } | undefined
+  let found: { token: string; log: string; host: string } | undefined
   for (const log of logs) {
     const text = rtReadText(posix.join(logsDir, log.name))
-    const hit = new RegExp(`http://127\\.0\\.0\\.1:${port}/\\?token=([A-Za-z0-9_-]+)`).exec(text)
+    const hit = new RegExp(`http://([^/\\s:]+):${port}/\\?token=([A-Za-z0-9_-]+)`).exec(text)
     if (hit) {
-      found = { token: hit[1], log: log.name }
+      found = { host: hit[1], token: hit[2], log: log.name }
       break
     }
   }
@@ -98,11 +100,12 @@ export function panelToken(port?: number, logsDir = LOGS): { token: string; log:
   return found
 }
 
-export async function health(port?: number, known?: { token: string; log: string }): Promise<ProfileHealth> {
+export async function health(port?: number, known?: { token: string; log: string; host?: string }): Promise<ProfileHealth> {
   if (!port) return { state: 'unknown', detail: 'no port in the machine overlay' }
   const found = known ?? panelToken(port)
   if (!found) return { state: 'stopped', detail: 'no startup log with a token for this port' }
-  const base = `http://127.0.0.1:${port}`
+  const host = found.host || '127.0.0.1'
+  const base = `http://${host}:${port}`
   try {
     const login = await fetch(`${base}/?token=${found.token}`, {
       redirect: 'manual',
@@ -145,7 +148,7 @@ export interface ManagementClient {
 export async function management(port?: number, logsDir = LOGS): Promise<ManagementClient | undefined> {
   const found = port ? panelToken(port, logsDir) : undefined
   if (!found || !port) return undefined
-  const base = `http://127.0.0.1:${port}`
+  const base = `http://${found.host || '127.0.0.1'}:${port}`
   const login = await fetch(`${base}/?token=${found.token}`, {
     redirect: 'manual',
     signal: AbortSignal.timeout(8000),
