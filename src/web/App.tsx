@@ -352,12 +352,16 @@ export function App() {
 
   const pageSubtitle =
     route.kind === 'p'
-      ? [
-          activeProfile?.alias ? route.name : '',
-          activeProfile?.port ? `http://127.0.0.1:${activeProfile.port}` : '',
-        ]
-          .filter(Boolean)
-          .join(' · ')
+      ? isPanel
+        ? activeProfile?.alias
+          ? route.name
+          : ''
+        : [
+            activeProfile?.alias ? route.name : '',
+            activeProfile?.port ? `http://127.0.0.1:${activeProfile.port}` : '',
+          ]
+            .filter(Boolean)
+            .join(' · ')
       : ''
 
   return (
@@ -382,9 +386,50 @@ export function App() {
         <div className="main-head">
           <h1>{pageTitle}</h1>
           {pageSubtitle ? <span className="sub">{pageSubtitle}</span> : null}
+          {isPanel && activeProfile ? (
+            <div className="panel-head-meta">
+              <div className={`panel-addr${panelProxyEnabled ? ' active' : ' dim'}`}>
+                <span className="panel-addr-tag">代理</span>
+                {proxiedPanelHref && panelProxyEnabled ? (
+                  <a href={proxiedPanelHref} target="_blank" rel="noopener noreferrer" title={proxiedDisplayUrl}>
+                    <code>{proxiedDisplayUrl}</code>
+                  </a>
+                ) : (
+                  <code title={proxiedDisplayUrl}>
+                    {proxiedDisplayUrl}
+                    {!panelProxyEnabled ? '（已关）' : ''}
+                  </code>
+                )}
+              </div>
+              <div className={`panel-addr${!panelProxyEnabled ? ' active' : ''}`}>
+                <span className="panel-addr-tag">原始</span>
+                {directPanelHref ? (
+                  <a href={directPanelHref} target="_blank" rel="noopener noreferrer" title={directDisplayUrl}>
+                    <code>{directDisplayUrl}</code>
+                  </a>
+                ) : (
+                  <code>{directDisplayUrl || '未分配端口'}</code>
+                )}
+              </div>
+            </div>
+          ) : null}
           <span className="spacer" />
           {isPanel && activeProfile ? (
             <span className="head-actions">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={panelProxyEnabled}
+                disabled={togglingPanelProxy}
+                className={`panel-switch${panelProxyEnabled ? ' on' : ''}`}
+                onClick={handleTogglePanelProxy}
+                title={panelProxyEnabled ? '点击关闭反代，改为直连 127.0.0.1' : '点击开启反代，统一经由入口端口转发'}
+              >
+                <span className="panel-switch-track">
+                  <span className="panel-switch-thumb" />
+                </span>
+                <span className="panel-switch-label">反代</span>
+              </button>
               {activePanelHref ? (
                 <a
                   className="btn primary"
@@ -513,57 +558,16 @@ export function App() {
             ) : !activeProfile ? (
               <div className="card">这个 profile 不存在了，刷新试试。</div>
             ) : route.page === 'panel' ? (
-              <div className="panel-view">
-                <div className="panel-bar">
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={panelProxyEnabled}
-                    disabled={togglingPanelProxy}
-                    className={`panel-switch${panelProxyEnabled ? ' on' : ''}`}
-                    onClick={handleTogglePanelProxy}
-                    title={panelProxyEnabled ? '点击关闭反代，改为直连 127.0.0.1' : '点击开启反代，统一经由入口端口转发'}
-                  >
-                    <span className="panel-switch-track">
-                      <span className="panel-switch-thumb" />
-                    </span>
-                    <span className="panel-switch-label">面板反代：{panelProxyEnabled ? '开' : '关'}</span>
-                  </button>
-                  <div className={`panel-addr${panelProxyEnabled ? ' active' : ' dim'}`}>
-                    <span className="panel-addr-tag">代理地址</span>
-                    {proxiedPanelHref && panelProxyEnabled ? (
-                      <a href={proxiedPanelHref} target="_blank" rel="noopener noreferrer" title={proxiedDisplayUrl}>
-                        <code>{proxiedDisplayUrl}</code>
-                      </a>
-                    ) : (
-                      <code title={proxiedDisplayUrl}>
-                        {proxiedDisplayUrl}
-                        {!panelProxyEnabled ? '（已关闭）' : ''}
-                      </code>
-                    )}
-                  </div>
-                  <div className={`panel-addr${!panelProxyEnabled ? ' active' : ''}`}>
-                    <span className="panel-addr-tag">原始地址</span>
-                    {directPanelHref ? (
-                      <a href={directPanelHref} target="_blank" rel="noopener noreferrer" title={directDisplayUrl}>
-                        <code>{directDisplayUrl}</code>
-                      </a>
-                    ) : (
-                      <code>{directDisplayUrl || '未分配端口'}</code>
-                    )}
-                  </div>
-                </div>
-                {activePanelHref ? (
-                  <iframe
-                    key={`${activeProfile.name}:${panelProxyEnabled ? 'proxy' : 'direct'}:${activePanelHref}`}
-                    className="frame"
-                    src={activePanelHref}
-                    title={`${profileLabel(activeProfile)} 面板`}
-                  />
-                ) : (
-                  <div className="card">没有可用的面板 token：先启动一次服务。</div>
-                )}
-              </div>
+              activePanelHref ? (
+                <iframe
+                  key={`${activeProfile.name}:${panelProxyEnabled ? 'proxy' : 'direct'}:${activePanelHref}`}
+                  className="frame"
+                  src={activePanelHref}
+                  title={`${profileLabel(activeProfile)} 面板`}
+                />
+              ) : (
+                <div className="card">没有可用的面板 token：先启动一次服务。</div>
+              )
             ) : route.page === 'logs' ? (
               <ProfileLogsPage profileName={activeProfile.name} onToast={showToast} />
             ) : route.page === 'source' || route.page === 'config' ? (
