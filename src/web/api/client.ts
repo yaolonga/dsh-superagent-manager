@@ -85,10 +85,11 @@ export const client = {
       method: 'POST',
       body: JSON.stringify({ provider, model }),
     }),
-  syncModels: (profile?: string) =>
-    api<RestartSummary>('/api/models/sync', {
+  /** `providers`: shared providers to sync to `profile`; null syncs all; omit to keep the current choice. */
+  syncModels: (profile?: string, providers?: string[] | null) =>
+    api<RestartSummary & { providers?: string[] | null }>('/api/models/sync', {
       method: 'POST',
-      body: JSON.stringify(profile ? { profile } : {}),
+      body: JSON.stringify(profile ? (providers === undefined ? { profile } : { profile, providers }) : {}),
     }),
   saveProvider: (provider: any, key: string) =>
     api<any & RestartSummary>('/api/provider', { method: 'POST', body: JSON.stringify({ provider, key }) }),

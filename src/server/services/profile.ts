@@ -53,6 +53,7 @@ import {
   listDownloaded,
   specName,
   writeProfileModel,
+  writeProfileProviders,
 } from './catalog.js'
 
 export function readModels(): SharedModelsInfo {
@@ -501,6 +502,7 @@ export async function overview(_panelHost = '127.0.0.1'): Promise<OverviewRespon
         allow: project.allow ?? null,
         baseClone: project.clone ?? null,
         model: project.model ?? null,
+        providers: Array.isArray(project.providers) ? project.providers : null,
         plugins: Object.keys(pkg.dependencies).length,
         bundles: pkg.bundles.length,
         health: orphan
@@ -899,6 +901,45 @@ export function saveProfileModel(name: string, provider?: string, model?: string
     `${JSON.stringify({ ...project, model: { provider: p, model: m } }, null, 2)}\n`,
   )
   return { saved: true, model: { provider: p, model: m } }
+}
+
+/**
+ * Stores which shared providers a profile syncs and rewrites its overlay to match.
+ * `providers = null` syncs all of them, including ones added later.
+ */
+export function saveProfileProviders(name: string, providers?: unknown) {
+  const project = readProject(name)
+  if (!rtExists(posix.join(PROJECTS, name, 'project.json'))) throw new Error(`profile ${name} 不存在`)
+  let selected: string[] | null = null
+  if (Array.isArray(providers)) {
+    selected = [...new Set(providers.map(item => String(item ?? '').trim()).filter(Boolean))]
+    for (const item of selected) {
+      if (!/^[a-z0-9-]+$/.test(item)) throw new Error(`provider 名不合法：${item}`)
+    }
+  } else if (providers !== null && providers !== undefined) {
+    throw new Error('providers 必须是数组或 null')
+  }
+  const required = project.model?.provider ?? readModels().provider
+  const synced = writeProfileProviders(RUNTIME, name, selected, required)
+  rtWriteText(
+    posix.join(PROJECTS, name, 'project.json'),
+    `${JSON.stringify({ ...project, providers: synced }, null, 2)}\n`,
+  )
+  return { saved: true, providers: synced }
+}
+
+/** Re-copies shared provider blocks into every profile that syncs a subset, after a shared change. */
+export function refreshProfileProviders() {
+  for (const entry of listDir(PROJECTS)) {
+    if (!entry.isDirectory()) continue
+    const project = readProject(entry.name)
+    if (!Array.isArray(project.providers)) continue
+    try {
+      saveProfileProviders(entry.name, project.providers)
+    } catch {
+      /* a broken profile must not block shared provider edits */
+    }
+  }
 }
 
 export function saveProfileAlias(name: string, alias?: string) {

@@ -550,3 +550,54 @@ export function clearProfileModel(runtime: string, profile: string) {
   }
   return null
 }
+
+const PROFILE_PROVIDERS_ROW = /\n?- id:\s*llm-pi-ai\b[\s\S]*?(?=\n- id: |\n# |$)/
+
+/**
+ * Limits one profile to a subset of the shared providers.
+ *
+ * bin/dsh applies the shared models.patch.yml first and the profile's machine.patch.yml
+ * after it, and a patch replaces the whole `config` of its entry. So an `llm-pi-ai` row in
+ * the machine overlay, holding copies of the selected shared provider blocks, wins over the
+ * shared list. `selected = null` removes that row and the profile inherits every provider.
+ * `required` (the provider the profile actually uses) is always kept, so the default model
+ * cannot lose its route.
+ */
+export function writeProfileProviders(
+  runtime: string,
+  profile: string,
+  selected: string[] | null,
+  required?: string | null,
+): string[] | null {
+  const path = posix.join(layout(runtime).projects, profile, 'machine.patch.yml')
+  if (!rtExists(path)) throw new Error(`machine overlay missing for ${profile}`)
+  let text = rtReadText(path)
+  if (PROFILE_PROVIDERS_ROW.test(text)) text = text.replace(PROFILE_PROVIDERS_ROW, '')
+  if (selected === null) {
+    rtWriteText(path, `${text.trimEnd()}\n`)
+    return null
+  }
+  const sharedPath = layout(runtime).modelsFile
+  const shared = rtExists(sharedPath) ? rtReadText(sharedPath).split('\n') : []
+  const section = providerSection(shared)
+  const available = readProviders(runtime).providers.map(item => item.name)
+  const wanted = new Set(selected)
+  if (required && available.includes(required)) wanted.add(required)
+  const names = available.filter(name => wanted.has(name))
+  const blocks: string[] = []
+  for (const name of names) {
+    const range = section ? providerRange(shared, section, name) : null
+    if (!range) continue
+    const lines = shared.slice(range.start, range.end)
+    while (lines.length && !lines[lines.length - 1].trim()) lines.pop()
+    blocks.push(...lines)
+  }
+  const row = [
+    '- id: llm-pi-ai',
+    '  config:',
+    blocks.length ? '    providers:' : '    providers: {}',
+    ...blocks,
+  ].join('\n')
+  rtWriteText(path, `${text.trimEnd()}\n${row}\n`)
+  return names
+}

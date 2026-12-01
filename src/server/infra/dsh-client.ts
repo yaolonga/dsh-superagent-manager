@@ -33,6 +33,8 @@ export interface ProjectMeta {
   createdBy?: string
   plugins?: string[]
   model?: ProfileModel | null
+  /** Shared providers synced to this profile; absent or null means all of them. */
+  providers?: string[] | null
   createdAt?: string
   feishu?: {
     chatId?: string | null
