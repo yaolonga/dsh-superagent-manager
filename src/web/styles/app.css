@@ -1415,20 +1415,20 @@ tr.row-busy {
   border-color: var(--dsw-alias-border-l4);
 }
 .panel-switch.on {
-  border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 50%, var(--dsw-alias-border-l3));
-  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 8%, var(--dsw-alias-bg-base));
+  border-color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-base);
 }
 .panel-switch-track {
   position: relative;
   width: 30px;
   height: 17px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--dsw-alias-label-primary) 24%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 22%, transparent);
   transition: background 0.16s ease;
   flex-shrink: 0;
 }
 .panel-switch.on .panel-switch-track {
-  background: var(--dsw-alias-state-success-primary);
+  background: var(--dsw-alias-label-primary);
 }
 .panel-switch-thumb {
   position: absolute;
@@ -1437,7 +1437,7 @@ tr.row-busy {
   width: 13px;
   height: 13px;
   border-radius: 50%;
-  background: #ffffff;
+  background: var(--dsw-alias-bg-base);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
   transition: transform 0.16s ease;
 }
