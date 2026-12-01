@@ -107,6 +107,19 @@ const json = (res: ServerResponse, status: number, body: unknown) => {
   res.end(payload)
 }
 
+function requestHostname(req: IncomingMessage): string {
+  const raw = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+    .split(',')[0]
+    .trim()
+  if (!raw) return '127.0.0.1'
+  if (raw.startsWith('[')) {
+    const end = raw.indexOf(']')
+    return end > 0 ? raw.slice(0, end + 1) : '127.0.0.1'
+  }
+  const colon = raw.lastIndexOf(':')
+  return (colon > 0 ? raw.slice(0, colon) : raw) || '127.0.0.1'
+}
+
 const TOKEN_BUF = Buffer.from(TOKEN)
 
 const authed = (req: IncomingMessage): boolean => {
@@ -209,7 +222,7 @@ const server = createServer(async (req, res) => {
 
     /* ---------- System & Overview ---------- */
     if (req.method === 'GET' && url.pathname === '/api/overview') {
-      json(res, 200, await overview())
+      json(res, 200, await overview(requestHostname(req)))
       return
     }
     if (req.method === 'GET' && url.pathname === '/api/conflicts') {
@@ -476,7 +489,7 @@ const server = createServer(async (req, res) => {
       const name = assertProfileName(action[1])
       const input = req.method === 'POST' ? await readBody(req) : {}
       if (action[2] === 'detail') {
-        json(res, 200, await detail(name))
+        json(res, 200, await detail(name, requestHostname(req)))
         return
       }
       if (action[2] === 'doctor') {

@@ -66,7 +66,7 @@ cat > "$BASE/projects/$PROFILE/machine.patch.yml" <<YAML
 # Project ${PROFILE}: its own port, state directory, conversations and workspace registry.
 - id: webserver
   config:
-    host: 127.0.0.1
+    host: ${BIND_HOST:-127.0.0.1}
     port: $PORT
 - id: dsh-superagent
   config:

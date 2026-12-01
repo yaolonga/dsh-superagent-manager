@@ -27,6 +27,20 @@ function parseHash(): RouteState {
   return { kind: 'g', page: parts[1] || 'overview' }
 }
 
+function resolvePanelUrl(rawUrl: string | null | undefined): string | null {
+  if (!rawUrl) return null
+  try {
+    const u = new URL(rawUrl)
+    const curHost = window.location.hostname
+    if (curHost && curHost !== '127.0.0.1' && curHost !== 'localhost' && (u.hostname === '127.0.0.1' || u.hostname === 'localhost')) {
+      u.hostname = curHost
+    }
+    return u.toString()
+  } catch {
+    return rawUrl
+  }
+}
+
 export function App() {
   const [route, setRoute] = useState<RouteState>(parseHash)
   const [overview, setOverview] = useState<OverviewResponse | null>(null)
@@ -336,7 +350,7 @@ export function App() {
               {activeProfile.panelUrl ? (
                 <a
                   className="btn primary"
-                  href={activeProfile.panelUrl}
+                  href={resolvePanelUrl(activeProfile.panelUrl) ?? activeProfile.panelUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   style={activeBusy ? { pointerEvents: 'none', opacity: 0.45 } : undefined}
@@ -463,9 +477,9 @@ export function App() {
             ) : route.page === 'panel' ? (
               activeProfile.panelUrl ? (
                 <iframe
-                  key={`${activeProfile.name}:${activeProfile.panelUrl}`}
+                  key={`${activeProfile.name}:${resolvePanelUrl(activeProfile.panelUrl)}`}
                   className="frame"
-                  src={activeProfile.panelUrl}
+                  src={resolvePanelUrl(activeProfile.panelUrl) ?? activeProfile.panelUrl}
                   title={`${profileLabel(activeProfile)} 面板`}
                 />
               ) : (

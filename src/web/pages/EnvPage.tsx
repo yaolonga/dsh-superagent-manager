@@ -968,7 +968,7 @@ export function EnvPage({
             <div style={{ display: 'grid', gap: 10, marginTop: 8 }}>
               <label style={{ display: 'grid', gap: 4 }}>
                 <span className="muted" style={{ fontSize: 12 }}>
-                  管理台仓库（owner/repo，留空则不检测管理台）
+                  管理台仓库（owner/repo，留空则恢复默认 yaolonga/dsh-superagent-manager）
                 </span>
                 <input
                   value={mgrRepoInput}
@@ -978,7 +978,7 @@ export function EnvPage({
               </label>
               <label style={{ display: 'grid', gap: 4 }}>
                 <span className="muted" style={{ fontSize: 12 }}>
-                  DSH SuperAgent 插件更新源（owner/repo，默认读取 bundles/dsh-superagent 的 origin）
+                  DSH SuperAgent 插件更新源（owner/repo，留空则默认读取 origin 或 yaolonga/dsh-superagent-prototype）
                 </span>
                 <input
                   value={saRepoInput}

@@ -20,6 +20,7 @@ import {
   readProject,
 } from '../infra/dsh-client.js'
 import {
+  HOST,
   isPortListening,
   LOGS,
   MODELS,
@@ -72,7 +73,7 @@ export function writeDefaultModel(provider: string, model: string): void {
   rtWriteText(MODELS, next)
 }
 
-export async function detail(name: string): Promise<ProfileDetailResponse> {
+export async function detail(name: string, panelHost = '127.0.0.1'): Promise<ProfileDetailResponse> {
   const overlay = readOverlay(name)
   const project = readProject(name)
   const pkg = readProfilePackage(name)
@@ -82,7 +83,7 @@ export async function detail(name: string): Promise<ProfileDetailResponse> {
     alias: project.alias ?? null,
     port: overlay.port,
     feishu: overlay.feishu === true,
-    panelUrl: client ? `http://127.0.0.1:${overlay.port}/?token=${client.token}` : null,
+    panelUrl: client ? `http://${panelHost}:${overlay.port}/?token=${client.token}` : null,
     repo: project.repo ?? null,
     branch: project.branch ?? null,
     allow: project.allow ?? null,
@@ -463,7 +464,7 @@ export async function sourceConflicts(): Promise<ScopeConflict[]> {
   return out
 }
 
-export async function overview(): Promise<OverviewResponse> {
+export async function overview(panelHost = '127.0.0.1'): Promise<OverviewResponse> {
   const names = listDir(PROFILES)
     .filter(entry => entry.isDirectory())
     .map(entry => entry.name)
@@ -480,7 +481,7 @@ export async function overview(): Promise<OverviewResponse> {
         alias: project.alias ?? null,
         orphan,
         port: overlay.port,
-        panelUrl: found ? `http://127.0.0.1:${overlay.port}/?token=${found.token}` : null,
+        panelUrl: found ? `http://${panelHost}:${overlay.port}/?token=${found.token}` : null,
         feishu: overlay.feishu === true,
         repo: project.repo ?? null,
         branch: project.branch ?? null,
@@ -624,7 +625,7 @@ export async function createProfile(body: any, job?: InternalCreateJob) {
     posix.join(PATHS.bin, 'new-project'),
     [name, String(port), repo, branch],
     15 * 60_000,
-    { ...proxyEnv(), PLUGINS: plugins.join(' '), CLONE_DIR: cloneDir, ALLOW: allow },
+    { ...proxyEnv(), PLUGINS: plugins.join(' '), CLONE_DIR: cloneDir, ALLOW: allow, BIND_HOST: HOST },
     chunk => {
       if (!job) return
       job.log = (job.log + chunk).slice(-40000)
@@ -721,10 +722,25 @@ export function pruneLogs(keep = 30): number {
   }
 }
 
+function syncOverlayBindHost(name: string): void {
+  if (HOST !== '0.0.0.0' && HOST !== '::') return
+  const path = posix.join(PROJECTS, name, 'machine.patch.yml')
+  if (!rtExists(path)) return
+  const text = rtReadText(path)
+  const next = text.replace(
+    /(- id:\s*webserver\s*\n\s*config:\s*\n\s*host:\s*)127\.0\.0\.1\b/,
+    `$1${HOST}`,
+  )
+  if (next !== text) rtWriteText(path, next)
+}
+
 export async function serviceAction(name: string, action: string) {
   if (!['start', 'stop', 'restart', 'status'].includes(action)) throw new Error('unknown action')
   const overlay = readOverlay(name)
   if (!overlay.port) throw new Error('这台设备的 machine 覆盖层里没有端口')
+  if (action === 'start' || action === 'restart') {
+    syncOverlayBindHost(name)
+  }
   const result = await run(
     'python3',
     [

@@ -17,6 +17,9 @@ const CACHE_TTL_MS = 10 * 60 * 1000
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/
 const TAG_RE = /^[A-Za-z0-9._/-]+$/
 
+export const DEFAULT_MANAGER_REPO = 'yaolonga/dsh-superagent-manager'
+export const DEFAULT_SUPERAGENT_REPO = 'yaolonga/dsh-superagent-prototype'
+
 let superagentOpInFlight = false
 
 interface UpdateConfig {
@@ -265,8 +268,8 @@ export async function checkUpdates(fresh = false): Promise<UpdatesResponse> {
   const localSa = await detectSuperagentLocal()
   const savedState = rtReadJson<UpdateStateRecord>(UPDATE_STATE_FILE)
 
-  const managerRepo = cfg.managerRepo ?? mgrPkg.repo
-  const superagentRepo = cfg.superagentRepo ?? localSa.originRepo
+  const managerRepo = cfg.managerRepo ?? mgrPkg.repo ?? DEFAULT_MANAGER_REPO
+  const superagentRepo = cfg.superagentRepo ?? localSa.originRepo ?? DEFAULT_SUPERAGENT_REPO
 
   const [mgrRelease, saRelease] = await Promise.all([
     managerRepo ? fetchReleases(managerRepo) : Promise.resolve({ latest: null, releases: [], error: null }),
