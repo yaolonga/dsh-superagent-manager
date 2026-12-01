@@ -86,6 +86,21 @@ a:hover {
   font-weight: 400;
   color: var(--dsw-alias-label-tertiary);
 }
+.brand .brand-gh {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  display: inline-grid;
+  place-items: center;
+  color: var(--dsw-alias-label-tertiary);
+  flex: none;
+  transition: color 0.14s ease, background 0.14s ease;
+}
+.brand .brand-gh:hover {
+  color: var(--dsw-alias-label-primary);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 7%, transparent);
+  text-decoration: none;
+}
 
 /* Primary actions are the inverted (label-on-base) pair, so they read black in the
    light theme and near-white in the dark theme. */
