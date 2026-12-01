@@ -15,6 +15,7 @@ import {
   TOKEN,
   getPanelProxyEnabled,
   getProxyConfig,
+  isPortListening,
   saveProxyConfig,
   setPanelProxyEnabled,
   testProxyConnection,
@@ -548,11 +549,12 @@ const server = createServer(async (req, res) => {
         const overlay = readOverlay(name)
         if (req.method === 'POST' && typeof input.feishuRow === 'boolean') {
           const { enabled, changed } = setFeishuRow(name, input.feishuRow)
-          if (changed) {
-            await serviceAction(name, 'restart')
-            await waitReady(name)
-          }
           if (!enabled) {
+            if (changed && overlay.port && isPortListening(overlay.port)) {
+              const svc = await serviceAction(name, 'restart')
+              if (!svc.ok) throw new Error(svc.error || '重启服务失败')
+              await waitReady(name, 30_000)
+            }
             const meta = readProject(name)
             rtWriteText(
               posix.join(PROJECTS, name, 'project.json'),
@@ -561,14 +563,29 @@ const server = createServer(async (req, res) => {
             json(res, 200, {
               disabled: true,
               restarted: changed,
-              sources: (await profileSource(name, overlay.port))?.sources ?? [],
+              sources: overlay.port && isPortListening(overlay.port) ? (await profileSource(name, overlay.port))?.sources ?? [] : [],
             })
             return
           }
+          if (changed) {
+            const svc = await serviceAction(name, overlay.port && isPortListening(overlay.port) ? 'restart' : 'start')
+            if (!svc.ok) throw new Error(svc.error || '启动服务失败')
+            await waitReady(name, 30_000)
+          }
+        }
+        if (req.method === 'POST' && overlay.port && !isPortListening(overlay.port)) {
+          const started = await serviceAction(name, 'start')
+          if (!started.ok) throw new Error(started.error || '服务未运行且自动启动失败')
+          await waitReady(name, 30_000)
         }
         const result = await profileSource(name, overlay.port, req.method === 'POST' ? input : undefined)
+        if (req.method === 'POST' && typeof input.syncChat === 'string') {
+          await saveFeishuSyncChat(name, overlay.port, input.syncChat)
+        }
         if (req.method === 'POST' && input.restart !== false) {
-          await serviceAction(name, 'restart')
+          const svc = await serviceAction(name, 'restart')
+          if (!svc.ok) throw new Error(svc.error || '保存成功，但重启服务失败')
+          await waitReady(name, 30_000)
           result.restarted = true
         }
         json(res, 200, result)

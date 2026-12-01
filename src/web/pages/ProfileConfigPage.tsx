@@ -166,6 +166,7 @@ export function ProfileConfigPage({
       await client.saveProfileSource(profile.name, {
         id: 'feishu',
         feishuRow: feishuOn,
+        ...(feishuOn ? { syncChat: syncChat.trim() } : {}),
         value: {
           enabled: true,
           config: {
@@ -188,11 +189,6 @@ export function ProfileConfigPage({
             : null,
         },
       })
-      if (feishuOn) {
-        await client
-          .saveFeishuSync(profile.name, syncChat.trim())
-          .catch((e) => onToast(`名单同步设置失败：${e.message}`, true))
-      }
       onToast(feishuOn ? '飞书来源已保存，服务已重启' : '飞书来源已关闭')
       await loadData()
       await onReload()

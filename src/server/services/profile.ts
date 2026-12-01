@@ -772,19 +772,20 @@ export async function serviceAction(name: string, action: string) {
     syncOverlayBindHost(name)
   }
   const startedAt = Date.now()
-  const result = await run(
-    'python3',
-    [
-      posix.join(PATHS.root, 'bundles', 'dsh-superagent', 'scripts', 'dsh-superagent'),
-      '--profile',
-      name,
-      '--url',
-      `http://127.0.0.1:${overlay.port}`,
-      action,
-    ],
-    6 * 60_000,
-  )
-  const output = (result.stdout || result.stderr).slice(-4000)
+  const dshScript = posix.join(PATHS.root, 'bundles', 'dsh-superagent', 'scripts', 'dsh-superagent')
+  const baseArgs = ['--profile', name, '--url', `http://127.0.0.1:${overlay.port}`]
+  let result = await run('python3', [dshScript, ...baseArgs, action], 6 * 60_000)
+  let output = [result.stdout, result.stderr].filter(Boolean).join('\n').slice(-4000)
+
+  // Guard against tmux session-teardown race during `restart`: stop() exits the last window,
+  // `tmux has-session` returns true right before tmux reaps the session, and `tmux new-window` fails
+  // before spawning DSH. If the port is down and no startup log error exists, run a clean `start`.
+  if (!result.ok && action === 'restart' && !isPortListening(overlay.port) && !readLatestStartupError(name, startedAt)) {
+    await new Promise(resolve => setTimeout(resolve, 400))
+    const retry = await run('python3', [dshScript, ...baseArgs, 'start'], 6 * 60_000)
+    output = [output, retry.stdout, retry.stderr].filter(Boolean).join('\n').slice(-4000)
+    if (retry.ok) result = retry
+  }
   if (result.ok) return { action, ok: true, output }
 
   if (action === 'start' || action === 'restart') {
