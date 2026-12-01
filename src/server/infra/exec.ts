@@ -55,6 +55,8 @@ export const TOKEN = process.env.PM_TOKEN || randomBytes(18).toString('base64url
 
 export const RUNTIME_BASE_ENV: Record<string, string> = {
   DSH_HOME,
+  NO_PROXY: '127.0.0.1,localhost,::1',
+  no_proxy: '127.0.0.1,localhost,::1',
   PATH: `${PATHS.bin}:${posix.join(PATHS.node, 'bin')}:${posix.join(PATHS.dsh, 'bin')}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`,
 }
 

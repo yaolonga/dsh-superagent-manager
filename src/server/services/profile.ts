@@ -774,7 +774,18 @@ export async function serviceAction(name: string, action: string) {
   const startedAt = Date.now()
   const dshScript = posix.join(PATHS.root, 'bundles', 'dsh-superagent', 'scripts', 'dsh-superagent')
   const baseArgs = ['--profile', name, '--url', `http://127.0.0.1:${overlay.port}`]
-  let result = await run('python3', [dshScript, ...baseArgs, action], 6 * 60_000)
+  // Never route local loopback health checks (http://127.0.0.1:<port>) through an inherited HTTP proxy.
+  const localControlEnv: Record<string, string> = {
+    HTTP_PROXY: '',
+    HTTPS_PROXY: '',
+    http_proxy: '',
+    https_proxy: '',
+    ALL_PROXY: '',
+    all_proxy: '',
+    NO_PROXY: '127.0.0.1,localhost,::1',
+    no_proxy: '127.0.0.1,localhost,::1',
+  }
+  let result = await run('python3', [dshScript, ...baseArgs, action], 6 * 60_000, localControlEnv)
   let output = [result.stdout, result.stderr].filter(Boolean).join('\n').slice(-4000)
 
   // Guard against tmux session-teardown race during `restart`: stop() exits the last window,
@@ -782,7 +793,7 @@ export async function serviceAction(name: string, action: string) {
   // before spawning DSH. If the port is down and no startup log error exists, run a clean `start`.
   if (!result.ok && action === 'restart' && !isPortListening(overlay.port) && !readLatestStartupError(name, startedAt)) {
     await new Promise(resolve => setTimeout(resolve, 400))
-    const retry = await run('python3', [dshScript, ...baseArgs, 'start'], 6 * 60_000)
+    const retry = await run('python3', [dshScript, ...baseArgs, 'start'], 6 * 60_000, localControlEnv)
     output = [output, retry.stdout, retry.stderr].filter(Boolean).join('\n').slice(-4000)
     if (retry.ok) result = retry
   }
