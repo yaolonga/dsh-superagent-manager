@@ -71,11 +71,13 @@ import {
   pruneArchive,
   pruneLogs,
   readCreateJob,
+  refreshProfileProviders,
   removeProfile,
   restartIdleProfiles,
   saveFeishuSyncChat,
   saveProfileAlias,
   saveProfileModel,
+  saveProfileProviders,
   serviceAction,
   setFeishuRow,
   sourceConflicts,
@@ -457,6 +459,7 @@ const server = createServer(async (req, res) => {
       if (resolvedEnv) provider.apiKeyEnv = resolvedEnv
       if (input.key && provider.apiKeyEnv) setProviderKey(RUNTIME, provider.apiKeyEnv, String(input.key))
       const providers = saveProvider(RUNTIME, provider)
+      refreshProfileProviders()
       const restarted =
         input.restart === false ? { restarted: [], skipped: [] } : await restartIdleProfiles()
       json(res, 200, { providers, ...restarted })
@@ -465,6 +468,7 @@ const server = createServer(async (req, res) => {
     if (req.method === 'POST' && url.pathname === '/api/provider/remove') {
       const input = await readBody(req)
       const providers = removeProvider(RUNTIME, String(input.name ?? ''))
+      refreshProfileProviders()
       const restarted =
         input.restart === false ? { restarted: [], skipped: [] } : await restartIdleProfiles()
       json(res, 200, { providers, ...restarted })
@@ -490,6 +494,7 @@ const server = createServer(async (req, res) => {
       const model = String(input.model ?? '').trim()
       if (!provider || !model) throw new Error('provider 和 model 都要填')
       writeDefaultModel(provider, model)
+      refreshProfileProviders()
       const restarted =
         input.restart === false
           ? { restarted: [], skipped: [] }
@@ -501,11 +506,13 @@ const server = createServer(async (req, res) => {
       const input = await readBody(req)
       if (input.profile) {
         const name = assertProfileName(String(input.profile))
+        const synced = 'providers' in input ? saveProfileProviders(name, input.providers).providers : undefined
         const result = await serviceAction(name, 'restart')
         if (!result.ok) throw new Error(result.error || '重启失败')
-        json(res, 200, { restarted: [name], skipped: [] })
+        json(res, 200, { restarted: [name], skipped: [], ...(synced === undefined ? {} : { providers: synced }) })
         return
       }
+      refreshProfileProviders()
       json(res, 200, await restartIdleProfiles())
       return
     }
@@ -548,7 +555,10 @@ const server = createServer(async (req, res) => {
         return
       }
       if (action[2] === 'model' && req.method === 'POST') {
-        json(res, 200, saveProfileModel(name, input.provider, input.model))
+        const saved = saveProfileModel(name, input.provider, input.model)
+        const project = readProject(name)
+        if (Array.isArray(project.providers)) saveProfileProviders(name, project.providers)
+        json(res, 200, saved)
         return
       }
       if (action[2] === 'alias' && req.method === 'POST') {

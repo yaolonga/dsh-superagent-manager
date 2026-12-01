@@ -30,6 +30,8 @@ export interface ProfileSummary {
   allow: string | null
   baseClone: string | null
   model: ProfileModel | null
+  /** Shared providers synced to this profile; null means all of them. */
+  providers: string[] | null
   plugins: number
   bundles: number
   health: ProfileHealth
@@ -240,6 +242,7 @@ export interface ProfileSourceResponse {
     allow?: string
     clone?: string
     model?: ProfileModel | null
+    providers?: string[] | null
     feishu?: {
       chatId?: string | null
       name?: string

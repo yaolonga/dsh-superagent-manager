@@ -52,6 +52,7 @@ export function ProfileConfigPage({
   const [modelProvider, setModelProvider] = useState(profile.model?.provider ?? '')
   const [modelName, setModelName] = useState(profile.model?.model ?? '')
   const [busyBtn, setBusyBtn] = useState<string | null>(null)
+  const [syncPicker, setSyncPicker] = useState<{ all: boolean; selected: Set<string> } | null>(null)
 
   const providers = catalog?.providers?.providers ?? []
   const shared = catalog?.providers?.default ?? overview?.models
@@ -222,12 +223,31 @@ export function ProfileConfigPage({
     }
   }
 
+  const requiredProvider = profile.model?.provider ?? shared?.provider ?? null
+
+  const openSyncPicker = () => {
+    const current = profile.providers
+    const all = !Array.isArray(current)
+    const selected = new Set(all ? providers.map((p) => p.name) : current)
+    if (requiredProvider) selected.add(requiredProvider)
+    setSyncPicker({ all, selected })
+  }
+
   const syncProfileModels = async () => {
+    if (!syncPicker) return
+    const chosen = syncPicker.all
+      ? null
+      : providers.map((p) => p.name).filter((name) => syncPicker.selected.has(name))
+    setSyncPicker(null)
     setBusyBtn('model-sync')
     onSetBusy(profile.name, '同步模型与 provider 中…')
     try {
-      await client.syncModels(profile.name)
-      onToast(`${profile.name} 已同步最新公共 provider 与模型配置`)
+      await client.syncModels(profile.name, chosen)
+      onToast(
+        chosen
+          ? `${profile.name} 已同步 ${chosen.length} 个公共 provider：${chosen.join('、') || '无'}`
+          : `${profile.name} 已同步全部公共 provider`,
+      )
       await loadData()
       await onReload()
     } catch (error: any) {
@@ -474,14 +494,80 @@ export function ProfileConfigPage({
           <button
             type="button"
             disabled={busyBtn === 'model-sync'}
-            onClick={syncProfileModels}
-            title="重启当前 profile，立即加载最新共享 provider 与密钥配置"
+            onClick={openSyncPicker}
+            title="选择要同步到当前 profile 的公共 provider，并重启使其生效"
           >
             {busyBtn === 'model-sync' ? '同步中…' : '同步公共 provider'}
           </button>
           <span className="muted">保存后需重启服务生效</span>
         </div>
+        <div className="hint" style={{ marginTop: 8 }}>
+          已同步公共 provider：
+          {Array.isArray(profile.providers) ? profile.providers.join('、') || '无' : '全部'}
+        </div>
       </div>
+
+      {syncPicker ? (
+        <div className="modal open">
+          <div className="modal-card">
+            <div className="modal-head">
+              <h2>同步公共 provider</h2>
+              <span style={{ flex: 1 }} />
+              <span className="muted" style={{ fontSize: 11.5 }}>
+                已选 <b>{syncPicker.all ? providers.length : syncPicker.selected.size}</b> 个
+              </span>
+            </div>
+            <div className="modal-body">
+              <label className={`plugin-row${syncPicker.all ? ' picked' : ''}`}>
+                <input
+                  type="checkbox"
+                  checked={syncPicker.all}
+                  onChange={(e) => setSyncPicker({ ...syncPicker, all: e.target.checked })}
+                />
+                <span className="pname">全部同步</span>
+                <span className="pver">以后新增的公共 provider 也会自动同步</span>
+              </label>
+              <div className="plugin-list">
+                {providers.map((p) => {
+                  const required = p.name === requiredProvider
+                  const picked = syncPicker.all || required || syncPicker.selected.has(p.name)
+                  return (
+                    <label
+                      key={p.name}
+                      className={`plugin-row${picked ? ' picked' : ''}${syncPicker.all || required ? ' disabled' : ''}`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={picked}
+                        disabled={syncPicker.all || required}
+                        onChange={(e) => {
+                          const next = new Set(syncPicker.selected)
+                          if (e.target.checked) next.add(p.name)
+                          else next.delete(p.name)
+                          setSyncPicker({ ...syncPicker, selected: next })
+                        }}
+                      />
+                      <span className="pname">{p.displayName || p.name}</span>
+                      <span className="pver">{required ? '当前使用中，必须同步' : p.name}</span>
+                    </label>
+                  )
+                })}
+              </div>
+            </div>
+            <div className="modal-foot">
+              <span className="muted" style={{ flex: 1 }}>
+                同步后会重启这个 profile
+              </span>
+              <button type="button" onClick={() => setSyncPicker(null)}>
+                取消
+              </button>
+              <button type="button" className="primary" onClick={syncProfileModels}>
+                同步所选
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       <div className="card">
         <h2>来源状态与运行策略</h2>
