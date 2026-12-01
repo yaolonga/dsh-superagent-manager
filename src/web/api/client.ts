@@ -85,6 +85,11 @@ export const client = {
       method: 'POST',
       body: JSON.stringify({ provider, model }),
     }),
+  syncModels: (profile?: string) =>
+    api<RestartSummary>('/api/models/sync', {
+      method: 'POST',
+      body: JSON.stringify(profile ? { profile } : {}),
+    }),
   saveProvider: (provider: any, key: string) =>
     api<any & RestartSummary>('/api/provider', { method: 'POST', body: JSON.stringify({ provider, key }) }),
   removeProvider: (name: string) =>

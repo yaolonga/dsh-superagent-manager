@@ -458,9 +458,7 @@ const server = createServer(async (req, res) => {
       if (input.key && provider.apiKeyEnv) setProviderKey(RUNTIME, provider.apiKeyEnv, String(input.key))
       const providers = saveProvider(RUNTIME, provider)
       const restarted =
-        input.restart === false
-          ? { restarted: [], skipped: [] }
-          : await restartIdleProfiles([String(provider.name ?? '')].filter(Boolean))
+        input.restart === false ? { restarted: [], skipped: [] } : await restartIdleProfiles()
       json(res, 200, { providers, ...restarted })
       return
     }
@@ -468,9 +466,7 @@ const server = createServer(async (req, res) => {
       const input = await readBody(req)
       const providers = removeProvider(RUNTIME, String(input.name ?? ''))
       const restarted =
-        input.restart === false
-          ? { restarted: [], skipped: [] }
-          : await restartIdleProfiles([String(input.name ?? '')].filter(Boolean))
+        input.restart === false ? { restarted: [], skipped: [] } : await restartIdleProfiles()
       json(res, 200, { providers, ...restarted })
       return
     }
@@ -495,8 +491,22 @@ const server = createServer(async (req, res) => {
       if (!provider || !model) throw new Error('provider 和 model 都要填')
       writeDefaultModel(provider, model)
       const restarted =
-        input.restart === false ? { restarted: [], skipped: [] } : await restartIdleProfiles([provider])
+        input.restart === false
+          ? { restarted: [], skipped: [] }
+          : await restartIdleProfiles({ onlyInheritingDefault: true })
       json(res, 200, { saved: true, provider, model, ...restarted })
+      return
+    }
+    if (req.method === 'POST' && url.pathname === '/api/models/sync') {
+      const input = await readBody(req)
+      if (input.profile) {
+        const name = assertProfileName(String(input.profile))
+        const result = await serviceAction(name, 'restart')
+        if (!result.ok) throw new Error(result.error || '重启失败')
+        json(res, 200, { restarted: [name], skipped: [] })
+        return
+      }
+      json(res, 200, await restartIdleProfiles())
       return
     }
 

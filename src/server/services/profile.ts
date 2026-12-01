@@ -373,12 +373,18 @@ export async function profileSource(name: string, port: number | undefined, payl
   return body
 }
 
-export async function restartIdleProfiles(affected?: string[]) {
+export async function restartIdleProfiles(
+  affectedOrOpts?: string[] | { affected?: string[]; onlyInheritingDefault?: boolean },
+) {
   const names = listDir(PROFILES)
     .filter(e => e.isDirectory())
     .map(e => e.name)
   const shared = readModels()
-  const changed = Array.isArray(affected) && affected.length ? affected : null
+  const opts = Array.isArray(affectedOrOpts)
+    ? { affected: affectedOrOpts }
+    : (affectedOrOpts ?? {})
+  const changed = Array.isArray(opts.affected) && opts.affected.length ? opts.affected : null
+  const onlyInheriting = Boolean(opts.onlyInheritingDefault)
   const restarted: string[] = []
   const skipped: { name: string; reason: string }[] = []
   for (const name of names) {
@@ -388,7 +394,12 @@ export async function restartIdleProfiles(affected?: string[]) {
         skipped.push({ name, reason: '未运行' })
         continue
       }
-      const uses = readProject(name).model?.provider ?? shared?.provider ?? null
+      const customProvider = readProject(name).model?.provider
+      if (onlyInheriting && customProvider) {
+        skipped.push({ name, reason: `已单独指定 ${customProvider}` })
+        continue
+      }
+      const uses = customProvider ?? shared?.provider ?? null
       if (changed && uses && !changed.includes(uses)) {
         skipped.push({ name, reason: `用的是 ${uses}，与本次改动无关` })
         continue

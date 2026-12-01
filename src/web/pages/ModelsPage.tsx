@@ -63,6 +63,7 @@ export function ModelsPage({ overview, catalog, onToast, onConfirm, onReload }: 
   const [selProvider, setSelProvider] = useState(shared?.provider ?? '')
   const [selModel, setSelModel] = useState(shared?.model ?? '')
   const [savingDefault, setSavingDefault] = useState(false)
+  const [syncingProfiles, setSyncingProfiles] = useState(false)
   const [draft, setDraft] = useState<ProviderDraft | null>(null)
   const [busyModal, setBusyModal] = useState(false)
 
@@ -169,12 +170,29 @@ export function ModelsPage({ overview, catalog, onToast, onConfirm, onReload }: 
     }
   }
 
+  const syncAllProfiles = async () => {
+    setSyncingProfiles(true)
+    try {
+      const res = await client.syncModels()
+      const note = restartNote(res)
+      onToast(note ? `已同步公共 provider${note}` : '没有可重启的空闲 profile')
+      await onReload()
+    } catch (error: any) {
+      onToast(error.message, true)
+    } finally {
+      setSyncingProfiles(false)
+    }
+  }
+
   return (
     <>
       <div className="card">
         <div className="card-head">
           <h2>公共 provider</h2>
           <span className="spacer" />
+          <button type="button" className="sm" disabled={syncingProfiles} onClick={syncAllProfiles}>
+            {syncingProfiles ? '同步中…' : '同步到 profile'}
+          </button>
           <button
             type="button"
             className="icon-btn"

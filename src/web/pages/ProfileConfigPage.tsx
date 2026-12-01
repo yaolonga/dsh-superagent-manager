@@ -222,6 +222,22 @@ export function ProfileConfigPage({
     }
   }
 
+  const syncProfileModels = async () => {
+    setBusyBtn('model-sync')
+    onSetBusy(profile.name, '同步模型与 provider 中…')
+    try {
+      await client.syncModels(profile.name)
+      onToast(`${profile.name} 已同步最新公共 provider 与模型配置`)
+      await loadData()
+      await onReload()
+    } catch (error: any) {
+      onToast(`同步失败：${error.message}`, true)
+    } finally {
+      onSetBusy(profile.name, null)
+      setBusyBtn(null)
+    }
+  }
+
   const runProfileCheck = async () => {
     setBusyBtn('check')
     try {
@@ -454,6 +470,14 @@ export function ProfileConfigPage({
         <div className="row">
           <button type="button" className="primary" disabled={busyBtn === 'model'} onClick={saveModel}>
             {busyBtn === 'model' ? '处理中…' : '保存模型'}
+          </button>
+          <button
+            type="button"
+            disabled={busyBtn === 'model-sync'}
+            onClick={syncProfileModels}
+            title="重启当前 profile，立即加载最新共享 provider 与密钥配置"
+          >
+            {busyBtn === 'model-sync' ? '同步中…' : '同步公共 provider'}
           </button>
           <span className="muted">保存后需重启服务生效</span>
         </div>
