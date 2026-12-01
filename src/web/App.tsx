@@ -12,6 +12,7 @@ import { client } from './api/client'
 import { DialogModal, type DialogRequest } from './components/Dialog'
 import { type RouteState, Sidebar, type ThemeMode, profileLabel } from './components/Sidebar'
 import { EnvPage } from './pages/EnvPage'
+import { FaqPage } from './pages/FaqPage'
 import { IdentityPage } from './pages/IdentityPage'
 import { ModelsPage } from './pages/ModelsPage'
 import { NewProfilePage } from './pages/NewProfilePage'
@@ -345,7 +346,9 @@ export function App() {
           plugins: '插件',
           doctor: '环境',
           bootstrap: '环境',
+          updates: '环境',
           identity: '机器人身份',
+          faq: '常见问题',
           new: '新建 profile',
         }[route.page] ?? '总览')
       : `${profileLabel(activeProfile) || route.name} · ${{ overview: '概览', manage: '概览', source: '配置', config: '配置', panel: '面板', logs: '日志' }[route.page] ?? ''}`
@@ -536,6 +539,8 @@ export function App() {
                   onToast={showToast}
                   onConfirm={askConfirm}
                 />
+              ) : route.page === 'faq' ? (
+                <FaqPage onToast={showToast} />
               ) : route.page === 'new' ? (
                 <NewProfilePage
                   overview={overview}

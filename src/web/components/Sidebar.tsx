@@ -87,7 +87,7 @@ export function Sidebar({
       label: '环境',
       icon: 'doctor',
       hash: '#/g/doctor',
-      active: route.kind === 'g' && (route.page === 'doctor' || route.page === 'bootstrap'),
+      active: route.kind === 'g' && (route.page === 'doctor' || route.page === 'bootstrap' || route.page === 'updates'),
       meta: doctor
         ? doctor.summary.fail
           ? `${doctor.summary.fail} 失败`
@@ -95,6 +95,12 @@ export function Sidebar({
             ? `${doctor.summary.warn} 注意`
             : '通过'
         : '',
+    },
+    {
+      label: '常见问题',
+      icon: 'faq',
+      hash: '#/g/faq',
+      active: route.kind === 'g' && route.page === 'faq',
     },
   ]
 

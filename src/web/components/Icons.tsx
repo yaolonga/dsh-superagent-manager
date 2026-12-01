@@ -58,6 +58,13 @@ const PATHS = {
   ),
   trash: <path d="M5 7h14M10 7V5h4v2M8 7l1 12h6l1-12" />,
   plus: <path d="M12 5v14M5 12h14" />,
+  faq: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M9.5 9.2a2.6 2.6 0 0 1 5 .8c0 1.7-2.5 2.1-2.5 3.6" />
+      <circle cx="12" cy="17.2" r="0.6" fill="currentColor" stroke="none" />
+    </>
+  ),
 } as const
 
 export type IconName = keyof typeof PATHS
