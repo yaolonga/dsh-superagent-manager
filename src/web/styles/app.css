@@ -1406,7 +1406,7 @@ tr.row-busy {
   border: 1px solid var(--dsw-alias-border-l3);
   border-radius: 999px;
   background: var(--dsw-alias-bg-base);
-  color: var(--dsw-alias-text-primary);
+  color: var(--dsw-alias-label-primary);
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
@@ -1414,31 +1414,35 @@ tr.row-busy {
 .panel-switch:hover {
   border-color: var(--dsw-alias-border-l4);
 }
+.panel-switch.on {
+  border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 50%, var(--dsw-alias-border-l3));
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 8%, var(--dsw-alias-bg-base));
+}
 .panel-switch-track {
   position: relative;
-  width: 28px;
-  height: 16px;
+  width: 30px;
+  height: 17px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--dsw-alias-text-primary) 22%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 24%, transparent);
   transition: background 0.16s ease;
   flex-shrink: 0;
 }
 .panel-switch.on .panel-switch-track {
-  background: var(--dsw-alias-text-primary);
+  background: var(--dsw-alias-state-success-primary);
 }
 .panel-switch-thumb {
   position: absolute;
   top: 2px;
   left: 2px;
-  width: 12px;
-  height: 12px;
+  width: 13px;
+  height: 13px;
   border-radius: 50%;
-  background: var(--dsw-alias-bg-base);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
   transition: transform 0.16s ease;
 }
 .panel-switch.on .panel-switch-thumb {
-  transform: translateX(12px);
+  transform: translateX(13px);
 }
 .panel-addr {
   display: inline-flex;
@@ -1446,10 +1450,10 @@ tr.row-busy {
   gap: 5px;
   min-width: 0;
   font-size: 12px;
-  color: var(--dsw-alias-text-secondary);
+  color: var(--dsw-alias-label-secondary);
 }
 .panel-addr.active {
-  color: var(--dsw-alias-text-primary);
+  color: var(--dsw-alias-label-primary);
 }
 .panel-addr.dim {
   opacity: 0.5;
@@ -1461,13 +1465,13 @@ tr.row-busy {
   border-radius: 4px;
   border: 1px solid var(--dsw-alias-border-l3);
   background: var(--dsw-alias-bg-base);
-  color: var(--dsw-alias-text-secondary);
+  color: var(--dsw-alias-label-secondary);
   white-space: nowrap;
   flex-shrink: 0;
 }
 .panel-addr.active .panel-addr-tag {
-  border-color: var(--dsw-alias-text-primary);
-  color: var(--dsw-alias-text-primary);
+  border-color: var(--dsw-alias-label-primary);
+  color: var(--dsw-alias-label-primary);
   font-weight: 600;
 }
 .panel-addr a {
