@@ -22,11 +22,9 @@ import {
 import {
   HOST,
   isPortListening,
-  listBindHostCandidates,
   LOGS,
   MODELS,
   proxyEnv,
-  resolveProfileBindHost,
   PATHS,
   PORT,
   PROFILES,
@@ -35,6 +33,7 @@ import {
   run,
   runStreaming,
 } from '../infra/exec.js'
+import { closePanelProxy, ensurePanelProxy, resolveProxyBindIp } from '../infra/panel-proxy.js'
 import {
   IS_WIN_HOST,
   rtExists,
@@ -80,6 +79,10 @@ export async function detail(name: string, panelHost = '127.0.0.1'): Promise<Pro
   const project = readProject(name)
   const pkg = readProfilePackage(name)
   const client = overlay.port ? await management(overlay.port).catch(() => undefined) : undefined
+  if (overlay.port && client) {
+    const proxyIp = resolveProxyBindIp(panelHost, HOST)
+    if (proxyIp) await ensurePanelProxy(overlay.port, proxyIp)
+  }
   const result: ProfileDetailResponse = {
     name,
     alias: project.alias ?? null,
@@ -471,6 +474,7 @@ export async function overview(panelHost = '127.0.0.1'): Promise<OverviewRespons
     .filter(entry => entry.isDirectory())
     .map(entry => entry.name)
     .sort()
+  const proxyIp = resolveProxyBindIp(panelHost, HOST)
   const profiles = await Promise.all(
     names.map(async name => {
       const overlay = readOverlay(name)
@@ -478,6 +482,9 @@ export async function overview(panelHost = '127.0.0.1'): Promise<OverviewRespons
       const pkg = readProfilePackage(name)
       const found = panelToken(overlay.port)
       const orphan = !rtExists(posix.join(PROJECTS, name, 'project.json'))
+      if (proxyIp && overlay.port && found && !orphan) {
+        await ensurePanelProxy(overlay.port, proxyIp)
+      }
       return {
         name,
         alias: project.alias ?? null,
@@ -501,7 +508,6 @@ export async function overview(panelHost = '127.0.0.1'): Promise<OverviewRespons
   return {
     runtime: RUNTIME,
     port: PORT,
-    bindHosts: listBindHostCandidates(),
     models: readModels(),
     profiles,
   }
@@ -586,13 +592,8 @@ export async function createProfile(body: any, job?: InternalCreateJob) {
   const repo = String(body.repo ?? '').trim()
   const branch = String(body.branch ?? '').trim() || 'HEAD'
   const allow = String(body.allow ?? '').trim() || repo.split('/')[0] || ''
-  const bindHost = String(body.host ?? '').trim() || '127.0.0.1'
-  if (bindHost === '0.0.0.0' || bindHost === '::') {
-    throw new Error('DSH 不允许绑定通配符地址 0.0.0.0 或 ::，请选择具体 IP（如 127.0.0.1 或本机局域网 IP）')
-  }
-  if (!/^[A-Za-z0-9.:-]+$/.test(bindHost)) {
-    throw new Error(`监听地址不合法：${bindHost}`)
-  }
+  // dsh-superagent requires loopback (127.0.0.1); remote access is handled by manager's panel-proxy
+  const bindHost = '127.0.0.1'
   const coreNames = new Set(listDownloaded(RUNTIME).filter(item => item.core).map(item => item.name))
   const plugins: string[] = (Array.isArray(body.plugins) ? body.plugins.map(String) : []).filter(
     (spec: string) => !coreNames.has(specName(spec)),
@@ -734,17 +735,16 @@ export function pruneLogs(keep = 30): number {
 
 function syncOverlayBindHost(name: string): string {
   const path = posix.join(PROJECTS, name, 'machine.patch.yml')
-  if (!rtExists(path)) return resolveProfileBindHost()
+  if (!rtExists(path)) return '127.0.0.1'
   const text = rtReadText(path)
   const current = readOverlay(name).host
-  if (current && current !== '0.0.0.0' && current !== '::') return current
-  const targetHost = resolveProfileBindHost()
+  if (current === '127.0.0.1') return '127.0.0.1'
   const next = text.replace(
     /(- id:\s*webserver\s*\n\s*config:\s*\n\s*host:\s*)\S+/,
-    `$1${targetHost}`,
+    '$1127.0.0.1',
   )
   if (next !== text) rtWriteText(path, next)
-  return targetHost
+  return '127.0.0.1'
 }
 
 function readLatestStartupError(name: string, sinceMs: number): string | null {
@@ -774,9 +774,10 @@ export async function serviceAction(name: string, action: string) {
   if (!['start', 'stop', 'restart', 'status'].includes(action)) throw new Error('unknown action')
   const overlay = readOverlay(name)
   if (!overlay.port) throw new Error('这台设备的 machine 覆盖层里没有端口')
-  let bindHost = overlay.host && overlay.host !== '0.0.0.0' && overlay.host !== '::' ? overlay.host : resolveProfileBindHost()
   if (action === 'start' || action === 'restart') {
-    bindHost = syncOverlayBindHost(name)
+    syncOverlayBindHost(name)
+  } else if (action === 'stop') {
+    closePanelProxy(overlay.port)
   }
   const startedAt = Date.now()
   const result = await run(
@@ -786,13 +787,22 @@ export async function serviceAction(name: string, action: string) {
       '--profile',
       name,
       '--url',
-      `http://${bindHost}:${overlay.port}`,
+      `http://127.0.0.1:${overlay.port}`,
       action,
     ],
     6 * 60_000,
   )
   const output = (result.stdout || result.stderr).slice(-4000)
-  if (result.ok) return { action, ok: true, output }
+  const ensureProxyIfRemote = async () => {
+    if (action === 'start' || action === 'restart') {
+      const proxyIp = resolveProxyBindIp(HOST, HOST)
+      if (proxyIp && overlay.port) await ensurePanelProxy(overlay.port, proxyIp)
+    }
+  }
+  if (result.ok) {
+    await ensureProxyIfRemote()
+    return { action, ok: true, output }
+  }
 
   if (action === 'start' || action === 'restart') {
     const fatal = readLatestStartupError(name, startedAt)
@@ -813,6 +823,7 @@ export async function serviceAction(name: string, action: string) {
     state = await health(overlay.port)
   }
   if (desired.includes(state.state)) {
+    await ensureProxyIfRemote()
     return { action, ok: true, output, verified: true, state: state.state }
   }
   const latestErr = action === 'stop' ? null : readLatestStartupError(name, startedAt)

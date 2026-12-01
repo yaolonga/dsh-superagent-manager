@@ -23,7 +23,6 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
 
   const [name, setName] = useState('')
   const [alias, setAlias] = useState('')
-  const [bindHost, setBindHost] = useState('127.0.0.1')
   const [port, setPort] = useState(String(suggestPort()))
   const [repo, setRepo] = useState('')
   const [repoCheck, setRepoCheck] = useState('')
@@ -73,7 +72,6 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
       const started = await client.startCreateProfile({
         name: name.trim(),
         alias: alias.trim(),
-        host: bindHost,
         port: Number(port),
         repo: repo.trim(),
         branch: branch.trim(),
@@ -227,17 +225,6 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
           <div className="field">
             <label>显示别名（可选，支持中文）</label>
             <input value={alias} onChange={(e) => setAlias(e.target.value)} placeholder="例如：核心服务" />
-          </div>
-          <div className="field">
-            <label>监听地址（Bind IP）</label>
-            <Dropdown
-              value={bindHost}
-              options={(overview?.bindHosts?.length ? overview.bindHosts : ['127.0.0.1']).map((ip) => ({
-                value: ip,
-                label: ip === '127.0.0.1' ? '127.0.0.1（仅本机）' : ip,
-              }))}
-              onChange={setBindHost}
-            />
           </div>
           <div className="field">
             <label>端口</label>

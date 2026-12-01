@@ -5,6 +5,7 @@ import { networkInterfaces } from 'node:os'
 import { dirname, extname, join, posix, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { listDir, readOverlay, readProject } from './infra/dsh-client.js'
+import { closeAllPanelProxies } from './infra/panel-proxy.js'
 import {
   HOST,
   LOGS,
@@ -574,6 +575,12 @@ process.on('unhandledRejection', (reason) => {
 process.on('uncaughtException', (error) => {
   console.error('[uncaughtException]', error instanceof Error ? error.stack : error)
 })
+for (const sig of ['SIGINT', 'SIGTERM'] as const) {
+  process.on(sig, () => {
+    closeAllPanelProxies()
+    server.close(() => process.exit(0))
+  })
+}
 
 server.listen(PORT, HOST, () => {
   const localHost = HOST === '0.0.0.0' || HOST === '::' ? '127.0.0.1' : HOST
