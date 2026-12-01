@@ -43,6 +43,7 @@ export interface SharedModelsInfo {
 export interface OverviewResponse {
   runtime: string
   port: number
+  bindHosts?: string[]
   models: SharedModelsInfo
   profiles: ProfileSummary[]
 }

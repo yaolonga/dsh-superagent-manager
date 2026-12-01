@@ -23,6 +23,7 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
 
   const [name, setName] = useState('')
   const [alias, setAlias] = useState('')
+  const [bindHost, setBindHost] = useState('127.0.0.1')
   const [port, setPort] = useState(String(suggestPort()))
   const [repo, setRepo] = useState('')
   const [repoCheck, setRepoCheck] = useState('')
@@ -72,6 +73,7 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
       const started = await client.startCreateProfile({
         name: name.trim(),
         alias: alias.trim(),
+        host: bindHost,
         port: Number(port),
         repo: repo.trim(),
         branch: branch.trim(),
@@ -227,6 +229,21 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
             <input value={alias} onChange={(e) => setAlias(e.target.value)} placeholder="例如：核心服务" />
           </div>
           <div className="field">
+            <label>监听地址（Bind IP）</label>
+            <Dropdown
+              value={bindHost}
+              options={(overview?.bindHosts?.length ? overview.bindHosts : ['127.0.0.1']).map((ip) => ({
+                value: ip,
+                label: ip === '127.0.0.1' ? '127.0.0.1（仅本机）' : ip,
+              }))}
+              onChange={setBindHost}
+            />
+          </div>
+          <div className="field">
+            <label>端口</label>
+            <input value={port} onChange={(e) => setPort(e.target.value)} inputMode="numeric" />
+          </div>
+          <div className="field span-2">
             <label>GitHub 仓库（owner/name）</label>
             <div className="row" style={{ gap: 8, flexWrap: 'nowrap' }}>
               <input
@@ -240,10 +257,6 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
               </button>
             </div>
             {repoCheck ? <div className="hint">{repoCheck}</div> : null}
-          </div>
-          <div className="field">
-            <label>端口</label>
-            <input value={port} onChange={(e) => setPort(e.target.value)} inputMode="numeric" />
           </div>
           <div className="field">
             <label>允许名单（GitHub 账号）</label>

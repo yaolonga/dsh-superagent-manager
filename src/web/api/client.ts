@@ -109,10 +109,13 @@ export const client = {
       body: JSON.stringify({ syncChat }),
     }),
   profileService: (name: string, action: 'start' | 'stop' | 'restart' | 'status') =>
-    api<{ ok: boolean; output?: string }>(`/api/profile/${encodeURIComponent(name)}/service`, {
-      method: 'POST',
-      body: JSON.stringify({ action }),
-    }),
+    api<{ ok: boolean; error?: string; output?: string; state?: string }>(
+      `/api/profile/${encodeURIComponent(name)}/service`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ action }),
+      },
+    ),
   syncProfilePlugins: (name: string) =>
     api<{ ok: boolean; specs?: string[]; output?: string }>(
       `/api/profile/${encodeURIComponent(name)}/plugins`,

@@ -239,12 +239,20 @@ export function App() {
     try {
       showToast(`正在${label} ${name}…`)
       const res = await client.profileService(name, action)
-      if (res.ok && (action === 'start' || action === 'restart')) clearPendingRestart(name)
-      showToast(
-        `${label} ${res.ok ? '完成' : '失败'}${action === 'start' || action === 'restart' ? '，等待服务就绪…' : ''}`,
-        !res.ok,
-      )
-      if (res.ok && (action === 'start' || action === 'restart')) await waitForProfile(name, 90_000)
+      if (res.ok) {
+        if (action === 'start' || action === 'restart') clearPendingRestart(name)
+        showToast(`${label}完成${action === 'start' || action === 'restart' ? '，等待服务就绪…' : ''}`)
+        if (action === 'start' || action === 'restart') await waitForProfile(name, 60_000)
+      } else {
+        const reason = (res.error || res.output || '未知错误，请查看日志').trim()
+        showToast(`${label}失败：${reason.split('\n')[0].slice(0, 140)}`, true)
+        void askConfirm({
+          title: `${name} ${label}失败`,
+          message: reason.slice(0, 900),
+          confirmLabel: '我知道了',
+          danger: true,
+        })
+      }
       await load(true)
     } catch (error: any) {
       showToast(`${label}失败：${error.message}`, true)

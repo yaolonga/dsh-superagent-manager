@@ -22,6 +22,7 @@ import {
 import {
   HOST,
   isPortListening,
+  listBindHostCandidates,
   LOGS,
   MODELS,
   proxyEnv,
@@ -500,6 +501,7 @@ export async function overview(panelHost = '127.0.0.1'): Promise<OverviewRespons
   return {
     runtime: RUNTIME,
     port: PORT,
+    bindHosts: listBindHostCandidates(),
     models: readModels(),
     profiles,
   }
@@ -584,6 +586,13 @@ export async function createProfile(body: any, job?: InternalCreateJob) {
   const repo = String(body.repo ?? '').trim()
   const branch = String(body.branch ?? '').trim() || 'HEAD'
   const allow = String(body.allow ?? '').trim() || repo.split('/')[0] || ''
+  const bindHost = String(body.host ?? '').trim() || '127.0.0.1'
+  if (bindHost === '0.0.0.0' || bindHost === '::') {
+    throw new Error('DSH 不允许绑定通配符地址 0.0.0.0 或 ::，请选择具体 IP（如 127.0.0.1 或本机局域网 IP）')
+  }
+  if (!/^[A-Za-z0-9.:-]+$/.test(bindHost)) {
+    throw new Error(`监听地址不合法：${bindHost}`)
+  }
   const coreNames = new Set(listDownloaded(RUNTIME).filter(item => item.core).map(item => item.name))
   const plugins: string[] = (Array.isArray(body.plugins) ? body.plugins.map(String) : []).filter(
     (spec: string) => !coreNames.has(specName(spec)),
@@ -626,7 +635,7 @@ export async function createProfile(body: any, job?: InternalCreateJob) {
     posix.join(PATHS.bin, 'new-project'),
     [name, String(port), repo, branch],
     15 * 60_000,
-    { ...proxyEnv(), PLUGINS: plugins.join(' '), CLONE_DIR: cloneDir, ALLOW: allow, BIND_HOST: resolveProfileBindHost() },
+    { ...proxyEnv(), PLUGINS: plugins.join(' '), CLONE_DIR: cloneDir, ALLOW: allow, BIND_HOST: bindHost },
     chunk => {
       if (!job) return
       job.log = (job.log + chunk).slice(-40000)
@@ -724,18 +733,41 @@ export function pruneLogs(keep = 30): number {
 }
 
 function syncOverlayBindHost(name: string): string {
-  const targetHost = resolveProfileBindHost()
   const path = posix.join(PROJECTS, name, 'machine.patch.yml')
-  if (!rtExists(path)) return targetHost
+  if (!rtExists(path)) return resolveProfileBindHost()
   const text = rtReadText(path)
-  const shouldRewrite = HOST === '0.0.0.0' || HOST === '::' || /\bhost:\s*(?:0\.0\.0\.0|::)\b/.test(text)
-  if (!shouldRewrite) return readOverlay(name).host || targetHost
+  const current = readOverlay(name).host
+  if (current && current !== '0.0.0.0' && current !== '::') return current
+  const targetHost = resolveProfileBindHost()
   const next = text.replace(
     /(- id:\s*webserver\s*\n\s*config:\s*\n\s*host:\s*)\S+/,
     `$1${targetHost}`,
   )
   if (next !== text) rtWriteText(path, next)
   return targetHost
+}
+
+function readLatestStartupError(name: string, sinceMs: number): string | null {
+  try {
+    const files = listDir(LOGS)
+      .filter(e => e.isFile() && e.name.includes(`-${name}-`) && e.name.endsWith('.log'))
+      .map(e => ({ name: e.name, at: rtStat(posix.join(LOGS, e.name)).mtimeMs }))
+      .filter(f => f.at >= sinceMs - 3000)
+      .sort((a, b) => b.at - a.at)
+    const latest = files[0]
+    if (!latest) return null
+    const text = rtReadText(posix.join(LOGS, latest.name))
+    if (!/(startup failed|Error:|EADDRINUSE|EACCES|ENOENT)/i.test(text)) return null
+    const lines = text
+      .split('\n')
+      .map(l => l.trimEnd())
+      .filter(Boolean)
+    const errIdx = lines.findIndex(l => /Error:|startup failed/i.test(l))
+    const slice = errIdx >= 0 ? lines.slice(errIdx, errIdx + 8) : lines.slice(-8)
+    return slice.join('\n').slice(0, 800)
+  } catch {
+    return null
+  }
 }
 
 export async function serviceAction(name: string, action: string) {
@@ -746,6 +778,7 @@ export async function serviceAction(name: string, action: string) {
   if (action === 'start' || action === 'restart') {
     bindHost = syncOverlayBindHost(name)
   }
+  const startedAt = Date.now()
   const result = await run(
     'python3',
     [
@@ -761,17 +794,30 @@ export async function serviceAction(name: string, action: string) {
   const output = (result.stdout || result.stderr).slice(-4000)
   if (result.ok) return { action, ok: true, output }
 
+  if (action === 'start' || action === 'restart') {
+    const fatal = readLatestStartupError(name, startedAt)
+    if (fatal) {
+      return { action, ok: false, error: fatal, output, state: 'down' }
+    }
+  }
+
   const desired = action === 'stop' ? ['down', 'stopped'] : ['ready']
-  const deadline = Date.now() + 45_000
+  const deadline = Date.now() + 25_000
   let state = await health(overlay.port)
   while (Date.now() < deadline && !desired.includes(state.state)) {
+    if (action === 'start' || action === 'restart') {
+      const fatal = readLatestStartupError(name, startedAt)
+      if (fatal) return { action, ok: false, error: fatal, output, state: 'down' }
+    }
     await new Promise(resolve => setTimeout(resolve, 2000))
     state = await health(overlay.port)
   }
   if (desired.includes(state.state)) {
     return { action, ok: true, output, verified: true, state: state.state }
   }
-  return { action, ok: false, output, state: state.state }
+  const latestErr = action === 'stop' ? null : readLatestStartupError(name, startedAt)
+  const error = latestErr || output.trim() || state.detail || `${action} 超时未就绪（当前状态：${state.state}）`
+  return { action, ok: false, error, output, state: state.state }
 }
 
 export async function syncPlugins(name: string, reference?: string) {
