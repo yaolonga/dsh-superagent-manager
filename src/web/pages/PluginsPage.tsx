@@ -369,7 +369,7 @@ export function PluginsPage({ catalog, onToast, onConfirm, onReload }: PluginsPa
                         <td className="mono">
                           {item.name}
                           {item.title ? (
-                            <div className="muted" style={{ fontSize: 11.5 }}>
+                            <div className="muted plugin-title" title={item.title}>
                               {item.title}
                             </div>
                           ) : null}

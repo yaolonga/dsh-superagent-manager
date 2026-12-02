@@ -203,6 +203,10 @@ export function listDownloaded(runtime: string): DownloadedPlugin[] {
   const out: DownloadedPlugin[] = []
   for (const meta of catalog.downloaded) {
     const item = physical.get(meta.name)
+    const linkPresent =
+      typeof meta.spec === 'string' &&
+      meta.spec.startsWith('link:') &&
+      rtExists(posix.join(meta.spec.slice(5), 'package.json'))
     out.push({
       name: meta.name,
       version: item?.version ?? meta.version ?? '',
@@ -211,7 +215,7 @@ export function listDownloaded(runtime: string): DownloadedPlugin[] {
       source: meta.source ?? 'store',
       note: meta.note ?? '',
       core: Boolean(meta.core),
-      present: Boolean(item) || Boolean(meta.core),
+      present: Boolean(item) || Boolean(meta.core) || linkPresent,
     })
     physical.delete(meta.name)
   }
@@ -235,7 +239,7 @@ export function listDownloaded(runtime: string): DownloadedPlugin[] {
       name: 'dsh-superagent',
       version: typeof pkg?.version === 'string' ? pkg.version : 'local',
       spec: `link:${bundleDir}`,
-      title: typeof pkg?.description === 'string' ? pkg.description.slice(0, 120) : 'DSH SuperAgent bundle',
+      title: '',
       source: 'local',
       note: '核心',
       core: true,
