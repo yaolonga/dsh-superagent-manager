@@ -239,6 +239,16 @@ function buildWslCommand(cmd: string, args: string[], opts: RtExecOptions): { bi
   return { bin: 'wsl.exe', argv }
 }
 
+function sanitizeWslText(raw: string): string {
+  if (!IS_WIN_HOST) return raw
+  // wsl.exe emits its NAT localhost proxy notice in UTF-16LE on stderr; strip those NUL-interleaved lines.
+  return raw
+    .split(/\r?\n/)
+    .filter(line => !/^(?:w\0s\0l\0:|wsl:)/.test(line))
+    .join('\n')
+    .trim()
+}
+
 export function rtExec(cmd: string, args: string[], opts: RtExecOptions = {}): Promise<RtExecResult> {
   if (IS_WIN_HOST && !WSL_INFO.available) {
     return Promise.resolve({ ok: false, code: -1, stdout: '', stderr: 'WSL 未安装或不可用' })
@@ -258,8 +268,8 @@ export function rtExec(cmd: string, args: string[], opts: RtExecOptions = {}): P
         resolve({
           ok: !error,
           code: error?.code ?? 0,
-          stdout: String(stdout || '').trim(),
-          stderr: String(stderr || '').trim(),
+          stdout: sanitizeWslText(String(stdout || '')),
+          stderr: sanitizeWslText(String(stderr || '')),
         })
       },
     )

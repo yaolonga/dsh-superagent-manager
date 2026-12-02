@@ -118,13 +118,22 @@ export function runStreaming(
         stderr: `${stderr}\n[超时 ${Math.round(timeoutMs / 60000)} 分钟]`,
       })
     }, timeoutMs)
+    const filterWsl = (raw: string) =>
+      process.platform === 'win32'
+        ? raw
+            .split(/\r?\n/)
+            .filter(line => !/^(?:w\0s\0l\0:|wsl:)/.test(line))
+            .join('\n')
+        : raw
     child.stdout?.on('data', (chunk) => {
-      const text = chunk.toString()
+      const text = filterWsl(chunk.toString())
+      if (!text) return
       stdout += text
       onChunk?.(text)
     })
     child.stderr?.on('data', (chunk) => {
-      const text = chunk.toString()
+      const text = filterWsl(chunk.toString())
+      if (!text) return
       stderr += text
       onChunk?.(text)
     })

@@ -58,7 +58,7 @@ for spec in "${CHOSEN[@]}"; do
     *) SPECS+=("$spec") ;;
   esac
 done
-"$BASE/cli/bin/dsh" plugin --profile "$PROFILE" add "${SPECS[@]}" 2>&1 | tail -3 | sed 's/^/  /'
+"$BASE/cli/bin/dsh" plugin --profile "$PROFILE" add "${SPECS[@]}" 2>&1 | sed 's/^/  /'
 
 echo "== 4. per-project directories and machine overlay =="
 mkdir -p "$BASE/projects/$PROFILE"

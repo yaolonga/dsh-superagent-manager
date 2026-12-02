@@ -656,7 +656,8 @@ export async function createProfile(body: any, job?: InternalCreateJob) {
   )
   if (!result.ok) {
     await discardProfile(name)
-    throw new Error(`new-project 失败（已回滚）：${(result.stderr || result.stdout).slice(-1500)}`)
+    const detail = [result.stderr, result.stdout].filter(Boolean).join('\n').slice(-1500)
+    throw new Error(`new-project 失败（已回滚）：${detail}`)
   }
 
   reportStep(job, 'metadata', '写入 profile 元数据')
