@@ -227,6 +227,21 @@ export function listDownloaded(runtime: string): DownloadedPlugin[] {
       present: true,
     })
   }
+  const bundleDir = posix.join(runtime, 'bundles', 'dsh-superagent')
+  const bundleManifest = posix.join(bundleDir, 'package.json')
+  if (!out.some(item => item.name === 'dsh-superagent') && rtExists(bundleManifest)) {
+    const pkg = readJson<any>(bundleManifest)
+    out.unshift({
+      name: 'dsh-superagent',
+      version: typeof pkg?.version === 'string' ? pkg.version : 'local',
+      spec: `link:${bundleDir}`,
+      title: typeof pkg?.description === 'string' ? pkg.description.slice(0, 120) : 'DSH SuperAgent bundle',
+      source: 'local',
+      note: '核心',
+      core: true,
+      present: true,
+    })
+  }
   return out
 }
 
