@@ -286,11 +286,30 @@ export interface UpdateTargetState {
 }
 
 export interface SuperagentUpdateState extends UpdateTargetState {
+  branch?: string | null
+  remoteCommit?: string | null
+  hasBranchUpdate?: boolean
   dshVersion: string | null
   enginesDsh: string | null
   previousCommit: string | null
   previousTag: string | null
   updatedAt: string | null
+}
+
+export interface PluginUpdateCheckResponse {
+  name: string
+  current: string
+  latest: string | null
+  hasUpdate: boolean
+  error?: string | null
+}
+
+export interface PluginUpdateApplyResponse {
+  ok: boolean
+  name: string
+  from: string
+  to: string
+  runningProfiles: string[]
 }
 
 export interface UpdatesResponse {

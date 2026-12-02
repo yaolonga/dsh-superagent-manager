@@ -1,4 +1,4 @@
-import type { CatalogResponse, MarketResponse } from '@shared/types'
+import type { CatalogResponse, MarketResponse, PluginUpdateCheckResponse } from '@shared/types'
 import { useEffect, useRef, useState } from 'react'
 import { client } from '../api/client'
 
@@ -11,10 +11,11 @@ interface PluginsPageProps {
     confirmLabel?: string
     danger?: boolean
   }) => Promise<boolean>
+  onMarkPendingRestart: (names: string[], reason: string) => void
   onReload: () => Promise<void>
 }
 
-export function PluginsPage({ catalog, onToast, onConfirm, onReload }: PluginsPageProps) {
+export function PluginsPage({ catalog, onToast, onConfirm, onMarkPendingRestart, onReload }: PluginsPageProps) {
   const [tab, setTab] = useState<'market' | 'downloaded'>('market')
   const [query, setQuery] = useState('')
   const [market, setMarket] = useState<MarketResponse | null>(null)
@@ -25,6 +26,7 @@ export function PluginsPage({ catalog, onToast, onConfirm, onReload }: PluginsPa
   const [checkMsg, setCheckMsg] = useState('')
   const [pickedFile, setPickedFile] = useState<File | null>(null)
   const [busySpec, setBusySpec] = useState<string | null>(null)
+  const [pluginUpdates, setPluginUpdates] = useState<Record<string, PluginUpdateCheckResponse>>({})
   const fileRef = useRef<HTMLInputElement>(null)
 
   const downloaded = catalog?.downloaded ?? []
@@ -144,6 +146,48 @@ export function PluginsPage({ catalog, onToast, onConfirm, onReload }: PluginsPa
     try {
       await client.removePlugin(name)
       onToast(`已移除 ${name}`)
+      await onReload()
+    } catch (error: any) {
+      onToast(error.message, true)
+    } finally {
+      setBusySpec(null)
+    }
+  }
+
+  const checkOnePlugin = async (name: string) => {
+    setBusySpec(`check:${name}`)
+    try {
+      const res = await client.checkPluginUpdate(name)
+      setPluginUpdates((prev) => ({ ...prev, [name]: res }))
+      if (res.error) {
+        onToast(`${name} 检查失败：${res.error}`, true)
+      } else if (res.hasUpdate && res.latest) {
+        onToast(`发现新版 ${name}@${res.latest}（当前 ${res.current}）`)
+      } else {
+        onToast(`${name} 已是最新（${res.current}）`)
+      }
+    } catch (error: any) {
+      onToast(error.message, true)
+    } finally {
+      setBusySpec(null)
+    }
+  }
+
+  const applyPluginUpdate = async (name: string, version?: string | null) => {
+    setBusySpec(`update:${name}`)
+    try {
+      const res = await client.updatePlugin(name, version || undefined)
+      setPluginUpdates((prev) => {
+        const next = { ...prev }
+        delete next[name]
+        return next
+      })
+      if (res.runningProfiles?.length) {
+        onMarkPendingRestart(res.runningProfiles, `${name} 已更新至 ${res.to}`)
+        onToast(`已更新 ${name} → ${res.to}；请按需手动重启相关 profile`)
+      } else {
+        onToast(`已更新 ${name} → ${res.to}`)
+      }
       await onReload()
     } catch (error: any) {
       onToast(error.message, true)
@@ -391,16 +435,51 @@ export function PluginsPage({ catalog, onToast, onConfirm, onReload }: PluginsPa
                           )}
                         </td>
                         <td>
-                          {!item.core ? (
-                            <button
-                              type="button"
-                              className="danger"
-                              disabled={busySpec === item.name}
-                              onClick={() => removeDownloaded(item.name)}
-                            >
-                              {busySpec === item.name ? '处理中…' : '移除'}
-                            </button>
-                          ) : null}
+                          <div className="row" style={{ gap: 6, flexWrap: 'nowrap', justifyContent: 'flex-end' }}>
+                            {item.name === 'dsh-superagent' || item.core ? (
+                              <a className="btn sm" href="#/g/updates">
+                                检查更新
+                              </a>
+                            ) : (
+                              <>
+                                {!item.spec.startsWith('link:') ? (
+                                  pluginUpdates[item.name]?.hasUpdate && pluginUpdates[item.name]?.latest ? (
+                                    <button
+                                      type="button"
+                                      className="sm primary"
+                                      disabled={busySpec === `update:${item.name}`}
+                                      onClick={() => applyPluginUpdate(item.name, pluginUpdates[item.name]?.latest)}
+                                    >
+                                      {busySpec === `update:${item.name}`
+                                        ? '更新中…'
+                                        : `更新到 ${pluginUpdates[item.name]?.latest}`}
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      className="sm"
+                                      disabled={busySpec === `check:${item.name}`}
+                                      onClick={() => checkOnePlugin(item.name)}
+                                    >
+                                      {busySpec === `check:${item.name}`
+                                        ? '检查中…'
+                                        : pluginUpdates[item.name] && !pluginUpdates[item.name]?.error
+                                          ? '已是最新'
+                                          : '检查更新'}
+                                    </button>
+                                  )
+                                ) : null}
+                                <button
+                                  type="button"
+                                  className="sm danger"
+                                  disabled={busySpec === item.name || busySpec === `update:${item.name}`}
+                                  onClick={() => removeDownloaded(item.name)}
+                                >
+                                  {busySpec === item.name ? '处理中…' : '移除'}
+                                </button>
+                              </>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     ))

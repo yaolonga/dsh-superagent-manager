@@ -4,19 +4,22 @@ import { type IncomingMessage, type ServerResponse, createServer } from 'node:ht
 import { networkInterfaces } from 'node:os'
 import { dirname, extname, join, posix, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { listDir, readOverlay, readProject } from './infra/dsh-client.js'
+import { listDir, readOverlay, readProfilePackage, readProject } from './infra/dsh-client.js'
 import { parsePanelRoute, proxyPanelHttp, proxyPanelUpgrade } from './infra/panel-proxy.js'
 import {
   HOST,
   LOGS,
   PATHS,
   PORT,
+  PROFILES,
   PROJECTS,
   RUNTIME,
   TOKEN,
   getPanelProxyEnabled,
   getProxyConfig,
   isPortListening,
+  proxyEnv,
+  run,
   saveProxyConfig,
   setPanelProxyEnabled,
   testProxyConnection,
@@ -25,6 +28,7 @@ import { rtReadText, rtStat, rtWriteText } from './infra/runtime.js'
 import {
   DEFAULT_MARKET_INDEX,
   catalogPath,
+  checkPluginUpdate,
   defaultApiKeyEnv,
   downloadPlugins,
   envHasKey,
@@ -43,6 +47,7 @@ import {
 import { runChecks, runProfileChecks } from './services/checks.js'
 import { latestBootstrapJob, readBootstrapJob, startBootstrapJob } from './services/bootstrap.js'
 import {
+  applySuperagentSourceUpdate,
   applySuperagentUpdate,
   checkUpdates,
   rollbackSuperagent,
@@ -356,6 +361,11 @@ const server = createServer(async (req, res) => {
       json(res, 200, await applySuperagentUpdate(input.tag))
       return
     }
+    if (req.method === 'POST' && url.pathname === '/api/updates/superagent/pull') {
+      const input = await readBody(req)
+      json(res, 200, await applySuperagentSourceUpdate(input.branch))
+      return
+    }
     if (req.method === 'POST' && url.pathname === '/api/updates/superagent/rollback') {
       json(res, 200, await rollbackSuperagent())
       return
@@ -488,6 +498,46 @@ const server = createServer(async (req, res) => {
     if (req.method === 'POST' && url.pathname === '/api/plugin/download') {
       const input = await readBody(req)
       json(res, 200, await downloadPlugins(RUNTIME, input.specs ?? [], input.source ?? 'manual'))
+      return
+    }
+    if (req.method === 'POST' && url.pathname === '/api/plugin/check-update') {
+      const input = await readBody(req)
+      json(res, 200, await checkPluginUpdate(RUNTIME, String(input.name ?? '')))
+      return
+    }
+    if (req.method === 'POST' && url.pathname === '/api/plugin/update') {
+      const input = await readBody(req)
+      const name = String(input.name ?? '').trim()
+      const check = await checkPluginUpdate(RUNTIME, name)
+      const targetVersion = String(input.version ?? check.latest ?? '').trim()
+      if (!targetVersion) throw new Error(check.error || `无法获取 ${name} 的最新版本`)
+      const existing = listDownloaded(RUNTIME).find((item) => item.name === name)
+      const dl = await downloadPlugins(RUNTIME, [`${name}@${targetVersion}`], existing?.source || 'manual')
+      if (!dl.ok) throw new Error(dl.rejected?.[0]?.error || `更新 ${name} 失败`)
+
+      const runningProfiles: string[] = []
+      const profileNames = listDir(PROFILES)
+        .filter((e) => e.isDirectory())
+        .map((e) => e.name)
+      for (const pName of profileNames) {
+        const pkg = readProfilePackage(pName)
+        if (!pkg.dependencies[name]) continue
+        await run(
+          posix.join(PATHS.dsh, 'bin', 'dsh'),
+          ['plugin', '--profile', pName, 'add', `${name}@${targetVersion}`],
+          10 * 60_000,
+          proxyEnv(),
+        )
+        const overlay = readOverlay(pName)
+        if (overlay.port && isPortListening(overlay.port)) runningProfiles.push(pName)
+      }
+      json(res, 200, {
+        ok: true,
+        name,
+        from: check.current,
+        to: targetVersion,
+        runningProfiles,
+      })
       return
     }
     if (req.method === 'POST' && url.pathname === '/api/plugin/remove') {

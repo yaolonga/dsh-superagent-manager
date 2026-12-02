@@ -10,6 +10,8 @@ import type {
   MarketResponse,
   OverviewResponse,
   PlatformInfoResponse,
+  PluginUpdateApplyResponse,
+  PluginUpdateCheckResponse,
   ProfileDetailResponse,
   ProfileLogsResponse,
   ProfileSourceResponse,
@@ -75,6 +77,16 @@ export const client = {
     api<{ checks: any[] }>('/api/plugin/validate', { method: 'POST', body: JSON.stringify({ specs }) }),
   downloadPlugins: (specs: string[], source = 'manual') =>
     api<any>('/api/plugin/download', { method: 'POST', body: JSON.stringify({ specs, source }) }),
+  checkPluginUpdate: (name: string) =>
+    api<PluginUpdateCheckResponse>('/api/plugin/check-update', {
+      method: 'POST',
+      body: JSON.stringify({ name }),
+    }),
+  updatePlugin: (name: string, version?: string) =>
+    api<PluginUpdateApplyResponse>('/api/plugin/update', {
+      method: 'POST',
+      body: JSON.stringify({ name, version }),
+    }),
   removePlugin: (name: string) =>
     api('/api/plugin/remove', { method: 'POST', body: JSON.stringify({ name }) }),
   setMarketIndexes: (indexes: string[]) =>
@@ -160,8 +172,15 @@ export const client = {
       body: JSON.stringify({ days }),
     }),
   updates: (fresh = false) => api<UpdatesResponse>(`/api/updates${fresh ? '?fresh=1' : ''}`),
-  saveUpdateConfig: (payload: { managerRepo?: string | null; superagentRepo?: string | null }) =>
-    api<{ ok: boolean; updates: { managerRepo: string | null; superagentRepo: string | null } }>(
+  saveUpdateConfig: (payload: {
+    managerRepo?: string | null
+    superagentRepo?: string | null
+    superagentBranch?: string | null
+  }) =>
+    api<{
+      ok: boolean
+      updates: { managerRepo: string | null; superagentRepo: string | null; superagentBranch: string | null }
+    }>(
       '/api/updates/config',
       {
         method: 'POST',
@@ -172,6 +191,11 @@ export const client = {
     api<SuperagentApplyResult>('/api/updates/superagent/apply', {
       method: 'POST',
       body: JSON.stringify({ tag }),
+    }),
+  pullSuperagentSource: (branch?: string) =>
+    api<SuperagentApplyResult>('/api/updates/superagent/pull', {
+      method: 'POST',
+      body: JSON.stringify({ branch }),
     }),
   rollbackSuperagent: () =>
     api<SuperagentApplyResult>('/api/updates/superagent/rollback', {

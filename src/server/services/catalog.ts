@@ -183,6 +183,30 @@ export async function downloadPlugins(runtime: string, specs: string[], source =
   }
 }
 
+export async function checkPluginUpdate(runtime: string, name: string) {
+  const clean = String(name ?? '').trim()
+  if (!NPM_NAME.test(clean)) throw new Error(`非法的插件名：${clean}`)
+  const entry = listDownloaded(runtime).find(item => item.name === clean)
+  if (!entry) throw new Error(`已下载列表里找不到 ${clean}`)
+  if (entry.core || entry.spec.startsWith('link:')) {
+    return { name: clean, current: entry.version, latest: entry.version, hasUpdate: false, error: null }
+  }
+  const npm = posix.join(layout(runtime).node, 'bin', 'npm')
+  const res = await run(npm, ['view', clean, 'version'], 45_000, runtimeEnv(runtime), runtime)
+  if (!res.ok || !res.stdout) {
+    const reason = (res.stderr || res.stdout).split('\n').filter(Boolean).slice(-1)[0] ?? '查询最新版本失败'
+    return { name: clean, current: entry.version, latest: null, hasUpdate: false, error: reason.slice(0, 160) }
+  }
+  const latest = res.stdout.trim().split(/\s+/).pop() || ''
+  return {
+    name: clean,
+    current: entry.version,
+    latest: latest || null,
+    hasUpdate: Boolean(latest && latest !== entry.version),
+    error: null,
+  }
+}
+
 export async function removeDownloaded(runtime: string, name: string) {
   if (!name) throw new Error('缺少插件名')
   const entry = readCatalog(runtime).downloaded.find((item: any) => item.name === name)

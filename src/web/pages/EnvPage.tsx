@@ -60,6 +60,7 @@ export function EnvPage({
   const [editingRepos, setEditingRepos] = useState(false)
   const [mgrRepoInput, setMgrRepoInput] = useState('')
   const [saRepoInput, setSaRepoInput] = useState('')
+  const [saBranchInput, setSaBranchInput] = useState('')
   const [bootJob, setBootJob] = useState<BootstrapJobState | null>(null)
   const [bootWithLark, setBootWithLark] = useState(true)
   const [startingBoot, setStartingBoot] = useState(false)
@@ -199,6 +200,7 @@ export function EnvPage({
   const openRepoEditor = () => {
     setMgrRepoInput(updates?.manager.repo ?? '')
     setSaRepoInput(updates?.superagent.repo ?? '')
+    setSaBranchInput(updates?.superagent.branch ?? 'master')
     setEditingRepos(true)
   }
 
@@ -208,6 +210,7 @@ export function EnvPage({
       await client.saveUpdateConfig({
         managerRepo: mgrRepoInput.trim() || null,
         superagentRepo: saRepoInput.trim() || null,
+        superagentBranch: saBranchInput.trim() || null,
       })
       setEditingRepos(false)
       onUpdatesLoaded(await client.updates(true))
@@ -243,6 +246,39 @@ export function EnvPage({
           res.runningProfiles.length
             ? `已更新到 ${res.to}，请按需手动重启运行中的 profile 使新版本生效`
             : `DSH SuperAgent 插件已更新到 ${res.to}`,
+        )
+        onUpdatesLoaded(await client.updates(true))
+      }
+    } catch (error: any) {
+      onToast(error.message, true)
+    } finally {
+      setApplyingSa(false)
+    }
+  }
+
+  const handlePullSuperagentSource = async () => {
+    const branch = updates?.superagent.branch || 'master'
+    const yes = await onConfirm({
+      title: `从源码分支 ${branch} 拉取并构建 DSH SuperAgent`,
+      message:
+        `将从 ${updates?.superagent.repo || 'origin'} 的 ${branch} 分支拉取最新源码、校验 DSH 版本兼容性并按需安装依赖与构建。构建失败会自动回滚，完成后不会自动重启正在运行的 profile，请自行按需重启。`,
+      confirmLabel: '拉取并构建',
+    })
+    if (!yes) return
+    setApplyingSa(true)
+    try {
+      onToast(`正在从 ${branch} 拉取源码并构建…`)
+      const res = await client.pullSuperagentSource(branch)
+      if (!res.ok) {
+        onToast(res.error || '源码更新失败', true)
+      } else {
+        if (res.needRestart && res.runningProfiles.length) {
+          onMarkPendingRestart(res.runningProfiles, `DSH SuperAgent 已从源码更新到 ${res.to}`)
+        }
+        onToast(
+          res.runningProfiles.length
+            ? `已从源码构建更新到 ${res.to}，请按需手动重启相关 profile 生效`
+            : `DSH SuperAgent 已从源码构建更新到 ${res.to}`,
         )
         onUpdatesLoaded(await client.updates(true))
       }
@@ -986,6 +1022,16 @@ export function EnvPage({
                   placeholder="例如：yaolonga/dsh-superagent-prototype"
                 />
               </label>
+              <label style={{ display: 'grid', gap: 4 }}>
+                <span className="muted" style={{ fontSize: 12 }}>
+                  DSH SuperAgent 源码分支（用于源码拉取构建更新，默认 master）
+                </span>
+                <input
+                  value={saBranchInput}
+                  onChange={(e) => setSaBranchInput(e.target.value)}
+                  placeholder="master"
+                />
+              </label>
               <div className="row">
                 <button type="button" className="primary" disabled={busyUpdates} onClick={saveRepos}>
                   保存并检测
@@ -1003,7 +1049,10 @@ export function EnvPage({
               </div>
               <div style={{ display: 'contents' }}>
                 <dt>DSH SuperAgent 插件更新源</dt>
-                <dd className="mono">{superagent.repo || '未检测到 origin'}</dd>
+                <dd className="mono">
+                  {superagent.repo || '未检测到 origin'}
+                  {superagent.branch ? ` @ ${superagent.branch}` : ''}
+                </dd>
               </div>
             </dl>
           )}
@@ -1012,10 +1061,15 @@ export function EnvPage({
         <div className="card">
           <div className="row" style={{ marginBottom: 8 }}>
             <h2 style={{ margin: 0 }}>DSH SuperAgent 插件</h2>
+            {superagent.hasBranchUpdate ? (
+              <span className="tag warn">
+                源码有新提交 ({superagent.branch || 'master'}@{superagent.remoteCommit})
+              </span>
+            ) : null}
             {superagent.hasUpdate ? (
-              <span className="tag warn">可更新至 {superagent.latest?.tag}</span>
+              <span className="tag warn">Release 可更新至 {superagent.latest?.tag}</span>
             ) : superagent.latest ? (
-              <span className="tag ok">已是最新</span>
+              <span className="tag ok">Release 已是最新</span>
             ) : (
               <span className="tag">暂无 Release</span>
             )}
@@ -1030,6 +1084,17 @@ export function EnvPage({
                 回滚上一版（{superagent.previousTag || superagent.previousCommit.slice(0, 7)}）
               </button>
             ) : null}
+            <button
+              type="button"
+              className={superagent.hasBranchUpdate ? 'primary sm' : 'sm'}
+              disabled={applyingSa}
+              onClick={handlePullSuperagentSource}
+              title={`从 ${superagent.repo || 'origin'} 的 ${superagent.branch || 'master'} 分支拉取源码并构建`}
+            >
+              {applyingSa
+                ? '更新中…'
+                : `源码拉取构建（${superagent.branch || 'master'}）`}
+            </button>
             {superagent.latest?.tag ? (
               <button
                 type="button"
@@ -1040,7 +1105,7 @@ export function EnvPage({
                 {applyingSa
                   ? '更新中…'
                   : superagent.hasUpdate
-                    ? `更新到 ${superagent.latest.tag}`
+                    ? `Release 更新到 ${superagent.latest.tag}`
                     : `重新部署 ${superagent.latest.tag}`}
               </button>
             ) : null}
@@ -1053,8 +1118,14 @@ export function EnvPage({
                 (<span className="mono">{superagent.currentCommit}</span>)
               </>
             ) : null}
+            {superagent.remoteCommit ? (
+              <>
+                {' '}
+                · 远端 {superagent.branch || 'master'}：<span className="mono">{superagent.remoteCommit}</span>
+              </>
+            ) : null}
             {superagent.latest?.publishedAt ? (
-              <> · 最新发布：{new Date(superagent.latest.publishedAt).toLocaleString('zh-CN')}</>
+              <> · 最新 Release：{new Date(superagent.latest.publishedAt).toLocaleString('zh-CN')}</>
             ) : null}
           </div>
           {superagent.error ? <div className="muted">{superagent.error}</div> : null}

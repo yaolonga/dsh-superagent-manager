@@ -509,6 +509,7 @@ export function App() {
                   catalog={catalog}
                   onToast={showToast}
                   onConfirm={askConfirm}
+                  onMarkPendingRestart={markPendingRestart}
                   onReload={() => load(true)}
                 />
               ) : route.page === 'identity' ? (

@@ -19,12 +19,14 @@ const TAG_RE = /^[A-Za-z0-9._/-]+$/
 
 export const DEFAULT_MANAGER_REPO = 'yaolonga/dsh-superagent-manager'
 export const DEFAULT_SUPERAGENT_REPO = 'yaolonga/dsh-superagent-prototype'
+export const DEFAULT_SUPERAGENT_BRANCH = 'master'
 
 let superagentOpInFlight = false
 
 interface UpdateConfig {
   managerRepo?: string | null
   superagentRepo?: string | null
+  superagentBranch?: string | null
 }
 
 interface UpdateStateRecord {
@@ -69,9 +71,11 @@ export function parseGithubRepo(input: string | null | undefined): string | null
 
 function readUpdateConfig(): UpdateConfig {
   const config = readJson<any>(PATHS.configFile) ?? {}
+  const rawBranch = typeof config.updates?.superagentBranch === 'string' ? config.updates.superagentBranch.trim() : ''
   return {
     managerRepo: parseGithubRepo(config.updates?.managerRepo),
     superagentRepo: parseGithubRepo(config.updates?.superagentRepo),
+    superagentBranch: rawBranch && TAG_RE.test(rawBranch) ? rawBranch : null,
   }
 }
 
@@ -85,12 +89,15 @@ export function saveUpdateConfig(input: UpdateConfig): UpdateConfig {
   }
   const managerRepo = input.managerRepo ? parseGithubRepo(input.managerRepo) : null
   const superagentRepo = input.superagentRepo ? parseGithubRepo(input.superagentRepo) : null
+  const rawBranch = typeof input.superagentBranch === 'string' ? input.superagentBranch.trim() : ''
   if (input.managerRepo && !managerRepo) throw new Error('管理台更新源格式应为 owner/repo')
   if (input.superagentRepo && !superagentRepo) throw new Error('DSH SuperAgent 插件更新源格式应为 owner/repo')
+  if (rawBranch && !TAG_RE.test(rawBranch)) throw new Error('分支名格式不合法')
   config.updates = {
     ...(config.updates ?? {}),
     managerRepo,
     superagentRepo,
+    superagentBranch: rawBranch || null,
   }
   config.updatedAt = new Date().toISOString()
   rtWriteText(PATHS.configFile, `${JSON.stringify(config, null, 2)}\n`)
@@ -259,6 +266,17 @@ async function detectSuperagentLocal() {
   }
 }
 
+async function fetchRemoteBranchHead(repo: string | null, branch: string): Promise<string | null> {
+  if (!repo || !rtExists(BUNDLE_DIR)) return null
+  const remoteUrl = `https://github.com/${repo}.git`
+  const args = ['-C', BUNDLE_DIR, 'ls-remote', '--heads', remoteUrl, `refs/heads/${branch}`]
+  let res = await run('git', args, 15_000)
+  if (!res.ok) res = await run('git', args, 15_000, proxyEnv())
+  if (!res.ok || !res.stdout) return null
+  const sha = res.stdout.trim().split(/\s+/)[0]
+  return sha && /^[a-f0-9]{7,40}$/i.test(sha) ? sha.slice(0, 7) : null
+}
+
 export async function checkUpdates(fresh = false): Promise<UpdatesResponse> {
   if (!fresh && cachedResponse && Date.now() - cachedResponse.at < CACHE_TTL_MS) {
     return cachedResponse.data
@@ -270,12 +288,14 @@ export async function checkUpdates(fresh = false): Promise<UpdatesResponse> {
 
   const managerRepo = cfg.managerRepo ?? mgrPkg.repo ?? DEFAULT_MANAGER_REPO
   const superagentRepo = cfg.superagentRepo ?? localSa.originRepo ?? DEFAULT_SUPERAGENT_REPO
+  const superagentBranch = cfg.superagentBranch ?? DEFAULT_SUPERAGENT_BRANCH
 
-  const [mgrRelease, saRelease] = await Promise.all([
+  const [mgrRelease, saRelease, remoteCommit] = await Promise.all([
     managerRepo ? fetchReleases(managerRepo) : Promise.resolve({ latest: null, releases: [], error: null }),
     superagentRepo
       ? fetchReleases(superagentRepo)
       : Promise.resolve({ latest: null, releases: [], error: null }),
+    fetchRemoteBranchHead(superagentRepo, superagentBranch),
   ])
 
   const manager: UpdateTargetState = {
@@ -288,8 +308,12 @@ export async function checkUpdates(fresh = false): Promise<UpdatesResponse> {
   }
 
   const saCurrentRef = localSa.tag || localSa.version
+  const hasBranchUpdate = Boolean(remoteCommit && localSa.commit && remoteCommit !== localSa.commit)
   const superagent: SuperagentUpdateState = {
     repo: superagentRepo,
+    branch: superagentBranch,
+    remoteCommit,
+    hasBranchUpdate,
     currentVersion: localSa.version,
     currentCommit: localSa.commit,
     currentTag: localSa.tag,
@@ -341,10 +365,8 @@ async function listRunningProfiles(): Promise<string[]> {
   }
 }
 
-async function gitFetchTarget(remoteUrl: string, tag?: string) {
-  const args = tag
-    ? ['-C', BUNDLE_DIR, 'fetch', '--force', remoteUrl, `refs/tags/${tag}:refs/tags/${tag}`]
-    : ['-C', BUNDLE_DIR, 'fetch', '--tags', '--force', remoteUrl]
+async function gitFetchRef(remoteUrl: string, refspec: string) {
+  const args = ['-C', BUNDLE_DIR, 'fetch', '--force', remoteUrl, refspec]
   let res = await run('git', args, 60_000)
   if (!res.ok) {
     res = await run('git', args, 60_000, proxyEnv())
@@ -358,23 +380,29 @@ export async function applySuperagentUpdate(requestedTag?: string): Promise<Supe
   }
   superagentOpInFlight = true
   try {
-    return await doApplySuperagentUpdate(requestedTag)
+    return await doApplySuperagentRelease(requestedTag)
   } finally {
     superagentOpInFlight = false
   }
 }
 
-async function doApplySuperagentUpdate(requestedTag?: string): Promise<SuperagentApplyResult> {
-  if (!rtExists(BUNDLE_DIR)) {
-    throw new Error(`找不到 DSH SuperAgent 插件目录：${BUNDLE_DIR}`)
+export async function applySuperagentSourceUpdate(requestedBranch?: string): Promise<SuperagentApplyResult> {
+  if (superagentOpInFlight) {
+    throw new Error('DSH SuperAgent 插件正在执行更新或回滚，请稍候')
   }
-  const status = await checkUpdates(true)
-  const targetTag = (requestedTag || status.superagent.latest?.tag || '').trim()
-  if (!targetTag) throw new Error('没有可用的 GitHub Release 版本可更新')
-  if (!TAG_RE.test(targetTag)) throw new Error(`非法的 Release 标签：${targetTag}`)
-  const repo = status.superagent.repo
-  if (!repo) throw new Error('未配置 DSH SuperAgent 插件更新源')
+  superagentOpInFlight = true
+  try {
+    return await doApplySuperagentSource(requestedBranch)
+  } finally {
+    superagentOpInFlight = false
+  }
+}
 
+async function applySuperagentCommit(opts: {
+  targetCommit: string
+  targetLabel: string
+  dshVersion: string | null
+}): Promise<SuperagentApplyResult> {
   const beforeFull = await run('git', ['-C', BUNDLE_DIR, 'rev-parse', 'HEAD'], 10_000)
   if (!beforeFull.ok) throw new Error(`读取当前 commit 失败：${beforeFull.stderr}`)
   const beforeCommit = beforeFull.stdout.trim()
@@ -382,17 +410,7 @@ async function doApplySuperagentUpdate(requestedTag?: string): Promise<Superagen
   const beforeTagRes = await run('git', ['-C', BUNDLE_DIR, 'describe', '--tags', '--exact-match'], 10_000)
   const beforeTag = beforeTagRes.ok ? beforeTagRes.stdout.trim() : null
 
-  const remoteUrl = `https://github.com/${repo}.git`
-  const fetchRes = await gitFetchTarget(remoteUrl, targetTag)
-  if (!fetchRes.ok) {
-    throw new Error(`拉取 Release ${targetTag} 失败：${fetchRes.stderr || fetchRes.stdout}`)
-  }
-
-  const targetCommitRes = await run('git', ['-C', BUNDLE_DIR, 'rev-parse', `${targetTag}^{commit}`], 10_000)
-  if (!targetCommitRes.ok) {
-    throw new Error(`无法解析标签 ${targetTag}：${targetCommitRes.stderr}`)
-  }
-  const targetCommit = targetCommitRes.stdout.trim()
+  const { targetCommit, targetLabel, dshVersion } = opts
 
   // Version wall check against engines.dsh before touching working tree.
   const pkgShow = await run('git', ['-C', BUNDLE_DIR, 'show', `${targetCommit}:package.json`], 10_000)
@@ -400,9 +418,9 @@ async function doApplySuperagentUpdate(requestedTag?: string): Promise<Superagen
     try {
       const nextPkg = JSON.parse(pkgShow.stdout)
       const nextEngines = nextPkg?.engines?.dsh ? String(nextPkg.engines.dsh) : null
-      if (!isDshCompatible(status.superagent.dshVersion, nextEngines)) {
+      if (!isDshCompatible(dshVersion, nextEngines)) {
         throw new Error(
-          `版本墙拦截：${targetTag} 要求 DSH CLI ${nextEngines}，当前内置版本为 ${status.superagent.dshVersion}。请先升级 dsh-superagent-manager。`,
+          `版本墙拦截：${targetLabel} 要求 DSH CLI ${nextEngines}，当前内置版本为 ${dshVersion}。请先升级 dsh-superagent-manager。`,
         )
       }
     } catch (e: any) {
@@ -417,7 +435,9 @@ async function doApplySuperagentUpdate(requestedTag?: string): Promise<Superagen
   )
   const changed = diffRes.ok ? diffRes.stdout.split('\n').filter(Boolean) : []
   const needInstall = changed.some((f) => /^(pnpm-lock\.yaml|package\.json)$/.test(f))
-  const needBuild = changed.some((f) => /^(src\/|tsdown\.config\.ts$|package\.json$)/.test(f))
+  const needBuild =
+    !rtExists(posix.join(BUNDLE_DIR, 'lib')) ||
+    changed.some((f) => /^(src\/|tsdown\.config\.ts$|package\.json$)/.test(f))
   const needRestart =
     changed.length === 0 ||
     changed.some((f) =>
@@ -430,7 +450,7 @@ async function doApplySuperagentUpdate(requestedTag?: string): Promise<Superagen
     30_000,
   )
   if (!checkoutRes.ok) {
-    throw new Error(`切换到 ${targetTag} 失败：${checkoutRes.stderr}`)
+    throw new Error(`切换到 ${targetLabel} 失败：${checkoutRes.stderr}`)
   }
 
   const rollbackOnFail = async (reason: string): Promise<SuperagentApplyResult> => {
@@ -439,8 +459,8 @@ async function doApplySuperagentUpdate(requestedTag?: string): Promise<Superagen
     return {
       ok: false,
       from: beforeTag || beforeShort,
-      to: targetTag,
-      tag: targetTag,
+      to: targetLabel,
+      tag: targetLabel,
       installed: false,
       built: false,
       needRestart: false,
@@ -464,7 +484,7 @@ async function doApplySuperagentUpdate(requestedTag?: string): Promise<Superagen
     previousCommit: beforeCommit,
     previousTag: beforeTag,
     currentCommit: targetCommit,
-    currentTag: targetTag,
+    currentTag: targetLabel,
     updatedAt: new Date().toISOString(),
   }
   rtWriteText(UPDATE_STATE_FILE, `${JSON.stringify(record, null, 2)}\n`)
@@ -474,13 +494,69 @@ async function doApplySuperagentUpdate(requestedTag?: string): Promise<Superagen
   return {
     ok: true,
     from: beforeTag || beforeShort,
-    to: targetTag,
-    tag: targetTag,
+    to: targetLabel,
+    tag: targetLabel,
     installed: needInstall,
     built: needBuild,
     needRestart,
     runningProfiles,
   }
+}
+
+async function doApplySuperagentRelease(requestedTag?: string): Promise<SuperagentApplyResult> {
+  if (!rtExists(BUNDLE_DIR)) {
+    throw new Error(`找不到 DSH SuperAgent 插件目录：${BUNDLE_DIR}`)
+  }
+  const status = await checkUpdates(true)
+  const targetTag = (requestedTag || status.superagent.latest?.tag || '').trim()
+  if (!targetTag) throw new Error('没有可用的 GitHub Release 版本可更新')
+  if (!TAG_RE.test(targetTag)) throw new Error(`非法的 Release 标签：${targetTag}`)
+  const repo = status.superagent.repo
+  if (!repo) throw new Error('未配置 DSH SuperAgent 插件更新源')
+
+  const remoteUrl = `https://github.com/${repo}.git`
+  const fetchRes = await gitFetchRef(remoteUrl, `refs/tags/${targetTag}:refs/tags/${targetTag}`)
+  if (!fetchRes.ok) {
+    throw new Error(`拉取 Release ${targetTag} 失败：${fetchRes.stderr || fetchRes.stdout}`)
+  }
+
+  const targetCommitRes = await run('git', ['-C', BUNDLE_DIR, 'rev-parse', `${targetTag}^{commit}`], 10_000)
+  if (!targetCommitRes.ok) {
+    throw new Error(`无法解析标签 ${targetTag}：${targetCommitRes.stderr}`)
+  }
+  return applySuperagentCommit({
+    targetCommit: targetCommitRes.stdout.trim(),
+    targetLabel: targetTag,
+    dshVersion: status.superagent.dshVersion,
+  })
+}
+
+async function doApplySuperagentSource(requestedBranch?: string): Promise<SuperagentApplyResult> {
+  if (!rtExists(BUNDLE_DIR)) {
+    throw new Error(`找不到 DSH SuperAgent 插件目录：${BUNDLE_DIR}`)
+  }
+  const status = await checkUpdates(true)
+  const branch = (requestedBranch || status.superagent.branch || DEFAULT_SUPERAGENT_BRANCH).trim()
+  if (!TAG_RE.test(branch)) throw new Error(`非法的分支名：${branch}`)
+  const repo = status.superagent.repo
+  if (!repo) throw new Error('未配置 DSH SuperAgent 插件更新源')
+
+  const remoteUrl = `https://github.com/${repo}.git`
+  const fetchRes = await gitFetchRef(remoteUrl, `refs/heads/${branch}`)
+  if (!fetchRes.ok) {
+    throw new Error(`拉取分支 ${branch} 失败：${fetchRes.stderr || fetchRes.stdout}`)
+  }
+
+  const targetCommitRes = await run('git', ['-C', BUNDLE_DIR, 'rev-parse', 'FETCH_HEAD'], 10_000)
+  if (!targetCommitRes.ok) {
+    throw new Error(`无法解析分支 ${branch}：${targetCommitRes.stderr}`)
+  }
+  const targetCommit = targetCommitRes.stdout.trim()
+  return applySuperagentCommit({
+    targetCommit,
+    targetLabel: `${branch}@${targetCommit.slice(0, 7)}`,
+    dshVersion: status.superagent.dshVersion,
+  })
 }
 
 export async function rollbackSuperagent(): Promise<SuperagentApplyResult> {
