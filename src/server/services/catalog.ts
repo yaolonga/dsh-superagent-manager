@@ -53,11 +53,23 @@ function ensureStore(runtime: string): string {
 export function storePlugins(runtime: string) {
   const manifest = readJson<any>(posix.join(storePath(runtime), 'package.json'))
   const dependencies: Record<string, string> = manifest?.dependencies ?? {}
-  return Object.entries(dependencies).map(([name, version]) => ({
-    name,
-    version: String(version),
-    spec: String(version).startsWith('link:') ? `link:${String(version).slice(5)}` : `${name}@${version}`,
-  }))
+  return Object.entries(dependencies).map(([name, version]) => {
+    const raw = String(version)
+    if (raw.startsWith('link:')) {
+      const target = raw.slice(5)
+      const linkedPkg = readJson<any>(posix.join(target, 'package.json'))
+      return {
+        name,
+        version: typeof linkedPkg?.version === 'string' ? linkedPkg.version : 'local',
+        spec: `link:${target}`,
+      }
+    }
+    return {
+      name,
+      version: raw,
+      spec: `${name}@${raw}`,
+    }
+  })
 }
 
 export function specName(spec: string): string {
