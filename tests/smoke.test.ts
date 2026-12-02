@@ -41,6 +41,18 @@ describe.skipIf(!existsSync(CLI_PATH))('Server API smoke', () => {
     if (child && !child.killed) child.kill()
   })
 
+  it('renders token login page on unauthenticated root GET and shows error on bad token', async () => {
+    const res = await fetch(`http://127.0.0.1:${TEST_PORT}/`)
+    expect(res.status).toBe(401)
+    expect(res.headers.get('content-type')).toContain('text/html')
+    const html = await res.text()
+    expect(html).toContain('name="token"')
+
+    const badRes = await fetch(`http://127.0.0.1:${TEST_PORT}/?token=wrong-token`)
+    expect(badRes.status).toBe(401)
+    expect(await badRes.text()).toContain('Token 不正确')
+  })
+
   it('rejects unauthenticated API requests with 401', async () => {
     const res = await fetch(`http://127.0.0.1:${TEST_PORT}/api/platform`)
     expect(res.status).toBe(401)

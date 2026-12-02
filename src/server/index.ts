@@ -9,6 +9,7 @@ import { parsePanelRoute, proxyPanelHttp, proxyPanelUpgrade } from './infra/pane
 import {
   HOST,
   LOGS,
+  PATHS,
   PORT,
   PROJECTS,
   RUNTIME,
@@ -185,11 +186,67 @@ function serveStatic(pathname: string, res: ServerResponse): boolean {
   return true
 }
 
+function renderLoginPage(invalidToken: boolean): string {
+  const errHtml = invalidToken
+    ? '<div class="err">Token 不正确，请检查后重试。</div>'
+    : ''
+  const tokenPath = PATHS.tokenFile.replace(/&/g, '&amp;').replace(/</g, '&lt;')
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>登录 · DSH SuperAgent Manager</title>
+<style>
+  :root{--bg:#fafafa;--card:#fff;--fg:#111;--muted:#666;--border:#e5e5e5;--err:#b91c1c;--err-bg:#fef2f2;--btn-bg:#111;--btn-fg:#fff}
+  @media(prefers-color-scheme:dark){:root{--bg:#111214;--card:#18191c;--fg:#f3f4f6;--muted:#9ca3af;--border:#2b2d31;--err:#fca5a5;--err-bg:rgba(239,68,68,.12);--btn-bg:#f3f4f6;--btn-fg:#111}}
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100vh;display:grid;place-items:center;padding:20px;background:var(--bg);color:var(--fg);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif}
+  .card{width:100%;max-width:400px;background:var(--card);border:1px solid var(--border);border-radius:14px;padding:24px;box-shadow:0 8px 30px rgba(0,0,0,.06)}
+  .head{display:flex;align-items:center;gap:10px;margin-bottom:6px}
+  h1{margin:0;font-size:17px;font-weight:600}
+  p{margin:0 0 16px;font-size:13px;color:var(--muted)}
+  .err{margin-bottom:12px;padding:9px 12px;border-radius:8px;font-size:12.5px;color:var(--err);background:var(--err-bg);border:1px solid color-mix(in srgb,var(--err) 30%,transparent)}
+  input{width:100%;height:38px;padding:0 12px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--fg);font-size:13.5px;outline:none}
+  input:focus{border-color:var(--fg)}
+  button{margin-top:10px;width:100%;height:38px;border:0;border-radius:8px;background:var(--btn-bg);color:var(--btn-fg);font-size:13.5px;font-weight:500;cursor:pointer}
+  button:hover{opacity:.9}
+  .hint{margin-top:16px;padding-top:14px;border-top:1px solid var(--border);font-size:12px;color:var(--muted);line-height:1.7}
+  code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;padding:1px 5px;border-radius:4px;border:1px solid var(--border)}
+</style>
+</head>
+<body>
+  <form class="card" method="GET" action="/" id="f">
+    <div class="head">
+      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M2.1 7.3c0-.5.5-.8.9-.7 2 .4 3.7 1.2 5 2.6h8.4A6.3 6.3 0 0 1 22.7 15v.9c0 .4-.3.7-.7.7H8a5.9 5.9 0 0 1-5.9-5.9V7.3z"/><path fill="currentColor" d="M14.1 9.2c1.1-1.7 2.8-2.6 5-2.6-.8 1.7-2.2 2.8-4 3.2z" opacity=".85"/><circle cx="17.1" cy="13.4" r="1.05" fill="var(--card)"/></svg>
+      <h1>DSH SuperAgent Manager</h1>
+    </div>
+    <p>请输入访问 Token 登录管理台（也支持直接粘贴完整带 token 的 URL）</p>
+    ${errHtml}
+    <input id="tok" name="token" type="password" placeholder="粘贴访问 Token" autocomplete="current-password" autofocus required>
+    <button type="submit">登录</button>
+    <div class="hint">
+      在服务器终端执行 <code>dsh-superagent-manager --print-token</code> 或查看 <code>${tokenPath}</code> 即可获取 Token。
+    </div>
+  </form>
+  <script>
+    document.getElementById('f').addEventListener('submit', function () {
+      var el = document.getElementById('tok');
+      var v = (el.value || '').trim();
+      var m = /[?&]token=([^&#\\s]+)/.exec(v);
+      el.value = m ? decodeURIComponent(m[1]) : v;
+    });
+  </script>
+</body>
+</html>`
+}
+
 const server = createServer(async (req, res) => {
   const url = new URL(req.url ?? '/', `http://127.0.0.1:${PORT}`)
   try {
     if (url.pathname === '/') {
-      if (url.searchParams.get('token') === TOKEN) {
+      const provided = url.searchParams.get('token')
+      if (provided && Buffer.byteLength(provided) === TOKEN_BUF.length && timingSafeEqual(Buffer.from(provided), TOKEN_BUF)) {
         res.writeHead(303, {
           location: '/',
           'set-cookie': `pm-token=${TOKEN}; Path=/; HttpOnly; SameSite=Strict`,
@@ -198,8 +255,8 @@ const server = createServer(async (req, res) => {
         return
       }
       if (!authed(req)) {
-        res.writeHead(401, { 'content-type': 'text/plain; charset=utf-8' })
-        res.end('open the URL printed by the server (it carries the token)\n')
+        res.writeHead(401, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+        res.end(renderLoginPage(provided !== null))
         return
       }
       if (!serveStatic('/', res)) {
