@@ -41,6 +41,16 @@ export function ProfileConfigPage({
   const [syncChat, setSyncChat] = useState('')
   const [allGroups, setAllGroups] = useState(false)
 
+  const [dingtalkOn, setDingtalkOn] = useState(profile.dingtalk)
+  const [dtClientId, setDtClientId] = useState('')
+  const [dtClientSecret, setDtClientSecret] = useState('')
+  const [dtHasSecret, setDtHasSecret] = useState(false)
+  const [dtChatId, setDtChatId] = useState('')
+  const [dtChatName, setDtChatName] = useState('')
+  const [dtListen, setDtListen] = useState('mentions')
+  const [dtDirectMessages, setDtDirectMessages] = useState(true)
+  const [dtAllGroups, setDtAllGroups] = useState(false)
+
   const [chats, setChats] = useState<FeishuChat[] | null>(null)
   const [chatErr, setChatErr] = useState<string | null>(null)
   const [detail, setDetail] = useState<ProfileDetailResponse | null>(null)
@@ -77,6 +87,19 @@ export function ProfileConfigPage({
         setListen(fs.listen ?? 'mentions')
         setSyncChat(fs.syncChat ?? '')
         setAllGroups(fs.otherChats === 'mentions')
+      }
+      const dt = proj.dingtalk ?? null
+      const dtEntry = (det?.settings?.sources ?? []).find((s: any) => s.id === 'dingtalk')
+      const dtCfg = dtEntry?.value?.config
+      setDingtalkOn(Boolean(dt) || profile.dingtalk)
+      setDtHasSecret(Boolean(dtCfg?.clientSecret))
+      if (dt || dtCfg) {
+        setDtClientId(dt?.clientId ?? dtCfg?.clientId ?? '')
+        setDtChatId(dt?.chatId ?? dtCfg?.chats?.[0]?.chatId ?? '')
+        setDtChatName(dt?.name ?? dtCfg?.chats?.[0]?.name ?? '')
+        setDtListen(dt?.listen ?? dtCfg?.chats?.[0]?.listen ?? 'mentions')
+        setDtDirectMessages(dt?.directMessages ?? dtCfg?.directMessages ?? true)
+        setDtAllGroups((dt?.otherChats ?? dtCfg?.otherChats) === 'mentions')
       }
     } catch {
       /* ignore when stopped */
@@ -191,6 +214,63 @@ export function ProfileConfigPage({
         },
       })
       onToast(feishuOn ? '飞书来源已保存，服务已重启' : '飞书来源已关闭')
+      await loadData()
+      await onReload()
+    } catch (error: any) {
+      onToast(error.message, true)
+    } finally {
+      onSetBusy(profile.name, null)
+      setBusyBtn(null)
+    }
+  }
+
+  const saveDingtalk = async () => {
+    if (dingtalkOn && !dtClientId.trim()) {
+      onToast('请填写钉钉应用的 Client ID（AppKey）', true)
+      return
+    }
+    if (dingtalkOn && !dtClientSecret.trim() && !dtHasSecret) {
+      onToast('请填写钉钉应用的 Client Secret（AppSecret）', true)
+      return
+    }
+    if (dingtalkOn && !dtDirectMessages && !dtChatId.trim() && !dtAllGroups) {
+      onToast('钉钉来源至少要开启私聊、指定群或所有群的 @ 中的一项', true)
+      return
+    }
+    setBusyBtn('dt')
+    onSetBusy(profile.name, dingtalkOn ? '保存并重启中…' : '关闭钉钉中…')
+    try {
+      await client.saveProfileSource(profile.name, {
+        id: 'dingtalk',
+        dingtalkRow: dingtalkOn,
+        value: {
+          enabled: true,
+          config: {
+            clientId: dtClientId.trim(),
+            clientSecret: dtClientSecret.trim(),
+            chats:
+              dingtalkOn && dtChatId.trim()
+                ? [{ chatId: dtChatId.trim(), name: dtChatName.trim(), listen: dtListen }]
+                : [],
+            directMessages: dingtalkOn && dtDirectMessages,
+            otherChats: dingtalkOn && dtAllGroups ? 'mentions' : 'none',
+          },
+        },
+        meta: {
+          dingtalk: dingtalkOn
+            ? {
+                clientId: dtClientId.trim() || null,
+                chatId: dtChatId.trim() || null,
+                name: dtChatName.trim(),
+                listen: dtListen,
+                directMessages: dtDirectMessages,
+                otherChats: dtAllGroups ? 'mentions' : 'none',
+              }
+            : null,
+        },
+      })
+      setDtClientSecret('')
+      onToast(dingtalkOn ? '钉钉来源已保存，服务已重启' : '钉钉来源已关闭')
       await loadData()
       await onReload()
     } catch (error: any) {
@@ -425,6 +505,111 @@ export function ProfileConfigPage({
         <div className="row" style={{ marginTop: 14 }}>
           <button type="button" className="primary" disabled={busyBtn === 'fs'} onClick={saveFeishu}>
             {busyBtn === 'fs' ? '处理中…' : '保存飞书配置'}
+          </button>
+        </div>
+      </div>
+
+      <div className="card">
+        <h2>钉钉来源（可选）</h2>
+        <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 13, marginBottom: 12 }}>
+          <input
+            type="checkbox"
+            checked={dingtalkOn}
+            onChange={(e) => setDingtalkOn(e.target.checked)}
+            style={{ width: 'auto' }}
+          />
+          启用钉钉来源
+          <span className="muted" style={{ fontSize: 11.5 }}>
+            会在 machine 覆盖层加上 dsh-superagent-dingtalk 行（Stream 长连接模式）
+          </span>
+        </label>
+        <div className="form-grid">
+          <div className="field">
+            <label>Client ID / AppKey（必选）</label>
+            <input
+              value={dtClientId}
+              onChange={(e) => setDtClientId(e.target.value)}
+              placeholder="dingxxxxxxxxxxxxxxxx"
+            />
+          </div>
+          <div className="field">
+            <label>Client Secret / AppSecret（{dtHasSecret ? '留空沿用已保存' : '必选'}）</label>
+            <input
+              type="password"
+              value={dtClientSecret}
+              onChange={(e) => setDtClientSecret(e.target.value)}
+              placeholder={dtHasSecret ? '已配置，留空保持不变' : '填写钉钉应用 AppSecret'}
+            />
+          </div>
+          <div className="field">
+            <label>群 openConversationId（可选）</label>
+            <input
+              value={dtChatId}
+              onChange={(e) => setDtChatId(e.target.value)}
+              placeholder="cidxxxxxxxxxxxxxxxx=="
+            />
+          </div>
+          <div className="field">
+            <label>群名称（可选）</label>
+            <input
+              value={dtChatName}
+              onChange={(e) => setDtChatName(e.target.value)}
+              placeholder="项目研发群"
+            />
+          </div>
+          <div className="field">
+            <label>指定群接收方式</label>
+            <Dropdown
+              value={dtListen}
+              options={[
+                { value: 'mentions', label: '仅 @' },
+                { value: 'all', label: '全部消息' },
+              ]}
+              onChange={setDtListen}
+            />
+          </div>
+        </div>
+        <label
+          style={{
+            display: 'flex',
+            gap: 8,
+            alignItems: 'center',
+            fontSize: 12.5,
+            marginTop: 12,
+            color: 'var(--dsw-alias-label-secondary)',
+          }}
+        >
+          <input
+            type="checkbox"
+            checked={dtDirectMessages}
+            onChange={(e) => setDtDirectMessages(e.target.checked)}
+            style={{ width: 'auto' }}
+          />
+          <span>接收机器人私聊消息</span>
+        </label>
+        <label
+          style={{
+            display: 'flex',
+            gap: 8,
+            alignItems: 'flex-start',
+            fontSize: 12.5,
+            marginTop: 8,
+            color: 'var(--dsw-alias-label-secondary)',
+          }}
+        >
+          <input
+            type="checkbox"
+            checked={dtAllGroups}
+            onChange={(e) => setDtAllGroups(e.target.checked)}
+            style={{ width: 'auto', marginTop: 2 }}
+          />
+          <span>
+            接收<b>所有群</b>的 @（不填群 ID 时用这个）——同一条 @ 会同时进入所有开着的 profile。
+          </span>
+        </label>
+        <div className="row" style={{ marginTop: 14 }}>
+          <button type="button" className="primary" disabled={busyBtn === 'dt'} onClick={saveDingtalk}>
+            {busyBtn === 'dt' ? '处理中…' : '保存钉钉配置'}
           </button>
         </div>
       </div>

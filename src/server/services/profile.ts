@@ -84,6 +84,7 @@ export async function detail(name: string, _panelHost = '127.0.0.1'): Promise<Pr
     alias: project.alias ?? null,
     port: overlay.port,
     feishu: overlay.feishu === true,
+    dingtalk: overlay.dingtalk === true,
     panelUrl: client ? `/panel/${encodeURIComponent(name)}/?token=${client.token}` : null,
     directPanelUrl: client && overlay.port ? `http://127.0.0.1:${overlay.port}/?token=${client.token}` : null,
     repo: project.repo ?? null,
@@ -279,22 +280,31 @@ export async function uploadPlugin(filename: string, buffer: Buffer) {
   }
 }
 
-export function setFeishuRow(name: string, on: boolean): { enabled: boolean; changed: boolean } {
+function setOverlayRow(name: string, id: string, on: boolean): { enabled: boolean; changed: boolean } {
   const path = posix.join(PROJECTS, name, 'machine.patch.yml')
   if (!rtExists(path)) throw new Error(`${name} 没有 machine 覆盖层`)
   let text = rtReadText(path)
-  const has = /- id:\s*dsh-superagent-feishu/.test(text)
+  const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const has = new RegExp(`- id:\\s*${escaped}`).test(text)
   let changed = false
   if (on && !has) {
-    text = `${text.trimEnd()}\n- id: dsh-superagent-feishu\n  disabled: false\n`
+    text = `${text.trimEnd()}\n- id: ${id}\n  disabled: false\n`
     rtWriteText(path, text)
     changed = true
   } else if (!on && has) {
-    text = text.replace(/\n- id:\s*dsh-superagent-feishu[\s\S]*?(?=\n- id: |\n# |$)/, '')
+    text = text.replace(new RegExp(`\\n- id:\\s*${escaped}[\\s\\S]*?(?=\\n- id: |\\n# |$)`), '')
     rtWriteText(path, text)
     changed = true
   }
   return { enabled: on, changed }
+}
+
+export function setFeishuRow(name: string, on: boolean): { enabled: boolean; changed: boolean } {
+  return setOverlayRow(name, 'dsh-superagent-feishu', on)
+}
+
+export function setDingtalkRow(name: string, on: boolean): { enabled: boolean; changed: boolean } {
+  return setOverlayRow(name, 'dsh-superagent-dingtalk', on)
 }
 
 export async function saveFeishuSyncChat(_name: string, port: number | undefined, syncChat: string) {
@@ -353,6 +363,20 @@ export async function profileSource(name: string, port: number | undefined, payl
   const view = await client.get('settings')
   const entry = (view.sources ?? []).find((source: any) => source.id === id)
   if (!entry) throw new Error(`这个 profile 里没有 ${id} 来源（插件未安装或已停用）`)
+
+  if (id === 'dingtalk' && payload.value?.enabled && payload.value?.config) {
+    const config = payload.value.config
+    const clientId = String(config.clientId ?? '').trim()
+    if (!clientId) throw new Error('请填写钉钉应用的 Client ID（AppKey）')
+    const existingSecret = String(entry.value?.config?.clientSecret ?? '').trim()
+    const clientSecret = String(config.clientSecret ?? '').trim() || existingSecret
+    if (!clientSecret) throw new Error('请填写钉钉应用的 Client Secret（AppSecret）')
+    config.clientId = clientId
+    config.clientSecret = clientSecret
+    if (!(config.chats ?? []).length && config.otherChats !== 'mentions' && config.directMessages !== true) {
+      throw new Error('钉钉来源至少要开启私聊、指定群或所有群的 @ 中的一项')
+    }
+  }
 
   const response = await fetch(`${client.base}/orchestrator/api/settings/source:${id}`, {
     method: 'PUT',
@@ -444,10 +468,11 @@ export async function sourceConflicts(): Promise<ScopeConflict[]> {
   const names = listDir(PROJECTS)
     .filter(e => e.isDirectory())
     .map(e => e.name)
-  const buckets: Record<'repo' | 'clone' | 'feishu-chat' | 'port', Map<string | number, string[]>> = {
+  const buckets: Record<'repo' | 'clone' | 'feishu-chat' | 'dingtalk-chat' | 'port', Map<string | number, string[]>> = {
     repo: new Map(),
     clone: new Map(),
     'feishu-chat': new Map(),
+    'dingtalk-chat': new Map(),
     port: new Map(),
   }
   const push = (map: Map<string | number, string[]>, value: string | number | undefined | null, name: string) => {
@@ -461,11 +486,12 @@ export async function sourceConflicts(): Promise<ScopeConflict[]> {
     push(buckets.repo, project.repo, name)
     push(buckets.clone, project.clone, name)
     push(buckets['feishu-chat'], project.feishu?.chatId, name)
+    push(buckets['dingtalk-chat'], project.dingtalk?.chatId, name)
     push(buckets.port, readOverlay(name).port, name)
   }
   const out: ScopeConflict[] = []
   for (const [kind, map] of Object.entries(buckets) as [
-    'repo' | 'clone' | 'feishu-chat' | 'port',
+    'repo' | 'clone' | 'feishu-chat' | 'dingtalk-chat' | 'port',
     Map<string | number, string[]>,
   ][]) {
     for (const [value, owners] of map) {
@@ -474,6 +500,8 @@ export async function sourceConflicts(): Promise<ScopeConflict[]> {
   }
   const broad = names.filter(name => readProject(name).feishu?.otherChats === 'mentions')
   if (broad.length > 1) out.push({ kind: 'feishu-broad', value: '所有群 @', profiles: broad })
+  const dtBroad = names.filter(name => readProject(name).dingtalk?.otherChats === 'mentions')
+  if (dtBroad.length > 1) out.push({ kind: 'dingtalk-broad', value: '钉钉所有群 @', profiles: dtBroad })
   return out
 }
 
@@ -497,6 +525,7 @@ export async function overview(_panelHost = '127.0.0.1'): Promise<OverviewRespon
         panelUrl: found ? `/panel/${encodeURIComponent(name)}/?token=${found.token}` : null,
         directPanelUrl: found && overlay.port ? `http://127.0.0.1:${overlay.port}/?token=${found.token}` : null,
         feishu: overlay.feishu === true,
+        dingtalk: overlay.dingtalk === true,
         repo: project.repo ?? null,
         branch: project.branch ?? null,
         allow: project.allow ?? null,

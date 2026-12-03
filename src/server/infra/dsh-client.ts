@@ -11,6 +11,7 @@ export interface OverlayInfo {
   port?: number
   stateDir?: string
   feishu?: boolean
+  dingtalk?: boolean
 }
 
 export function readOverlay(profile: string): OverlayInfo {
@@ -21,7 +22,8 @@ export function readOverlay(profile: string): OverlayInfo {
   const port = /^\s*port:\s*(\d+)/m.exec(text)?.[1]
   const stateDir = /^\s*stateDir:\s*(.+)$/m.exec(text)?.[1]?.trim()
   const feishu = /- id:\s*dsh-superagent-feishu\s*\n\s*disabled:\s*false/.test(text)
-  return { host, port: port ? Number(port) : undefined, stateDir, feishu }
+  const dingtalk = /- id:\s*dsh-superagent-dingtalk\s*\n\s*disabled:\s*false/.test(text)
+  return { host, port: port ? Number(port) : undefined, stateDir, feishu, dingtalk }
 }
 
 export interface ProjectMeta {
@@ -41,6 +43,14 @@ export interface ProjectMeta {
     name?: string
     listen?: string
     syncChat?: string | null
+    otherChats?: string
+  } | null
+  dingtalk?: {
+    clientId?: string | null
+    chatId?: string | null
+    name?: string
+    listen?: string
+    directMessages?: boolean
     otherChats?: string
   } | null
 }
@@ -127,6 +137,7 @@ export async function health(port?: number, known?: { token: string; log: string
       setup: body.setup?.problem?.code ?? null,
       github: h.github?.state ?? null,
       feishu: h.feishu?.state ?? null,
+      dingtalk: h.dingtalk?.state ?? null,
       paused: body.paused === true,
       master: body.masterId,
       running: body.load?.running ?? 0,

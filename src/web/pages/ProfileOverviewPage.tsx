@@ -24,7 +24,12 @@ export function ProfileOverviewPage({ profile, onServiceAction, onSyncPlugins }:
         <div className="tile">
           <div className="k">feishu</div>
           <div className="v">{health.feishu ?? (profile.feishu ? '未就绪' : '未启用')}</div>
-          <div className="d">长连接事件</div>
+          <div className="d">飞书长连接事件</div>
+        </div>
+        <div className="tile">
+          <div className="k">dingtalk</div>
+          <div className="v">{health.dingtalk ?? (profile.dingtalk ? '未就绪' : '未启用')}</div>
+          <div className="d">钉钉 Stream 事件</div>
         </div>
         <div className="tile">
           <div className="k">工单</div>

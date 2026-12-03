@@ -264,6 +264,7 @@ async function collect(runtime: string, options: { perProfile: boolean; only?: s
   {
     const repos = new Map<string, string[]>()
     const chats = new Map<string, string[]>()
+    const dingtalkChats = new Map<string, string[]>()
     const clones = new Map<string, string[]>()
     const portOwners = new Map<string, string[]>()
     const push = (map: Map<string, string[]>, value: string | undefined | null, name: string) => {
@@ -277,6 +278,7 @@ async function collect(runtime: string, options: { perProfile: boolean; only?: s
       push(repos, project.repo, name)
       push(clones, project.clone, name)
       push(chats, project.feishu?.chatId, name)
+      push(dingtalkChats, project.dingtalk?.chatId, name)
       const overlay = posix.join(projectsDir, name, 'machine.patch.yml')
       if (rtExists(overlay)) {
         const port = /port:\s*(\d+)/.exec(rtReadText(overlay))?.[1]
@@ -286,12 +288,17 @@ async function collect(runtime: string, options: { perProfile: boolean; only?: s
     const dupes: string[] = []
     for (const [value, owners] of repos) if (owners.length > 1) dupes.push(`仓库 ${value}：${owners.join('、')}`)
     for (const [value, owners] of chats) if (owners.length > 1) dupes.push(`飞书群 ${value}：${owners.join('、')}`)
+    for (const [value, owners] of dingtalkChats) if (owners.length > 1) dupes.push(`钉钉群 ${value}：${owners.join('、')}`)
     for (const [value, owners] of clones) if (owners.length > 1) dupes.push(`clone ${value}：${owners.join('、')}`)
     for (const [value, owners] of portOwners) if (owners.length > 1) dupes.push(`端口 ${value}：${owners.join('、')}`)
     const broad = profiles.filter(
       name => (readJson<any>(posix.join(projectsDir, name, 'project.json')) ?? {}).feishu?.otherChats === 'mentions',
     )
     if (broad.length > 1) dupes.push(`「所有群 @」被多个 profile 同时开启：${broad.join('、')}`)
+    const dtBroad = profiles.filter(
+      name => (readJson<any>(posix.join(projectsDir, name, 'project.json')) ?? {}).dingtalk?.otherChats === 'mentions',
+    )
+    if (dtBroad.length > 1) dupes.push(`「钉钉所有群 @」被多个 profile 同时开启：${dtBroad.join('、')}`)
     add(
       'scope-conflicts',
       '来源作用域冲突',
@@ -319,6 +326,7 @@ async function collect(runtime: string, options: { perProfile: boolean; only?: s
     const sessionsDir = /session-persistence-jsonl[\s\S]*?root:\s*(.+)$/m.exec(overlay)?.[1]?.trim()
     const storagesDir = /storage-json[\s\S]*?root:\s*(.+)$/m.exec(overlay)?.[1]?.trim()
     const feishuOn = /- id:\s*dsh-superagent-feishu\s*\n\s*disabled:\s*false/.test(overlay)
+    const dingtalkOn = /- id:\s*dsh-superagent-dingtalk\s*\n\s*disabled:\s*false/.test(overlay)
 
     add(`p:${name}:port`, `${name} · 端口`, port ? 'ok' : 'fail', port ? String(port) : '覆盖层里没有端口')
     add(
@@ -376,7 +384,7 @@ async function collect(runtime: string, options: { perProfile: boolean; only?: s
         `p:${name}:service`,
         `${name} · 服务`,
         runtimeState === 'ready' ? 'ok' : 'warn',
-        `runtime=${runtimeState} · setup=${state.setup?.problem?.code ?? 'ok'} · github=${state.health?.github?.state ?? '—'}${feishuOn ? ` · feishu=${state.health?.feishu?.state ?? '—'}` : ''}`,
+        `runtime=${runtimeState} · setup=${state.setup?.problem?.code ?? 'ok'} · github=${state.health?.github?.state ?? '—'}${feishuOn ? ` · feishu=${state.health?.feishu?.state ?? '—'}` : ''}${dingtalkOn ? ` · dingtalk=${state.health?.dingtalk?.state ?? '—'}` : ''}`,
       )
       const errors = Object.entries(state.errors ?? {})
       if (errors.length)

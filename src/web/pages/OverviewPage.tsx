@@ -5,8 +5,10 @@ const CONFLICT_LABELS: Record<string, string> = {
   repo: '仓库',
   clone: 'clone 目录',
   'feishu-chat': '飞书群',
+  'dingtalk-chat': '钉钉群',
   port: '端口',
   'feishu-broad': '飞书全群 @',
+  'dingtalk-broad': '钉钉全群 @',
 }
 
 interface OverviewPageProps {
@@ -97,7 +99,7 @@ export function OverviewPage({
               <th>profile</th>
               <th>端口</th>
               <th>仓库</th>
-              <th>飞书</th>
+              <th>来源</th>
               <th>健康</th>
               <th />
             </tr>
@@ -126,7 +128,13 @@ export function OverviewPage({
                   </td>
                   <td className="mono">{p.port ?? '—'}</td>
                   <td className="mono">{p.repo ?? '未登记'}</td>
-                  <td>{p.feishu ? <span className="tag ok">开</span> : <span className="tag">关</span>}</td>
+                  <td>
+                    <div className="sub-tags">
+                      {p.feishu ? <span className="tag ok">飞书</span> : null}
+                      {p.dingtalk ? <span className="tag ok">钉钉</span> : null}
+                      {!p.feishu && !p.dingtalk ? <span className="tag">关</span> : null}
+                    </div>
+                  </td>
                   <td>
                     {busyText ? (
                       <span className="tag warn">{busyText}</span>
@@ -138,7 +146,7 @@ export function OverviewPage({
                             {p.health.detail}
                           </div>
                         ) : null}
-                        {p.health?.github || (p.feishu && p.health?.feishu) ? (
+                        {p.health?.github || (p.feishu && p.health?.feishu) || (p.dingtalk && p.health?.dingtalk) ? (
                           <div className="sub-tags">
                             {p.health?.github ? (
                               <span
@@ -152,6 +160,13 @@ export function OverviewPage({
                                 className={`tag ${p.health.feishu === 'ready' || p.health.feishu === 'ok' ? 'ok' : 'warn'}`}
                               >
                                 飞书: {p.health.feishu}
+                              </span>
+                            ) : null}
+                            {p.dingtalk && p.health?.dingtalk ? (
+                              <span
+                                className={`tag ${p.health.dingtalk === 'ready' || p.health.dingtalk === 'ok' ? 'ok' : 'warn'}`}
+                              >
+                                钉钉: {p.health.dingtalk}
                               </span>
                             ) : null}
                           </div>

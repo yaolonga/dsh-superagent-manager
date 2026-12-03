@@ -85,6 +85,7 @@ import {
   saveProfileModel,
   saveProfileProviders,
   serviceAction,
+  setDingtalkRow,
   setFeishuRow,
   sourceConflicts,
   startCreateProfile,
@@ -674,8 +675,14 @@ const server = createServer(async (req, res) => {
       }
       if (action[2] === 'source') {
         const overlay = readOverlay(name)
-        if (req.method === 'POST' && typeof input.feishuRow === 'boolean') {
-          const { enabled, changed } = setFeishuRow(name, input.feishuRow)
+        const overlayToggle =
+          req.method === 'POST' && typeof input.feishuRow === 'boolean'
+            ? { key: 'feishu' as const, on: input.feishuRow, setter: setFeishuRow }
+            : req.method === 'POST' && typeof input.dingtalkRow === 'boolean'
+              ? { key: 'dingtalk' as const, on: input.dingtalkRow, setter: setDingtalkRow }
+              : null
+        if (overlayToggle) {
+          const { enabled, changed } = overlayToggle.setter(name, overlayToggle.on)
           if (!enabled) {
             if (changed && overlay.port && isPortListening(overlay.port)) {
               const svc = await serviceAction(name, 'restart')
@@ -685,7 +692,7 @@ const server = createServer(async (req, res) => {
             const meta = readProject(name)
             rtWriteText(
               posix.join(PROJECTS, name, 'project.json'),
-              `${JSON.stringify({ ...meta, feishu: null }, null, 2)}\n`,
+              `${JSON.stringify({ ...meta, [overlayToggle.key]: null }, null, 2)}\n`,
             )
             json(res, 200, {
               disabled: true,

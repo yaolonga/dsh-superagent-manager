@@ -6,6 +6,7 @@ export interface ProfileHealth {
   setup?: string | null
   github?: string | null
   feishu?: string | null
+  dingtalk?: string | null
   paused?: boolean
   master?: string | null
   running?: number
@@ -25,6 +26,7 @@ export interface ProfileSummary {
   panelUrl: string | null
   directPanelUrl?: string | null
   feishu: boolean
+  dingtalk: boolean
   repo: string | null
   branch: string | null
   allow: string | null
@@ -113,7 +115,7 @@ export interface MarketResponse {
 }
 
 export interface ScopeConflict {
-  kind: 'repo' | 'clone' | 'feishu-chat' | 'port' | 'feishu-broad'
+  kind: 'repo' | 'clone' | 'feishu-chat' | 'port' | 'feishu-broad' | 'dingtalk-chat' | 'dingtalk-broad'
   value: string | number
   profiles: string[]
 }
@@ -218,6 +220,7 @@ export interface ProfileDetailResponse {
   alias: string | null
   port?: number
   feishu: boolean
+  dingtalk: boolean
   panelUrl: string | null
   directPanelUrl?: string | null
   repo: string | null
@@ -248,6 +251,14 @@ export interface ProfileSourceResponse {
       name?: string
       listen?: string
       syncChat?: string | null
+      otherChats?: string
+    } | null
+    dingtalk?: {
+      clientId?: string | null
+      chatId?: string | null
+      name?: string
+      listen?: string
+      directMessages?: boolean
       otherChats?: string
     } | null
   }
