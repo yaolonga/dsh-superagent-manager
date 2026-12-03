@@ -42,9 +42,6 @@ export function ProfileConfigPage({
   const [allGroups, setAllGroups] = useState(false)
 
   const [dingtalkOn, setDingtalkOn] = useState(profile.dingtalk)
-  const [dtClientId, setDtClientId] = useState('')
-  const [dtClientSecret, setDtClientSecret] = useState('')
-  const [dtHasSecret, setDtHasSecret] = useState(false)
   const [dtChatId, setDtChatId] = useState('')
   const [dtChatName, setDtChatName] = useState('')
   const [dtListen, setDtListen] = useState('mentions')
@@ -92,9 +89,7 @@ export function ProfileConfigPage({
       const dtEntry = (det?.settings?.sources ?? []).find((s: any) => s.id === 'dingtalk')
       const dtCfg = dtEntry?.value?.config
       setDingtalkOn(Boolean(dt) || profile.dingtalk)
-      setDtHasSecret(Boolean(dtCfg?.clientSecret))
       if (dt || dtCfg) {
-        setDtClientId(dt?.clientId ?? dtCfg?.clientId ?? '')
         setDtChatId(dt?.chatId ?? dtCfg?.chats?.[0]?.chatId ?? '')
         setDtChatName(dt?.name ?? dtCfg?.chats?.[0]?.name ?? '')
         setDtListen(dt?.listen ?? dtCfg?.chats?.[0]?.listen ?? 'mentions')
@@ -225,14 +220,6 @@ export function ProfileConfigPage({
   }
 
   const saveDingtalk = async () => {
-    if (dingtalkOn && !dtClientId.trim()) {
-      onToast('请填写钉钉应用的 Client ID（AppKey）', true)
-      return
-    }
-    if (dingtalkOn && !dtClientSecret.trim() && !dtHasSecret) {
-      onToast('请填写钉钉应用的 Client Secret（AppSecret）', true)
-      return
-    }
     if (dingtalkOn && !dtDirectMessages && !dtChatId.trim() && !dtAllGroups) {
       onToast('钉钉来源至少要开启私聊、指定群或所有群的 @ 中的一项', true)
       return
@@ -246,8 +233,6 @@ export function ProfileConfigPage({
         value: {
           enabled: true,
           config: {
-            clientId: dtClientId.trim(),
-            clientSecret: dtClientSecret.trim(),
             chats:
               dingtalkOn && dtChatId.trim()
                 ? [{ chatId: dtChatId.trim(), name: dtChatName.trim(), listen: dtListen }]
@@ -259,7 +244,6 @@ export function ProfileConfigPage({
         meta: {
           dingtalk: dingtalkOn
             ? {
-                clientId: dtClientId.trim() || null,
                 chatId: dtChatId.trim() || null,
                 name: dtChatName.trim(),
                 listen: dtListen,
@@ -269,7 +253,6 @@ export function ProfileConfigPage({
             : null,
         },
       })
-      setDtClientSecret('')
       onToast(dingtalkOn ? '钉钉来源已保存，服务已重启' : '钉钉来源已关闭')
       await loadData()
       await onReload()
@@ -525,23 +508,6 @@ export function ProfileConfigPage({
         </label>
         <div className="form-grid">
           <div className="field">
-            <label>Client ID / AppKey（必选）</label>
-            <input
-              value={dtClientId}
-              onChange={(e) => setDtClientId(e.target.value)}
-              placeholder="dingxxxxxxxxxxxxxxxx"
-            />
-          </div>
-          <div className="field">
-            <label>Client Secret / AppSecret（{dtHasSecret ? '留空沿用已保存' : '必选'}）</label>
-            <input
-              type="password"
-              value={dtClientSecret}
-              onChange={(e) => setDtClientSecret(e.target.value)}
-              placeholder={dtHasSecret ? '已配置，留空保持不变' : '填写钉钉应用 AppSecret'}
-            />
-          </div>
-          <div className="field">
             <label>群 openConversationId（可选）</label>
             <input
               value={dtChatId}
@@ -568,6 +534,9 @@ export function ProfileConfigPage({
               onChange={setDtListen}
             />
           </div>
+        </div>
+        <div className="hint" style={{ marginTop: 8 }}>
+          钉钉应用的 Client ID / Secret 在左侧「机器人身份」页全局配置一次即可。
         </div>
         <label
           style={{

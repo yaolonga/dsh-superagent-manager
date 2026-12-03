@@ -19,6 +19,7 @@ import {
   readProfilePackage,
   readProject,
 } from '../infra/dsh-client.js'
+import { readDingtalkIdentity } from './identity.js'
 import {
   getPanelProxyEnabled,
   isPortListening,
@@ -366,13 +367,12 @@ export async function profileSource(name: string, port: number | undefined, payl
 
   if (id === 'dingtalk' && payload.value?.enabled && payload.value?.config) {
     const config = payload.value.config
-    const clientId = String(config.clientId ?? '').trim()
-    if (!clientId) throw new Error('请填写钉钉应用的 Client ID（AppKey）')
-    const existingSecret = String(entry.value?.config?.clientSecret ?? '').trim()
-    const clientSecret = String(config.clientSecret ?? '').trim() || existingSecret
-    if (!clientSecret) throw new Error('请填写钉钉应用的 Client Secret（AppSecret）')
-    config.clientId = clientId
-    config.clientSecret = clientSecret
+    const dt = readDingtalkIdentity()
+    if (!dt?.clientId || !dt?.clientSecret) {
+      throw new Error('请先在「机器人身份」页配置钉钉应用的 Client ID 和 Client Secret')
+    }
+    config.clientId = dt.clientId
+    config.clientSecret = dt.clientSecret
     if (!(config.chats ?? []).length && config.otherChats !== 'mentions' && config.directMessages !== true) {
       throw new Error('钉钉来源至少要开启私聊、指定群或所有群的 @ 中的一项')
     }

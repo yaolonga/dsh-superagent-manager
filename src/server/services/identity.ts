@@ -14,13 +14,16 @@ import {
   rtExecSync,
   rtExists,
   rtReadBuffer,
+  rtReadJson,
   rtReadText,
   rtRemoveFileSync,
   rtSpawn,
   rtWriteBuffer,
+  rtWriteText,
 } from '../infra/runtime.js'
 
 const LARK_CONFIG_DIR = posix.join(RUNTIME_HOME, '.lark-cli-dsh-superagent')
+const DINGTALK_FILE = posix.join(PATHS.dataDir, 'dingtalk.json')
 const DEVICE_FLOW_TTL_MS = 15 * 60_000
 
 let identityCache: { at: number; value: IdentityResponse | null } = { at: 0, value: null }
@@ -78,7 +81,12 @@ async function collectIdentity(): Promise<IdentityResponse> {
     feishu.detail = text.slice(0, 800)
     feishu.botReady = /"bot"\s*:\s*\{[^}]*"status"\s*:\s*"ready"/.test(text) || /bot[^\n]*ready/i.test(text)
   }
-  return { github, feishu }
+  const dt = readDingtalkIdentity()
+  const dingtalk = {
+    configured: Boolean(dt?.clientId && dt?.clientSecret),
+    clientId: dt?.clientId ?? null,
+  }
+  return { github, feishu, dingtalk }
 }
 
 export async function saveGithubToken(token: string) {
@@ -193,6 +201,25 @@ export async function saveFeishuApp(appId: string, appSecret: string, brand = 'f
   const ready = /"bot"\s*:\s*\{[^}]*"status"\s*:\s*"ready"/.test(text) || /bot[^\n]*ready/i.test(text)
   invalidateIdentity()
   return { ok: ready, detail: text.slice(0, 900) }
+}
+
+export function readDingtalkIdentity(): { clientId: string; clientSecret: string } | null {
+  const data = rtReadJson<{ clientId?: string; clientSecret?: string }>(DINGTALK_FILE)
+  const clientId = String(data?.clientId ?? '').trim()
+  const clientSecret = String(data?.clientSecret ?? '').trim()
+  if (!clientId && !clientSecret) return null
+  return { clientId, clientSecret }
+}
+
+export async function saveDingtalkApp(clientId: string, clientSecret: string) {
+  const id = String(clientId ?? '').trim()
+  const existing = readDingtalkIdentity()
+  const secret = String(clientSecret ?? '').trim() || existing?.clientSecret || ''
+  if (!id) throw new Error('Client ID（AppKey）为空')
+  if (!secret) throw new Error('Client Secret（AppSecret）为空（已有配置可留空不改）')
+  rtWriteText(DINGTALK_FILE, `${JSON.stringify({ clientId: id, clientSecret: secret }, null, 2)}\n`)
+  invalidateIdentity()
+  return { saved: true, clientId: id }
 }
 
 /* ---------- device flows ---------- */

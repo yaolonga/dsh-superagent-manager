@@ -69,6 +69,11 @@ export const client = {
       method: 'POST',
       body: JSON.stringify({ appId, appSecret }),
     }),
+  saveDingtalkApp: (clientId: string, clientSecret: string) =>
+    api<{ saved: boolean; clientId: string }>('/api/identity/dingtalk', {
+      method: 'POST',
+      body: JSON.stringify({ clientId, clientSecret }),
+    }),
   startFeishuDevice: () => api<DeviceFlowState>('/api/identity/feishu/device', { method: 'POST' }),
   feishuDeviceStatus: (id: string) => api<DeviceFlowState>(`/api/identity/feishu/device/${id}`),
   cancelFeishuDevice: (id: string) => api(`/api/identity/feishu/device/${id}`, { method: 'DELETE' }),

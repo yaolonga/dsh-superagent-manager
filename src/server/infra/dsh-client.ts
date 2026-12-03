@@ -46,7 +46,6 @@ export interface ProjectMeta {
     otherChats?: string
   } | null
   dingtalk?: {
-    clientId?: string | null
     chatId?: string | null
     name?: string
     listen?: string

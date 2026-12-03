@@ -47,6 +47,8 @@ export function IdentityPage({
   const [fsAppId, setFsAppId] = useState(identities?.feishu.appId ?? '')
   const [fsSecret, setFsSecret] = useState('')
   const [fsFlow, setFsFlow] = useState<DeviceFlowState | null>(null)
+  const [dtClientId, setDtClientId] = useState(identities?.dingtalk?.clientId ?? '')
+  const [dtClientSecret, setDtClientSecret] = useState('')
   const [probe, setProbe] = useState<FeishuProbeResponse | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
 
@@ -56,6 +58,10 @@ export function IdentityPage({
   useEffect(() => {
     if (identities?.feishu.appId) setFsAppId(identities.feishu.appId)
   }, [identities?.feishu.appId])
+
+  useEffect(() => {
+    if (identities?.dingtalk?.clientId) setDtClientId(identities.dingtalk.clientId)
+  }, [identities?.dingtalk?.clientId])
 
   useEffect(() => {
     return () => {
@@ -68,7 +74,9 @@ export function IdentityPage({
 
   const gh = identities.github
   const feishu = identities.feishu
+  const dingtalk = identities.dingtalk
   const feishuProfileNames = (overview?.profiles ?? []).filter((p) => p.feishu).map((p) => p.name)
+  const dingtalkProfileNames = (overview?.profiles ?? []).filter((p) => p.dingtalk).map((p) => p.name)
 
   const refreshIdentity = async () => {
     setBusy('refresh')
@@ -150,6 +158,21 @@ export function IdentityPage({
         !res.ok,
       )
       setFsSecret('')
+      onIdentityUpdated(await client.identity(true))
+    } catch (error: any) {
+      onToast(error.message, true)
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const saveDingtalk = async () => {
+    setBusy('dt-save')
+    try {
+      await client.saveDingtalkApp(dtClientId.trim(), dtClientSecret.trim())
+      onMarkPendingRestart(dingtalkProfileNames, '钉钉应用凭证已更新')
+      onToast('钉钉机器人凭证已保存；若已启用钉钉的 profile 需要新凭证，请重新保存或重启')
+      setDtClientSecret('')
       onIdentityUpdated(await client.identity(true))
     } catch (error: any) {
       onToast(error.message, true)
@@ -559,6 +582,47 @@ export function IdentityPage({
         </details>
 
         {feishu.detail ? <pre style={{ marginTop: 12, maxHeight: 220 }}>{feishu.detail}</pre> : null}
+      </div>
+
+      <div className="card">
+        <div className="card-head">
+          <h2>钉钉机器人</h2>
+          <span className="spacer" />
+          {dingtalk?.configured ? (
+            <span className="tag ok">已配置 {dingtalk.clientId ?? ''}</span>
+          ) : (
+            <span className="tag warn">未配置</span>
+          )}
+        </div>
+        <p className="muted" style={{ margin: '0 0 12px' }}>
+          这里配置共享的钉钉企业内部应用凭证（Stream 长连接模式）。每个 profile 的钉钉来源只需在各自配置页按群或私聊隔离即可。
+        </p>
+
+        <div className="form-grid">
+          <div className="field">
+            <label>Client ID（AppKey）</label>
+            <input
+              value={dtClientId}
+              onChange={(e) => setDtClientId(e.target.value)}
+              placeholder="dingxxxxxxxxxxxxxxxx"
+            />
+          </div>
+          <div className="field">
+            <label>Client Secret（AppSecret）</label>
+            <input
+              type="password"
+              value={dtClientSecret}
+              onChange={(e) => setDtClientSecret(e.target.value)}
+              placeholder={dingtalk?.configured ? '已配置，留空则不修改' : '填写钉钉应用 AppSecret'}
+            />
+          </div>
+        </div>
+
+        <div className="row" style={{ marginTop: 12 }}>
+          <button type="button" className="primary" disabled={busy === 'dt-save'} onClick={saveDingtalk}>
+            {busy === 'dt-save' ? '保存中…' : '保存钉钉凭证'}
+          </button>
+        </div>
       </div>
     </>
   )

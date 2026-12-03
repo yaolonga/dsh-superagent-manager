@@ -61,6 +61,7 @@ import {
   identity,
   listFeishuChats,
   probeFeishu,
+  saveDingtalkApp,
   saveFeishuApp,
   saveGithubToken,
   startFeishuDeviceFlow,
@@ -436,6 +437,11 @@ const server = createServer(async (req, res) => {
     if (req.method === 'POST' && url.pathname === '/api/identity/feishu') {
       const input = await readBody(req)
       json(res, 200, await saveFeishuApp(input.appId, input.appSecret, input.brand))
+      return
+    }
+    if (req.method === 'POST' && url.pathname === '/api/identity/dingtalk') {
+      const input = await readBody(req)
+      json(res, 200, await saveDingtalkApp(input.clientId, input.clientSecret))
       return
     }
     if (req.method === 'POST' && url.pathname === '/api/identity/feishu/device') {

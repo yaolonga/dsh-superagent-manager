@@ -147,6 +147,10 @@ export interface IdentityResponse {
     strictMode: string | null
     detail: string
   }
+  dingtalk: {
+    configured: boolean
+    clientId: string | null
+  }
 }
 
 export interface DeviceFlowState {
@@ -254,7 +258,6 @@ export interface ProfileSourceResponse {
       otherChats?: string
     } | null
     dingtalk?: {
-      clientId?: string | null
       chatId?: string | null
       name?: string
       listen?: string
