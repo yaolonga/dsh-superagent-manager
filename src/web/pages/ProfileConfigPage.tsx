@@ -9,6 +9,7 @@ import type {
 import { useEffect, useState } from 'react'
 import { client } from '../api/client'
 import { Dropdown } from '../components/Dropdown'
+import { ProfileEnvironmentSettings } from '../components/profile-config/ProfileEnvironmentSettings'
 import { mergeDingTalkConfig, resolveDingTalkSourceEntry } from '../sources/dingtalk-config'
 
 interface ProfileConfigPageProps {
@@ -586,6 +587,17 @@ export function ProfileConfigPage({
           </button>
         </div>
       </div>
+
+      <ProfileEnvironmentSettings
+        key={`environment:${profile.name}`}
+        profileName={profile.name}
+        cloneDir={detail?.clone || undefined}
+        onToast={onToast}
+        onReload={onReload}
+        onSetBusy={onSetBusy}
+        onMarkPendingRestart={onMarkPendingRestart}
+        onTemplateApplied={() => void loadData()}
+      />
 
       <div className="card">
         <h2>模型设置</h2>

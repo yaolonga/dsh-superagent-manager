@@ -12,6 +12,9 @@ export interface RootLayout {
   dshHome: string
   dataDir: string
   projects: string
+  skillsDir: string
+  mcpsDir: string
+  templatesDir: string
   pluginStore: string
   localPlugins: string
   toolchain: string
@@ -55,6 +58,9 @@ export function layout(root: string, dshHomeOverride?: string): RootLayout {
     dshHome: dshHomeOverride || posix.join(root, 'dsh-home'),
     dataDir: posix.join(root, 'data'),
     projects: posix.join(root, 'data', 'projects'),
+    skillsDir: posix.join(root, 'skills'),
+    mcpsDir: posix.join(root, 'mcps'),
+    templatesDir: posix.join(root, 'templates'),
     pluginStore: posix.join(root, 'data', 'plugin-store'),
     localPlugins: posix.join(root, 'data', 'plugins'),
     toolchain: posix.join(root, 'toolchain'),

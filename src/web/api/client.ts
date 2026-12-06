@@ -1,4 +1,17 @@
 import type {
+  ExecutorKind,
+  McpServerDefinition,
+  McpSummary,
+  McpTestResult,
+  ProfileMcpsResponse,
+  ProfileSharedVar,
+  ProfileSkillsResponse,
+  SkillBindingConflict,
+  SkillDetail,
+  SkillEnvField,
+  SkillSummary,
+  SkillUploadConflict,
+  WorkflowTemplate,
   BootstrapJobState,
   CatalogResponse,
   CreateJobState,
@@ -224,6 +237,212 @@ export const client = {
     api<ProxyTestResponse>('/api/proxy/test', {
       method: 'POST',
       body: JSON.stringify({ url }),
+    }),
+
+  skills: () => api<{ skills: SkillSummary[] }>('/api/skills'),
+  skillDetail: (id: string) => api<{ skill: SkillDetail }>(`/api/skills/${encodeURIComponent(id)}`),
+  createSkillWithFiles: (payload: {
+    id: string
+    files: { path: string; content: string }[]
+    dirs?: string[]
+  }) =>
+    api<{ skill: SkillDetail }>('/api/skills/create', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  batchDeleteSkills: (ids: string[]) =>
+    api<{ deleted: string[]; unlinkedProfiles: string[] }>('/api/skills/batch-delete', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    }),
+  createSkillDir: (id: string, path: string) =>
+    api<{ created: string }>(`/api/skills/${encodeURIComponent(id)}/mkdir`, {
+      method: 'POST',
+      body: JSON.stringify({ path }),
+    }),
+  deleteSkillEntry: (id: string, path: string) =>
+    api<{ deleted: string }>(`/api/skills/${encodeURIComponent(id)}/file?path=${encodeURIComponent(path)}`, {
+      method: 'DELETE',
+    }),
+  createSkillScaffold: (payload: {
+    id: string
+    name?: string
+    description: string
+    env?: SkillEnvField[]
+    skillMdBody?: string
+    withSampleScript?: boolean
+  }) =>
+    api<{ skill: SkillDetail }>('/api/skills/scaffold', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  uploadSkill: async (
+    file: File,
+    opts?: { conflictPolicy?: 'error' | 'overwrite' | 'rename'; newId?: string },
+  ): Promise<{ ok: true; skill: SkillDetail } | SkillUploadConflict> => {
+    const qs = new URLSearchParams({ filename: file.name })
+    if (opts?.conflictPolicy) qs.set('conflictPolicy', opts.conflictPolicy)
+    if (opts?.newId) qs.set('newId', opts.newId)
+    const response = await fetch(`/api/skills/upload?${qs.toString()}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/octet-stream' },
+      body: file,
+    })
+    const data = await response.json().catch(() => ({}))
+    if (!response.ok) throw new Error(data.error ?? `HTTP ${response.status}`)
+    return data
+  },
+  deleteSkill: (id: string) =>
+    api<{ deleted: string; unlinkedProfiles: string[] }>(`/api/skills/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  readSkillFile: (id: string, path: string, signal?: AbortSignal) =>
+    api<{ path: string; content: string }>(
+      `/api/skills/${encodeURIComponent(id)}/file?path=${encodeURIComponent(path)}`,
+      signal ? { signal } : undefined,
+    ),
+  saveSkillFile: (id: string, path: string, content: string) =>
+    api<{ saved: string }>(`/api/skills/${encodeURIComponent(id)}/file`, {
+      method: 'PUT',
+      body: JSON.stringify({ path, content }),
+    }),
+  checkSkillConflicts: (payload: { profileName?: string; skills: string[]; cloneDir?: string }) =>
+    api<{ conflicts: SkillBindingConflict[] }>('/api/skills/check-conflicts', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  mcps: () => api<{ mcps: McpSummary[] }>('/api/mcps'),
+  saveMcp: (payload: Partial<McpServerDefinition> & { id: string }) =>
+    api<{ mcp: McpSummary; syncedProfiles: string[] }>('/api/mcps/save', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  importMcps: (raw: unknown) =>
+    api<{ imported: McpSummary[] }>('/api/mcps/import', {
+      method: 'POST',
+      body: JSON.stringify(typeof raw === 'string' ? { raw } : raw),
+    }),
+  deleteMcp: (id: string) =>
+    api<{ deleted: string; unlinkedProfiles: string[] }>(`/api/mcps/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  batchDeleteMcps: (ids: string[]) =>
+    api<{ deleted: string[]; unlinkedProfiles: string[] }>('/api/mcps/batch-delete', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    }),
+  testMcp: (payload: {
+    mcp?: Partial<McpServerDefinition> & { id?: string }
+    mcpId?: string
+    profileName?: string
+    envValues?: Record<string, string>
+    envRefs?: Record<string, string>
+    sharedEnv?: ProfileSharedVar[]
+    clearSecrets?: string[]
+  }) =>
+    api<McpTestResult>('/api/mcps/test', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  templates: () => api<{ templates: WorkflowTemplate[] }>('/api/templates'),
+  saveTemplate: (payload: Partial<WorkflowTemplate> & { id: string }) =>
+    api<{ template: WorkflowTemplate }>('/api/templates', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  deleteTemplate: (id: string) =>
+    api<{ deleted: string }>(`/api/templates/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  batchDeleteTemplates: (ids: string[]) =>
+    api<{ deleted: string[]; skippedBuiltins: string[] }>('/api/templates/batch-delete', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    }),
+
+  profileSharedEnv: (name: string) =>
+    api<{ sharedEnv: ProfileSharedVar[] }>(`/api/profile/${encodeURIComponent(name)}/shared-env`),
+  saveProfileSharedEnv: (
+    name: string,
+    payload: {
+      sharedEnv: ProfileSharedVar[]
+      restart?: boolean
+    },
+  ) =>
+    api<{
+      sharedEnv: ProfileSharedVar[]
+      envChanged: boolean
+      mcpJsonChanged: boolean
+      restarted: boolean
+    }>(`/api/profile/${encodeURIComponent(name)}/shared-env`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  profileSkills: (name: string) =>
+    api<ProfileSkillsResponse>(`/api/profile/${encodeURIComponent(name)}/skills`),
+  saveProfileSkills: (
+    name: string,
+    payload: {
+      skills: string[]
+      skillEnv?: Record<string, Record<string, string>>
+      skillEnvRefs?: Record<string, Record<string, string>>
+      sharedEnv?: ProfileSharedVar[]
+      clearSecrets?: Record<string, string[]>
+      skipConflictIds?: string[]
+      executorType?: ExecutorKind
+      templateId?: string | null
+      restart?: boolean
+    },
+  ) =>
+    api<{ skills: string[]; envChanged: boolean; skippedRepoLinks: string[]; restarted: boolean }>(
+      `/api/profile/${encodeURIComponent(name)}/skills`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  profileMcps: (name: string) => api<ProfileMcpsResponse>(`/api/profile/${encodeURIComponent(name)}/mcps`),
+  saveProfileMcps: (
+    name: string,
+    payload: {
+      mcps: string[]
+      mcpEnv?: Record<string, Record<string, string>>
+      mcpEnvRefs?: Record<string, Record<string, string>>
+      sharedEnv?: ProfileSharedVar[]
+      clearSecrets?: Record<string, string[]>
+      executorType?: ExecutorKind
+      restart?: boolean
+    },
+  ) =>
+    api<{
+      mcps: string[]
+      envChanged: boolean
+      overlayChanged: boolean
+      mcpJsonChanged?: boolean
+      skippedRepoMcpLink: boolean
+      restarted: boolean
+    }>(`/api/profile/${encodeURIComponent(name)}/mcps`, { method: 'POST', body: JSON.stringify(payload) }),
+  applyProfileTemplate: (
+    name: string,
+    payload: {
+      templateId?: string | null
+      executorType?: ExecutorKind
+      reviewGate?: boolean
+      baseBranch?: string
+      branchPrefix?: string
+      linkNodeModules?: boolean
+      deliveryPrompt?: string
+      applySkills?: boolean
+      applyMcps?: boolean
+    },
+  ) =>
+    api<{
+      ok: boolean
+      reviewGate: boolean
+      prepare: string
+      deliveryApplied: boolean
+      baseBranch: string
+      needRestart?: boolean
+    }>(`/api/profile/${encodeURIComponent(name)}/apply-template`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
 }
 

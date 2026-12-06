@@ -1,6 +1,7 @@
 import { posix } from 'node:path'
-import type { ProfileHealth, ProfileModel } from '../../shared/types.js'
-import { LOGS, PATHS, PROFILES, PROJECTS } from './exec.js'
+import type { ReleaseWorkflow } from '../../shared/release-workflow.js'
+import type { ProfileHealth, ProfileModel, ProfileSharedVar } from '../../shared/types.js'
+import { LOGS, PATHS, PROFILES, PROJECTS, isPortListening } from './exec.js'
 import { rtExists, rtListDir, rtReadJson, rtReadText, rtStat } from './runtime.js'
 
 export const listDir = rtListDir
@@ -12,6 +13,113 @@ export interface OverlayInfo {
   stateDir?: string
   feishu?: boolean
   dingtalk?: boolean
+}
+
+export interface DshSuperagentYamlConfig {
+  stateDir?: string
+  skillEnvFile?: string
+}
+
+function parseYamlScalar(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) return ''
+  if (trimmed.startsWith('"')) {
+    let out = ''
+    for (let i = 1; i < trimmed.length; i++) {
+      const ch = trimmed[i]
+      if (ch === '\\' && i + 1 < trimmed.length) {
+        const next = trimmed[i + 1]
+        if (next === 'n') out += '\n'
+        else if (next === 't') out += '\t'
+        else out += next
+        i++
+        continue
+      }
+      if (ch === '"') return out
+      out += ch
+    }
+    return out
+  }
+  if (trimmed.startsWith("'")) {
+    let out = ''
+    for (let i = 1; i < trimmed.length; i++) {
+      const ch = trimmed[i]
+      if (ch === "'" && trimmed[i + 1] === "'") {
+        out += "'"
+        i++
+        continue
+      }
+      if (ch === "'") return out
+      out += ch
+    }
+    return out
+  }
+  const commentIdx = trimmed.search(/\s+#/)
+  const bare = (commentIdx >= 0 ? trimmed.slice(0, commentIdx) : trimmed).trim()
+  if (bare === 'null' || bare === '~') return ''
+  return bare
+}
+
+/** Extracts `stateDir` and `skillEnvFile` from the `dsh-superagent` entry in a Cordis patch YAML file. */
+export function readDshSuperagentYamlConfig(text: string): DshSuperagentYamlConfig {
+  const out: DshSuperagentYamlConfig = {}
+  const lines = text.split(/\r?\n/)
+  let entryIndent = -1
+  let configIndent = -1
+  let fieldIndent = -1
+
+  for (const line of lines) {
+    if (!line.trim() || /^\s*#/.test(line)) continue
+    const indent = line.match(/^(\s*)/)?.[1].length ?? 0
+
+    const itemMatch = /^(\s*)-\s+id:\s*(.+)$/.exec(line)
+    if (itemMatch) {
+      const id = parseYamlScalar(itemMatch[2])
+      if (id === 'dsh-superagent') {
+        entryIndent = itemMatch[1].length
+        configIndent = -1
+        fieldIndent = -1
+      } else if (entryIndent >= 0 && indent <= entryIndent) {
+        entryIndent = -1
+        configIndent = -1
+        fieldIndent = -1
+      }
+      continue
+    }
+
+    if (entryIndent < 0) continue
+    if (indent <= entryIndent && !/^\s*-/.test(line)) {
+      entryIndent = -1
+      configIndent = -1
+      fieldIndent = -1
+      continue
+    }
+
+    if (configIndent < 0) {
+      if (/^\s*config:\s*(?:#.*)?$/.test(line)) {
+        configIndent = indent
+        fieldIndent = -1
+      }
+      continue
+    }
+
+    if (indent <= configIndent) {
+      configIndent = -1
+      fieldIndent = -1
+      continue
+    }
+
+    if (fieldIndent < 0) fieldIndent = indent
+    if (indent !== fieldIndent) continue
+
+    const kv = /^\s*(stateDir|skillEnvFile):\s*(.*)$/.exec(line)
+    if (!kv) continue
+    const val = parseYamlScalar(kv[2])
+    if (kv[1] === 'stateDir' && val) out.stateDir = val
+    if (kv[1] === 'skillEnvFile') out.skillEnvFile = val
+  }
+
+  return out
 }
 
 export function readOverlay(profile: string): OverlayInfo {
@@ -26,6 +134,51 @@ export function readOverlay(profile: string): OverlayInfo {
   return { host, port: port ? Number(port) : undefined, stateDir, feishu, dingtalk }
 }
 
+/**
+ * Resolves the active `stateDir` and `skillEnvFile` for a profile before writing `skill-env.json`.
+ * Precedence matches Cordis patch order: `machine.patch.yml` > `cordis.patch.yml` > live `state` > default.
+ */
+export function resolveProfileSkillEnvPaths(
+  profile: string,
+  options?: { liveSkillEnvFile?: string },
+): { stateDir: string; skillEnvFile: string } {
+  const overlayPath = posix.join(PROJECTS, profile, 'machine.patch.yml')
+  const cordisPatchPath = posix.join(PROFILES, profile, 'cordis.patch.yml')
+  const overlayCfg = rtExists(overlayPath) ? readDshSuperagentYamlConfig(rtReadText(overlayPath)) : {}
+  const cordisCfg = rtExists(cordisPatchPath) ? readDshSuperagentYamlConfig(rtReadText(cordisPatchPath)) : {}
+
+  const stateDir = overlayCfg.stateDir || cordisCfg.stateDir || posix.join(PROJECTS, profile, 'state')
+  const configuredSkillEnvFile =
+    ('skillEnvFile' in overlayCfg
+      ? overlayCfg.skillEnvFile
+      : 'skillEnvFile' in cordisCfg
+        ? cordisCfg.skillEnvFile
+        : options?.liveSkillEnvFile?.trim()) || ''
+
+  if (configuredSkillEnvFile && !configuredSkillEnvFile.startsWith('/')) {
+    throw new Error(`Profile ${profile} 的 skillEnvFile 必须是绝对路径：${configuredSkillEnvFile}`)
+  }
+
+  return {
+    stateDir,
+    skillEnvFile: configuredSkillEnvFile || posix.join(stateDir, 'credentials', 'skill-env.json'),
+  }
+}
+
+export async function readLiveSkillEnvFile(profile: string): Promise<string | undefined> {
+  const overlay = readOverlay(profile)
+  if (!overlay.port || !isPortListening(overlay.port)) return undefined
+  try {
+    const client = await management(overlay.port)
+    if (!client) return undefined
+    const state = await client.get('state')
+    const raw = state?.setup?.machine?.skillEnvFile
+    return typeof raw === 'string' && raw.trim() ? raw.trim() : undefined
+  } catch {
+    return undefined
+  }
+}
+
 export interface ProjectMeta {
   alias?: string | null
   repo?: string
@@ -37,6 +190,26 @@ export interface ProjectMeta {
   model?: ProfileModel | null
   /** Shared providers synced to this profile; absent or null means all of them. */
   providers?: string[] | null
+  templateId?: string | null
+  /** null/缺失继承模板；独立发布规则写入运行时 delivery 的 managed 段。 */
+  releaseWorkflow?: ReleaseWorkflow | null
+  executorType?: 'dsh' | 'codex' | 'claude-code'
+  pendingExecutorSync?: boolean
+  skills?: string[]
+  skillEnv?: Record<string, Record<string, string>>
+  skillEnvRefs?: Record<string, Record<string, string>>
+  mcps?: string[]
+  mcpEnv?: Record<string, Record<string, string>>
+  mcpEnvRefs?: Record<string, Record<string, string>>
+  sharedEnv?: ProfileSharedVar[]
+  /** 兼容已存的代码库引用，资源配置不迁移仓库或身份。 */
+  repository?: {
+    provider?: 'github' | 'gitea'
+    baseUrl?: string
+    repo?: string
+    identityRef?: string | null
+    branch?: string
+  }
   createdAt?: string
   feishu?: {
     chatId?: string | null

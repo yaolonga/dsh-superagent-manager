@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Configures one dsh-superagent deployment through its management API.
 
-    configure-project.py <port> <owner/repo> <base-clone> [allowed-login] [base-branch]
+    configure-project.py <port> <owner/repo> <base-clone> [allowed-login] [base-branch] [profile]
 
 Order follows SETUP.md: GitHub Source, then Policy, then Execution. Every save may
 restart the service, so the client re-reads the newest token for that profile.
@@ -11,6 +11,7 @@ import http.cookiejar
 import json
 import os
 import re
+import shlex
 import sys
 import time
 import urllib.error
@@ -35,6 +36,11 @@ def main() -> None:
     clone = sys.argv[3]
     allowed = (sys.argv[4] if len(sys.argv) > 4 else "").strip() or repo.split("/")[0]
     branch = sys.argv[5] if len(sys.argv) > 5 else "HEAD"
+    if not re.fullmatch(r"[A-Za-z0-9._/-]+", branch) or ".." in branch:
+        raise SystemExit("invalid base branch")
+    profile = sys.argv[6] if len(sys.argv) > 6 else os.environ.get("DSH_SUPERAGENT_PROFILE", "")
+    if profile and not re.fullmatch(r"[a-z][a-z0-9-]*", profile):
+        raise SystemExit("invalid profile name")
 
     bind_host = os.environ.get("BIND_HOST", "127.0.0.1").strip() or "127.0.0.1"
     base = f"http://{bind_host}:{port}"
@@ -131,18 +137,28 @@ def main() -> None:
 
     print(f"== port {port}: {repo} ==")
     connect()
-    save("source:github", {"enabled": True, "config": {
+    source_entry = next((item for item in settings().get("sources", []) if item.get("id") == "github"), {})
+    field_keys = {item if isinstance(item, str) else item.get("key") for item in source_entry.get("fields", [])}
+    source_config = {
         "repository": repo, "cli": GH_WRAPPER,
         "pollSeconds": 60, "failuresBeforeError": 3,
         "observeIssues": False, "observePulls": False, "observeComments": False, "observeCi": False,
-    }})
+    }
+    if "baseBranch" in field_keys:
+        source_config["baseBranch"] = "" if branch == "HEAD" else branch.strip()
+    save("source:github", {"enabled": True, "config": source_config})
     wait_setup()
     save("policy", {"rules": DEFAULT_RULES, "sources": {"github": {"allowed": [{"id": allowed}], "admission": {}}}})
     wait_setup()
-    prepare = (f'git -C {clone} fetch --no-tags "https://github.com/$DSH_SUPERAGENT_GITHUB_REPOSITORY.git" '
+    clone_arg = shlex.quote(clone)
+    fetch_url = shlex.quote(f"https://github.com/{repo}.git")
+    helper = shlex.quote(f"{BASE_DIR}/bin/prepare-profile-workspace")
+    prepare = (f'git -C {clone_arg} fetch --no-tags {fetch_url} '
                f'"${{DSH_SUPERAGENT_GITHUB_PR_HEAD:-{branch}}}:refs/dsh-superagent/$DSH_SUPERAGENT_TICKET" && '
-               f'git -C {clone} worktree add -b "agent/$DSH_SUPERAGENT_NAME" "$DSH_SUPERAGENT_DIR" '
+               f'git -C {clone_arg} worktree add -b "agent/$DSH_SUPERAGENT_NAME" "$DSH_SUPERAGENT_DIR" '
                f'"refs/dsh-superagent/$DSH_SUPERAGENT_TICKET"')
+    if profile:
+        prepare += f' && {helper} --profile {shlex.quote(profile)} --dir "$DSH_SUPERAGENT_DIR"'
     save("executor", {"model": None, "maxWorkers": 3, "directory": "", "prepare": prepare, "blockedCommands": []})
     wait_setup()
     print(f"  ready: allowlist=[{allowed}], base branch={branch}, clone={clone}")

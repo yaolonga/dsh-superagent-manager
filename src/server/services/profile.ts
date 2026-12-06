@@ -1,8 +1,12 @@
 import { randomBytes } from 'node:crypto'
-import { posix } from 'node:path'
+import { existsSync, readFileSync } from 'node:fs'
+import { dirname, posix, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import type {
   CreateJobState,
   CreateJobStep,
+  ExecutorKind,
+  ProfileSharedVar,
   OverviewResponse,
   PlatformInfoResponse,
   ProfileDetailResponse,
@@ -56,6 +60,12 @@ import {
   writeProfileModel,
   writeProfileProviders,
 } from './catalog.js'
+
+import { listMcps, syncProfileMcpsAndEnv } from './mcps.js'
+import { ensureProfileServiceLoadsSkillsEnv, listSkills, syncProfileSkillsAndEnv } from './skills.js'
+import { assertSafeClonePath, getTemplate } from './templates.js'
+import { syncExecutorPrepareRuntime } from './workflow-apply.js'
+import * as profileEnvironment from './profile/environment.js'
 
 export function readModels(): SharedModelsInfo {
   if (!rtExists(MODELS)) return { provider: null, model: null, providers: [] }
@@ -621,12 +631,82 @@ export function readCreateJob(id: string): CreateJobState {
   }
 }
 
+function syncTemplateScripts(names: string[]): void {
+  const here = dirname(fileURLToPath(import.meta.url))
+  const templateDir = [
+    resolve(here, '../../../templates/bin'),
+    resolve(here, '../../templates/bin'),
+    resolve(here, '../templates/bin'),
+    resolve(process.cwd(), 'templates/bin'),
+  ].find((dir) => existsSync(dir))
+  if (!templateDir) return
+  for (const file of names) {
+    const src = resolve(templateDir, file)
+    if (!existsSync(src)) continue
+    const rendered = readFileSync(src, 'utf8')
+      .replaceAll('\r\n', '\n')
+      .replaceAll('@ROOT@', PATHS.root)
+      .replaceAll('@DSH_HOME@', PATHS.dshHome)
+    const dest = posix.join(PATHS.bin, file)
+    if (!rtExists(dest) || rtReadText(dest) !== rendered) {
+      rtWriteText(dest, rendered, 0o755)
+    }
+  }
+}
+
+const environmentDeps: profileEnvironment.ProfileEnvironmentDeps = {
+  ensureScript: () => syncTemplateScripts(['dsh', 'prepare-profile-workspace']), serviceAction, waitReady,
+}
+
+export const getProfileSharedEnvState = profileEnvironment.getProfileSharedEnvState
+export const applyWorkflowTemplateToProfile = (
+  name: string, input: Parameters<typeof profileEnvironment.applyWorkflowTemplateToProfile>[1],
+) => profileEnvironment.applyWorkflowTemplateToProfile(name, input, environmentDeps)
+export const saveProfileSharedEnv = (
+  name: string, input: Parameters<typeof profileEnvironment.saveProfileSharedEnv>[1],
+) => profileEnvironment.saveProfileSharedEnv(name, input, environmentDeps)
+export const saveProfileSkillsConfig = (
+  name: string, input: Parameters<typeof profileEnvironment.saveProfileSkillsConfig>[1],
+) => profileEnvironment.saveProfileSkillsConfig(name, input, environmentDeps)
+export const saveProfileMcpsConfig = (
+  name: string, input: Parameters<typeof profileEnvironment.saveProfileMcpsConfig>[1],
+) => profileEnvironment.saveProfileMcpsConfig(name, input, environmentDeps)
+
 export async function createProfile(body: any, job?: InternalCreateJob) {
   const name = String(body.name ?? '').trim()
+  const templateId = body.templateId ? String(body.templateId).trim() : null
+  const selectedTemplate = templateId ? getTemplate(templateId) : null
+  const executorType: ExecutorKind =
+    body.executorType === 'claude-code' || body.executorType === 'codex' ? body.executorType : 'dsh'
+  const selectedSkills: string[] = Array.isArray(body.skills)
+    ? body.skills.map(String)
+    : selectedTemplate
+      ? selectedTemplate.skills
+      : []
+  if (selectedSkills.length) {
+    const knownSkillIds = new Set(listSkills().map((s) => s.id))
+    const missing = [...new Set(selectedSkills)].filter((id) => !knownSkillIds.has(id))
+    if (missing.length) {
+      throw new Error(`选中的技能在统一技能库中不存在：${missing.join('、')}`)
+    }
+  }
+  const selectedMcps: string[] = Array.isArray(body.mcps)
+    ? body.mcps.map(String)
+    : selectedTemplate?.mcps
+      ? selectedTemplate.mcps
+      : []
+  if (selectedMcps.length) {
+    const knownMcpIds = new Set(listMcps().map((m) => m.id))
+    const missingMcps = [...new Set(selectedMcps)].filter((id) => !knownMcpIds.has(id))
+    if (missingMcps.length) {
+      throw new Error(`选中的 MCP 服务不存在：${missingMcps.join('、')}`)
+    }
+  }
   const alias = String(body.alias ?? '').trim().slice(0, 60) || null
   const port = Number(body.port)
   const repo = String(body.repo ?? '').trim()
-  const branch = String(body.branch ?? '').trim() || 'HEAD'
+  const branch = String(body.branch ?? '').trim() || selectedTemplate?.workflow.baseBranch || 'HEAD'
+  if (!/^[A-Za-z0-9._/-]+$/.test(branch) || branch.includes('..')) throw new Error('基准分支格式不合法')
   const allow = String(body.allow ?? '').trim() || repo.split('/')[0] || ''
   // dsh-superagent requires loopback (127.0.0.1); remote access is handled by manager's panel-proxy
   const bindHost = '127.0.0.1'
@@ -657,16 +737,14 @@ export async function createProfile(body: any, job?: InternalCreateJob) {
   const customClone = String(body.clone ?? '').trim()
   let cloneDir = posix.join(PROJECTS, name, 'repo')
   if (customClone) {
-    if (!customClone.startsWith('/') || customClone.includes('..')) {
-      throw new Error('本地仓库目录必须是以 / 开头的绝对路径且不能包含 ..')
-    }
-    cloneDir = customClone
+    cloneDir = assertSafeClonePath(customClone)
   }
 
   const portOwners = existingNames.filter(other => readOverlay(other).port === port)
   if (portOwners.length) throw new Error(`端口 ${port} 已被 ${portOwners.join('、')} 使用，请换一个`)
   if (isPortListening(port)) throw new Error(`端口 ${port} 已被别的进程占用`)
 
+  syncTemplateScripts(['dsh', 'new-project', 'configure-project.py', 'prepare-profile-workspace'])
   reportStep(job, 'new-project', 'new-project 开始执行')
   const result = await runStreaming(
     posix.join(PATHS.bin, 'new-project'),
@@ -702,6 +780,10 @@ export async function createProfile(body: any, job?: InternalCreateJob) {
         clone: cloneDir,
         createdBy: 'profile-manager',
         plugins,
+        templateId,
+        executorType,
+        skills: selectedSkills,
+        mcps: selectedMcps,
         model: provider && model ? { provider, model } : null,
         createdAt: new Date().toISOString(),
       },
@@ -713,6 +795,67 @@ export async function createProfile(body: any, job?: InternalCreateJob) {
     reportStep(job, 'model', `应用模型 ${provider} / ${model}`)
     writeProfileModel(RUNTIME, name, provider, model)
     await serviceAction(name, 'restart')
+  }
+  const initialBaseBranch = branch === 'HEAD' ? '' : branch
+  if (
+    selectedTemplate ||
+    selectedSkills.length ||
+    selectedMcps.length ||
+    (Array.isArray(body.sharedEnv) && body.sharedEnv.length) ||
+    (body.skillEnv && Object.keys(body.skillEnv).length) ||
+    (body.mcpEnv && Object.keys(body.mcpEnv).length) ||
+    Boolean(initialBaseBranch) ||
+    executorType !== 'dsh' || body.reviewGate !== undefined
+  ) {
+    reportStep(job, 'workflow-skills', '装配工作流模板、技能库与 MCP')
+    const skillsEnvPath = posix.join(PROJECTS, name, 'skills.env')
+    const prevSkillsEnv = rtExists(skillsEnvPath) ? rtReadText(skillsEnvPath) : ''
+    if (selectedTemplate || selectedSkills.length || selectedMcps.length || executorType !== 'dsh' || body.reviewGate !== undefined) {
+      await applyWorkflowTemplateToProfile(name, {
+        templateId: selectedTemplate?.id ?? null,
+        executorType,
+        baseBranch: initialBaseBranch,
+        branchPrefix: selectedTemplate?.workflow.branchPrefix ?? 'agent',
+        linkNodeModules: Boolean(selectedTemplate?.workflow.linkNodeModules),
+        reviewGate:
+          body.reviewGate !== undefined
+            ? Boolean(body.reviewGate)
+            : Boolean(selectedTemplate?.executorDefaults.reviewGate),
+      })
+    }
+    const sharedInput = Array.isArray(body.sharedEnv) ? (body.sharedEnv as ProfileSharedVar[]) : undefined
+    const synced = await syncProfileSkillsAndEnv(name, {
+      skills: selectedSkills,
+      skillEnvInput: body.skillEnv && typeof body.skillEnv === 'object' ? body.skillEnv : undefined,
+      skillEnvRefsInput:
+        body.skillEnvRefs && typeof body.skillEnvRefs === 'object' ? body.skillEnvRefs : undefined,
+      sharedEnvInput: sharedInput,
+      strictDependencies: selectedSkills.length > 0,
+      skipConflictIds: Array.isArray(body.skipConflictIds) ? body.skipConflictIds.map(String) : undefined,
+      executorType,
+      templateId,
+      baseBranch: initialBaseBranch,
+    })
+    const mcpSynced = await syncProfileMcpsAndEnv(name, {
+      mcps: selectedMcps,
+      mcpEnvInput: body.mcpEnv && typeof body.mcpEnv === 'object' ? body.mcpEnv : undefined,
+      mcpEnvRefsInput: body.mcpEnvRefs && typeof body.mcpEnvRefs === 'object' ? body.mcpEnvRefs : undefined,
+      sharedEnvInput: sharedInput,
+      executorType,
+      strictDependencies: selectedMcps.length > 0,
+    })
+    const nextSkillsEnv = rtExists(skillsEnvPath) ? rtReadText(skillsEnvPath) : ''
+    if (
+      synced.envChanged ||
+      mcpSynced.envChanged ||
+      mcpSynced.overlayChanged ||
+      mcpSynced.mcpJsonChanged ||
+      nextSkillsEnv !== prevSkillsEnv
+    ) {
+      ensureProfileServiceLoadsSkillsEnv(name)
+      const restarted = await serviceAction(name, 'restart')
+      if (restarted.ok) await waitReady(name, 30_000).catch(() => {})
+    }
   }
   reportStep(job, 'done', '完成')
   return { name, plugins, model: provider && model ? { provider, model } : null, output: result.stdout }
@@ -807,6 +950,13 @@ function readLatestStartupError(name: string, sinceMs: number): string | null {
   }
 }
 
+async function syncPendingExecutor(name: string, action: string): Promise<void> {
+  if ((action === 'start' || action === 'restart') && readProject(name).pendingExecutorSync) {
+    if (!await waitReady(name, 30_000)) throw new Error('服务未就绪，待同步的执行器配置仍保留')
+    await syncExecutorPrepareRuntime(name, () => syncTemplateScripts(['dsh', 'prepare-profile-workspace']))
+  }
+}
+
 export async function serviceAction(name: string, action: string) {
   if (!['start', 'stop', 'restart', 'status'].includes(action)) throw new Error('unknown action')
   const overlay = readOverlay(name)
@@ -840,7 +990,10 @@ export async function serviceAction(name: string, action: string) {
     output = [output, retry.stdout, retry.stderr].filter(Boolean).join('\n').slice(-4000)
     if (retry.ok) result = retry
   }
-  if (result.ok) return { action, ok: true, output }
+  if (result.ok) {
+    await syncPendingExecutor(name, action)
+    return { action, ok: true, output }
+  }
 
   if (action === 'start' || action === 'restart') {
     const fatal = readLatestStartupError(name, startedAt)
@@ -861,6 +1014,7 @@ export async function serviceAction(name: string, action: string) {
     state = await health(overlay.port)
   }
   if (desired.includes(state.state)) {
+    await syncPendingExecutor(name, action)
     return { action, ok: true, output, verified: true, state: state.state }
   }
   const latestErr = action === 'stop' ? null : readLatestStartupError(name, startedAt)

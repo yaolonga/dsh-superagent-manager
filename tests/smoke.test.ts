@@ -1,7 +1,10 @@
 import { type ChildProcess, spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { IS_WIN_HOST, WSL_INFO, rtRemoveTree } from '../src/server/infra/runtime'
 import type { CatalogResponse, OverviewResponse, PlatformInfoResponse } from '../src/shared/types'
 
 const CLI_PATH = resolve(process.cwd(), 'dist/server/cli.mjs')
@@ -11,10 +14,22 @@ describe.skipIf(!existsSync(CLI_PATH))('Server API smoke', () => {
   let child: ChildProcess | null = null
   let token = ''
   let cookie = ''
+  const fixtureName = `dsh-sam-smoke-${randomUUID()}`
+  const fixtureRoot =
+    IS_WIN_HOST && WSL_INFO.available
+      ? `/tmp/${fixtureName}`
+      : resolve(tmpdir(), fixtureName).replace(/\\/g, '/')
 
   beforeAll(async () => {
-    child = spawn(process.execPath, [CLI_PATH, '--port', String(TEST_PORT)], {
+    child = spawn(process.execPath, [CLI_PATH, '--port', String(TEST_PORT), '--root', fixtureRoot], {
       stdio: ['ignore', 'pipe', 'pipe'],
+      env: {
+        ...process.env,
+        DSH_SA_BASE: fixtureRoot,
+        DSH_SAM_ROOT: fixtureRoot,
+        PM_TOKEN: `isolated-smoke-${randomUUID()}`,
+        NODE_ENV: 'test',
+      },
     })
     await new Promise<void>((resolveReady, rejectReady) => {
       const timer = setTimeout(() => rejectReady(new Error('server startup timed out')), 15_000)
@@ -37,8 +52,13 @@ describe.skipIf(!existsSync(CLI_PATH))('Server API smoke', () => {
     cookie = setCookie.split(';')[0] ?? ''
   }, 20_000)
 
-  afterAll(() => {
-    if (child && !child.killed) child.kill()
+  afterAll(async () => {
+    if (child && child.exitCode === null) {
+      const exited = new Promise<void>((done) => child!.once('exit', () => done()))
+      child.kill()
+      await exited
+    }
+    await rtRemoveTree(fixtureRoot)
   })
 
   it('renders token login page on unauthenticated root GET and shows error on bad token', async () => {
