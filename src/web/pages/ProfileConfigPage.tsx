@@ -9,6 +9,8 @@ import type {
 import { useEffect, useState } from 'react'
 import { client } from '../api/client'
 import { Dropdown } from '../components/Dropdown'
+import { DingTalkCardSettings } from '../sources/DingTalkCardSettings'
+import { mergeDingTalkConfig, readDingTalkCardSettings, resolveDingTalkSourceEntry } from '../sources/dingtalk-card-config'
 
 interface ProfileConfigPageProps {
   profile: ProfileSummary
@@ -47,6 +49,9 @@ export function ProfileConfigPage({
   const [dtListen, setDtListen] = useState('mentions')
   const [dtDirectMessages, setDtDirectMessages] = useState(true)
   const [dtAllGroups, setDtAllGroups] = useState(false)
+  const [dtCardTemplateId, setDtCardTemplateId] = useState('')
+  const [dtCardTemplateSupported, setDtCardTemplateSupported] = useState(false)
+  const [dtCardTemplateEdited, setDtCardTemplateEdited] = useState(false)
 
   const [chats, setChats] = useState<FeishuChat[] | null>(null)
   const [chatErr, setChatErr] = useState<string | null>(null)
@@ -66,6 +71,8 @@ export function ProfileConfigPage({
   const selectedProvider = providers.find((p) => p.name === modelProvider)
 
   const loadData = async () => {
+    setDtCardTemplateSupported(false)
+    setDtCardTemplateEdited(false)
     try {
       const [src, det] = await Promise.all([
         client.profileSource(profile.name),
@@ -88,6 +95,9 @@ export function ProfileConfigPage({
       const dt = proj.dingtalk ?? null
       const dtEntry = (det?.settings?.sources ?? []).find((s: any) => s.id === 'dingtalk')
       const dtCfg = dtEntry?.value?.config
+      const card = readDingTalkCardSettings(dtEntry)
+      setDtCardTemplateId(card.cardTemplateId)
+      setDtCardTemplateSupported(card.cardTemplateSupported)
       setDingtalkOn(Boolean(dt) || profile.dingtalk)
       if (dt || dtCfg) {
         setDtChatId(dt?.chatId ?? dtCfg?.chats?.[0]?.chatId ?? '')
@@ -220,6 +230,10 @@ export function ProfileConfigPage({
   }
 
   const saveDingtalk = async () => {
+    if (dingtalkOn && dtCardTemplateSupported && dtCardTemplateId.trim().length > 200) {
+      onToast('互动卡片模板 ID 最多 200 个字符', true)
+      return
+    }
     if (dingtalkOn && !dtDirectMessages && !dtChatId.trim() && !dtAllGroups) {
       onToast('钉钉来源至少要开启私聊、指定群或所有群的 @ 中的一项', true)
       return
@@ -227,19 +241,22 @@ export function ProfileConfigPage({
     setBusyBtn('dt')
     onSetBusy(profile.name, dingtalkOn ? '保存并重启中…' : '关闭钉钉中…')
     try {
+      const fresh = await client.profileDetail(profile.name).catch(() => null)
+      const hadEntry = (detail?.settings?.sources ?? []).some((s: any) => s.id === 'dingtalk')
+      const entry = resolveDingTalkSourceEntry(fresh, dingtalkOn && (profile.dingtalk || hadEntry))
+      const config = mergeDingTalkConfig(dingtalkOn ? entry : undefined, {
+        chats: dingtalkOn && dtChatId.trim()
+          ? [{ chatId: dtChatId.trim(), name: dtChatName.trim(), listen: dtListen }]
+          : [],
+        directMessages: dingtalkOn && dtDirectMessages,
+        otherChats: dingtalkOn && dtAllGroups ? 'mentions' : 'none',
+      }, dtCardTemplateEdited ? dtCardTemplateId : undefined)
       await client.saveProfileSource(profile.name, {
         id: 'dingtalk',
         dingtalkRow: dingtalkOn,
         value: {
           enabled: true,
-          config: {
-            chats:
-              dingtalkOn && dtChatId.trim()
-                ? [{ chatId: dtChatId.trim(), name: dtChatName.trim(), listen: dtListen }]
-                : [],
-            directMessages: dingtalkOn && dtDirectMessages,
-            otherChats: dingtalkOn && dtAllGroups ? 'mentions' : 'none',
-          },
+          config,
         },
         meta: {
           dingtalk: dingtalkOn
@@ -576,6 +593,13 @@ export function ProfileConfigPage({
             接收<b>所有群</b>的 @（不填群 ID 时用这个）——同一条 @ 会同时进入所有开着的 profile。
           </span>
         </label>
+        <DingTalkCardSettings
+          state={{ cardTemplateId: dtCardTemplateId, cardTemplateSupported: dtCardTemplateSupported }}
+          onChange={(patch) => {
+            setDtCardTemplateId(patch.cardTemplateId ?? '')
+            setDtCardTemplateEdited(true)
+          }}
+        />
         <div className="row" style={{ marginTop: 14 }}>
           <button type="button" className="primary" disabled={busyBtn === 'dt'} onClick={saveDingtalk}>
             {busyBtn === 'dt' ? '处理中…' : '保存钉钉配置'}
