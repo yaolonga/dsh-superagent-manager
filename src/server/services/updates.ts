@@ -12,6 +12,10 @@ import { readJson } from '../infra/dsh-client.js'
 import { PATHS, getProxyConfig, proxyEnv, run } from '../infra/exec.js'
 import { rtExists, rtReadJson, rtWriteText } from '../infra/runtime.js'
 import { overview } from './profile.js'
+import { deployBundle, type BundleDeploymentOptions, type UpdateStateRecord } from './updates/deployment.js'
+import { compareSemver } from './updates/semver.js'
+
+export { compareSemver, isDshCompatible } from './updates/semver.js'
 
 const CACHE_TTL_MS = 10 * 60 * 1000
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/
@@ -27,14 +31,6 @@ interface UpdateConfig {
   managerRepo?: string | null
   superagentRepo?: string | null
   superagentBranch?: string | null
-}
-
-interface UpdateStateRecord {
-  previousCommit: string | null
-  previousTag: string | null
-  currentCommit: string | null
-  currentTag: string | null
-  updatedAt: string
 }
 
 let cachedResponse: { at: number; data: UpdatesResponse } | null = null
@@ -103,42 +99,6 @@ export function saveUpdateConfig(input: UpdateConfig): UpdateConfig {
   rtWriteText(PATHS.configFile, `${JSON.stringify(config, null, 2)}\n`)
   cachedResponse = null
   return config.updates
-}
-
-function parseSemver(raw: string): [number, number, number, string] | null {
-  const cleaned = raw.trim().replace(/^v/i, '')
-  const match = /^(\d+)\.(\d+)\.(\d+)(?:-(.+))?$/.exec(cleaned)
-  if (!match) return null
-  return [Number(match[1]), Number(match[2]), Number(match[3]), match[4] ?? '']
-}
-
-/** Returns > 0 if a > b, < 0 if a < b, 0 if equal. */
-export function compareSemver(a: string, b: string): number {
-  const pa = parseSemver(a)
-  const pb = parseSemver(b)
-  if (!pa || !pb) return a.replace(/^v/i, '') === b.replace(/^v/i, '') ? 0 : 1
-  for (let i = 0; i < 3; i++) {
-    if (pa[i] !== pb[i]) return (pa[i] as number) - (pb[i] as number)
-  }
-  if (!pa[3] && pb[3]) return 1
-  if (pa[3] && !pb[3]) return -1
-  return pa[3].localeCompare(pb[3])
-}
-
-function isDshCompatible(installed: string | null, range: string | null): boolean {
-  if (!installed || !range) return true
-  const v = installed.replace(/^v/i, '')
-  const r = range.trim()
-  if (r.startsWith('^0.2.1')) return v.startsWith('0.2.1')
-  const caret = /^\^(\d+)\.(\d+)\.(\d+)/.exec(r)
-  if (caret) {
-    const pv = parseSemver(v)
-    if (!pv) return true
-    const [maj, min] = [Number(caret[1]), Number(caret[2])]
-    if (maj === 0) return pv[0] === 0 && pv[1] === min && compareSemver(v, r.slice(1)) >= 0
-    return pv[0] === maj && compareSemver(v, r.slice(1)) >= 0
-  }
-  return true
 }
 
 function toReleaseInfo(repo: string, data: any): GitHubReleaseInfo {
@@ -341,7 +301,7 @@ export async function checkUpdates(fresh = false): Promise<UpdatesResponse> {
   return data
 }
 
-async function runPnpm(args: string[], timeoutMs = 300_000, useProxy = false) {
+async function runPnpm(cwd: string, args: string[], timeoutMs = 300_000, useProxy = false) {
   const nodeBin = posix.join(PATHS.node, 'bin', 'node')
   const base = posix.join(PATHS.dsh, 'lib', 'node_modules', 'pnpm', 'bin')
   const entry = rtExists(posix.join(base, 'pnpm.cjs'))
@@ -349,7 +309,7 @@ async function runPnpm(args: string[], timeoutMs = 300_000, useProxy = false) {
     : rtExists(posix.join(base, 'pnpm.mjs'))
       ? posix.join(base, 'pnpm.mjs')
       : posix.join(PATHS.dsh, 'bin', 'pnpm')
-  return run(nodeBin, [entry, ...args], timeoutMs, useProxy ? proxyEnv() : {}, BUNDLE_DIR)
+  return run(nodeBin, [entry, ...args], timeoutMs, useProxy ? proxyEnv() : {}, cwd)
 }
 
 async function listRunningProfiles(): Promise<string[]> {
@@ -398,109 +358,16 @@ export async function applySuperagentSourceUpdate(requestedBranch?: string): Pro
   }
 }
 
-async function applySuperagentCommit(opts: {
-  targetCommit: string
-  targetLabel: string
-  dshVersion: string | null
-}): Promise<SuperagentApplyResult> {
-  const beforeFull = await run('git', ['-C', BUNDLE_DIR, 'rev-parse', 'HEAD'], 10_000)
-  if (!beforeFull.ok) throw new Error(`读取当前 commit 失败：${beforeFull.stderr}`)
-  const beforeCommit = beforeFull.stdout.trim()
-  const beforeShort = beforeCommit.slice(0, 7)
-  const beforeTagRes = await run('git', ['-C', BUNDLE_DIR, 'describe', '--tags', '--exact-match'], 10_000)
-  const beforeTag = beforeTagRes.ok ? beforeTagRes.stdout.trim() : null
-
-  const { targetCommit, targetLabel, dshVersion } = opts
-
-  // Version wall check against engines.dsh before touching working tree.
-  const pkgShow = await run('git', ['-C', BUNDLE_DIR, 'show', `${targetCommit}:package.json`], 10_000)
-  if (pkgShow.ok) {
-    try {
-      const nextPkg = JSON.parse(pkgShow.stdout)
-      const nextEngines = nextPkg?.engines?.dsh ? String(nextPkg.engines.dsh) : null
-      if (!isDshCompatible(dshVersion, nextEngines)) {
-        throw new Error(
-          `版本墙拦截：${targetLabel} 要求 DSH CLI ${nextEngines}，当前内置版本为 ${dshVersion}。请先升级 dsh-superagent-manager。`,
-        )
-      }
-    } catch (e: any) {
-      if (String(e?.message || '').startsWith('版本墙拦截')) throw e
-    }
-  }
-
-  const diffRes = await run(
-    'git',
-    ['-C', BUNDLE_DIR, 'diff', '--name-only', beforeCommit, targetCommit],
-    10_000,
+async function applySuperagentCommit(
+  opts: Omit<BundleDeploymentOptions, 'bundleDir' | 'stateFile'>,
+): Promise<SuperagentApplyResult> {
+  const result = await deployBundle(
+    { ...opts, bundleDir: BUNDLE_DIR, stateFile: UPDATE_STATE_FILE },
+    { exists: rtExists, run, pnpm: runPnpm, writeText: rtWriteText },
   )
-  const changed = diffRes.ok ? diffRes.stdout.split('\n').filter(Boolean) : []
-  const needInstall = changed.some((f) => /^(pnpm-lock\.yaml|package\.json)$/.test(f))
-  const needBuild =
-    !rtExists(posix.join(BUNDLE_DIR, 'lib')) ||
-    changed.some((f) => /^(src\/|tsdown\.config\.ts$|package\.json$)/.test(f))
-  const needRestart =
-    changed.length === 0 ||
-    changed.some((f) =>
-      /^(src\/|prompts\/|locale\/|skills\/|cordis\.patch\.yml$|package\.json$|tsdown\.config\.ts$)/.test(f),
-    )
-
-  const checkoutRes = await run(
-    'git',
-    ['-C', BUNDLE_DIR, 'checkout', '-f', '-B', 'deploy', targetCommit],
-    30_000,
-  )
-  if (!checkoutRes.ok) {
-    throw new Error(`切换到 ${targetLabel} 失败：${checkoutRes.stderr}`)
-  }
-
-  const rollbackOnFail = async (reason: string): Promise<SuperagentApplyResult> => {
-    await run('git', ['-C', BUNDLE_DIR, 'checkout', '-f', '-B', 'deploy', beforeCommit], 30_000)
-    cachedResponse = null
-    return {
-      ok: false,
-      from: beforeTag || beforeShort,
-      to: targetLabel,
-      tag: targetLabel,
-      installed: false,
-      built: false,
-      needRestart: false,
-      runningProfiles: [],
-      error: `${reason}（已自动回滚到 ${beforeTag || beforeShort}）`,
-    }
-  }
-
-  if (needInstall) {
-    let inst = await runPnpm(['install', '--prefer-offline'], 300_000, false)
-    if (!inst.ok) inst = await runPnpm(['install'], 300_000, true)
-    if (!inst.ok) return rollbackOnFail(`依赖安装失败：${inst.stderr || inst.stdout}`.slice(0, 400))
-  }
-
-  if (needBuild) {
-    const built = await runPnpm(['build'], 180_000, false)
-    if (!built.ok) return rollbackOnFail(`构建失败：${built.stderr || built.stdout}`.slice(0, 400))
-  }
-
-  const record: UpdateStateRecord = {
-    previousCommit: beforeCommit,
-    previousTag: beforeTag,
-    currentCommit: targetCommit,
-    currentTag: targetLabel,
-    updatedAt: new Date().toISOString(),
-  }
-  rtWriteText(UPDATE_STATE_FILE, `${JSON.stringify(record, null, 2)}\n`)
   cachedResponse = null
-
-  const runningProfiles = needRestart ? await listRunningProfiles() : []
-  return {
-    ok: true,
-    from: beforeTag || beforeShort,
-    to: targetLabel,
-    tag: targetLabel,
-    installed: needInstall,
-    built: needBuild,
-    needRestart,
-    runningProfiles,
-  }
+  if (result.ok && result.needRestart) result.runningProfiles = await listRunningProfiles()
+  return result
 }
 
 async function doApplySuperagentRelease(requestedTag?: string): Promise<SuperagentApplyResult> {
@@ -573,56 +440,16 @@ export async function rollbackSuperagent(): Promise<SuperagentApplyResult> {
 
 async function doRollbackSuperagent(): Promise<SuperagentApplyResult> {
   const record = rtReadJson<UpdateStateRecord>(UPDATE_STATE_FILE)
-  if (!record?.previousCommit) {
-    throw new Error('没有可回滚的上一版本记录')
-  }
-  const beforeRes = await run('git', ['-C', BUNDLE_DIR, 'rev-parse', 'HEAD'], 10_000)
-  const currentCommit = beforeRes.ok ? beforeRes.stdout.trim() : ''
-  const targetCommit = record.previousCommit
-
-  const diffRes = currentCommit
-    ? await run('git', ['-C', BUNDLE_DIR, 'diff', '--name-only', currentCommit, targetCommit], 10_000)
-    : { ok: false, stdout: '' }
-  const changed = diffRes.ok ? diffRes.stdout.split('\n').filter(Boolean) : ['package.json', 'src/']
-  const needInstall = changed.some((f) => /^(pnpm-lock\.yaml|package\.json)$/.test(f))
-  const needBuild = changed.some((f) => /^(src\/|tsdown\.config\.ts$|package\.json$)/.test(f))
-
-  const checkoutRes = await run(
-    'git',
-    ['-C', BUNDLE_DIR, 'checkout', '-f', '-B', 'deploy', targetCommit],
-    30_000,
-  )
-  if (!checkoutRes.ok) throw new Error(`回滚切换失败：${checkoutRes.stderr}`)
-
-  if (needInstall) {
-    let inst = await runPnpm(['install', '--prefer-offline'], 300_000, false)
-    if (!inst.ok) inst = await runPnpm(['install'], 300_000, true)
-    if (!inst.ok) throw new Error(`回滚依赖安装失败：${inst.stderr || inst.stdout}`.slice(0, 400))
-  }
-  if (needBuild) {
-    const built = await runPnpm(['build'], 180_000, false)
-    if (!built.ok) throw new Error(`回滚构建失败：${built.stderr || built.stdout}`.slice(0, 400))
-  }
-
-  const nextRecord: UpdateStateRecord = {
-    previousCommit: currentCommit || null,
-    previousTag: record.currentTag,
-    currentCommit: targetCommit,
-    currentTag: record.previousTag,
-    updatedAt: new Date().toISOString(),
-  }
-  rtWriteText(UPDATE_STATE_FILE, `${JSON.stringify(nextRecord, null, 2)}\n`)
-  cachedResponse = null
-
-  const runningProfiles = await listRunningProfiles()
-  return {
-    ok: true,
-    from: record.currentTag || currentCommit.slice(0, 7),
-    to: record.previousTag || targetCommit.slice(0, 7),
-    tag: record.previousTag || targetCommit.slice(0, 7),
-    installed: needInstall,
-    built: needBuild,
-    needRestart: true,
-    runningProfiles,
-  }
+  if (!record?.previousCommit) throw new Error('没有可回滚的上一版本记录')
+  const local = await detectSuperagentLocal()
+  const result = await applySuperagentCommit({
+    targetCommit: record.previousCommit,
+    targetLabel: record.previousTag || record.previousCommit.slice(0, 7),
+    targetStateTag: record.previousTag,
+    currentTag: record.currentTag,
+    dshVersion: local.dshVersion,
+    forceRestart: true,
+  })
+  if (!result.ok) throw new Error(result.error || '回滚失败')
+  return result
 }

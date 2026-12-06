@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 BASE="@ROOT@"
-export PATH="$BASE/node/bin:$BASE/cli/bin:$BASE/bin:$PATH"
+export PATH="$BASE/toolchain/node/bin:$BASE/toolchain/dsh/bin:$BASE/bin:$PATH"
 export DSH_HOME="@DSH_HOME@"
-if [ -f "$BASE/env.local" ]; then set -a; . "$BASE/env.local"; set +a; fi
+if [ -f "$BASE/config/env.local" ]; then set -a; . "$BASE/config/env.local"; set +a; fi
 # Pick the machine overlay that belongs to the requested profile.
 PROFILE=superagent
 expect=0
@@ -14,6 +14,7 @@ for arg in "$@"; do
     *) if [ "$expect" = "1" ]; then PROFILE="$arg"; expect=0; fi ;;
   esac
 done
-PATCH="$BASE/projects/$PROFILE/machine.patch.yml"
-[ -f "$PATCH" ] || PATCH="$BASE/machine-$PROFILE.patch.yml"
-exec "$BASE/cli/bin/dsh" --patch "$BASE/models.patch.yml" --patch "$PATCH" "$@"
+if [ -f "$BASE/data/projects/$PROFILE/skills.env" ]; then set -a; . "$BASE/data/projects/$PROFILE/skills.env"; set +a; fi
+PATCH="$BASE/data/projects/$PROFILE/machine.patch.yml"
+[ -f "$PATCH" ] || PATCH="$BASE/config/machine-$PROFILE.patch.yml"
+exec "$BASE/toolchain/dsh/bin/dsh" --patch "$BASE/config/models.patch.yml" --patch "$PATCH" "$@"

@@ -10,7 +10,7 @@
 # behaves like the existing ones.
 set -euo pipefail
 BASE="@ROOT@"
-export PATH="$BASE/node/bin:$BASE/cli/bin:$BASE/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+export PATH="$BASE/toolchain/node/bin:$BASE/toolchain/dsh/bin:$BASE/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 export DSH_HOME="@DSH_HOME@"
 
 PROFILE="${1:-}"; PORT="${2:-}"; REPO="${3:-}"; BRANCH="${4:-HEAD}"
@@ -23,7 +23,7 @@ fi
 case "$PROFILE" in *[!a-z0-9-]*|[0-9]*|'') echo "profile name must be lowercase letters, digits and dashes" >&2; exit 2;; esac
 case "$REPO" in */*) ;; *) echo "repository must be owner/name" >&2; exit 2;; esac
 [ -e "$DSH_HOME/profiles/$PROFILE" ] && { echo "profile $PROFILE already exists" >&2; exit 1; }
-[ -e "$BASE/projects/$PROFILE" ] && { echo "projects/$PROFILE already exists" >&2; exit 1; }
+[ -e "$BASE/data/projects/$PROFILE" ] && { echo "projects/$PROFILE already exists" >&2; exit 1; }
 ss -ltn 2>/dev/null | grep -q ":$PORT " && { echo "port $PORT is already in use" >&2; exit 1; }
 
 echo "== 1. write access check =="
@@ -38,7 +38,7 @@ fi
 echo "  ok: bot account can push to $REPO"
 
 echo "== 2. create profile $PROFILE from the web template =="
-"$BASE/cli/bin/dsh" "$PROFILE" --from-default-profile web --dump-config > /tmp/$PROFILE.dump.yml
+"$BASE/toolchain/dsh/bin/dsh" "$PROFILE" --from-default-profile web --dump-config > /tmp/$PROFILE.dump.yml
 echo "  composed rows: $(grep -c '^- id:' /tmp/$PROFILE.dump.yml)"
 
 echo "== 3. install the bundle and the chosen plugins =="
@@ -51,18 +51,18 @@ else
   CHOSEN=()
   echo "  no plugins selected (bundle only)"
 fi
-SPECS=("link:$BASE/source")
+SPECS=("link:$BASE/bundles/dsh-superagent")
 for spec in "${CHOSEN[@]}"; do
   case "$spec" in
-    ''|dsh-superagent|"link:$BASE/source") continue ;;
+    ''|dsh-superagent|"link:$BASE/bundles/dsh-superagent") continue ;;
     *) SPECS+=("$spec") ;;
   esac
 done
-"$BASE/cli/bin/dsh" plugin --profile "$PROFILE" add "${SPECS[@]}" 2>&1 | sed 's/^/  /'
+"$BASE/toolchain/dsh/bin/dsh" plugin --profile "$PROFILE" add "${SPECS[@]}" 2>&1 | sed 's/^/  /'
 
 echo "== 4. per-project directories and machine overlay =="
-mkdir -p "$BASE/projects/$PROFILE"
-cat > "$BASE/projects/$PROFILE/machine.patch.yml" <<YAML
+mkdir -p "$BASE/data/projects/$PROFILE"
+cat > "$BASE/data/projects/$PROFILE/machine.patch.yml" <<YAML
 # Project ${PROFILE}: its own port, state directory, conversations and workspace registry.
 - id: webserver
   config:
@@ -70,13 +70,13 @@ cat > "$BASE/projects/$PROFILE/machine.patch.yml" <<YAML
     port: $PORT
 - id: dsh-superagent
   config:
-    stateDir: $BASE/projects/$PROFILE/state
+    stateDir: $BASE/data/projects/$PROFILE/state
 - id: session-persistence-jsonl
   config:
-    root: $BASE/projects/$PROFILE/sessions
+    root: $BASE/data/projects/$PROFILE/sessions
 - id: storage-json
   config:
-    root: $BASE/projects/$PROFILE/storages
+    root: $BASE/data/projects/$PROFILE/storages
 YAML
 echo "  wrote projects/$PROFILE/machine.patch.yml"
 
@@ -85,26 +85,28 @@ cat > "$BASE/bin/superagent-cli-$PROFILE" <<WRAP
 #!/usr/bin/env bash
 set -euo pipefail
 BASE="@ROOT@"
-export PATH="\$BASE/bin:\$BASE/node/bin:\$BASE/cli/bin:\$PATH"
+export PATH="\$BASE/bin:\$BASE/toolchain/node/bin:\$BASE/toolchain/dsh/bin:\$PATH"
 export DSH_HOME="@DSH_HOME@"
-if [ -f "\$BASE/env.local" ]; then set -a; . "\$BASE/env.local"; set +a; fi
+if [ -f "\$BASE/config/env.local" ]; then set -a; . "\$BASE/config/env.local"; set +a; fi
+if [ -f "\$BASE/data/projects/$PROFILE/skills.env" ]; then set -a; . "\$BASE/data/projects/$PROFILE/skills.env"; set +a; fi
 exec "\$BASE/bin/dsh" --profile $PROFILE "\$@"
 WRAP
 cat > "$BASE/bin/superagent-service-$PROFILE" <<WRAP
 #!/usr/bin/env bash
 set -euo pipefail
 BASE="@ROOT@"
-export PATH="\$BASE/bin:\$BASE/node/bin:\$BASE/cli/bin:/usr/local/bin:/usr/bin:/bin"
+export PATH="\$BASE/bin:\$BASE/toolchain/node/bin:\$BASE/toolchain/dsh/bin:/usr/local/bin:/usr/bin:/bin"
 export DSH_HOME="@DSH_HOME@"
-if [ -f "\$BASE/env.local" ]; then set -a; . "\$BASE/env.local"; set +a; fi
-exec python3 "\$BASE/source/scripts/dsh-superagent" --profile $PROFILE --url http://${BIND_HOST:-127.0.0.1}:$PORT "\$@"
+if [ -f "\$BASE/config/env.local" ]; then set -a; . "\$BASE/config/env.local"; set +a; fi
+if [ -f "\$BASE/data/projects/$PROFILE/skills.env" ]; then set -a; . "\$BASE/data/projects/$PROFILE/skills.env"; set +a; fi
+exec python3 "\$BASE/bundles/dsh-superagent/scripts/dsh-superagent" --profile $PROFILE --url http://${BIND_HOST:-127.0.0.1}:$PORT "\$@"
 WRAP
 chmod 700 "$BASE/bin/superagent-cli-$PROFILE" "$BASE/bin/superagent-service-$PROFILE"
 echo "  bin/superagent-cli-$PROFILE, bin/superagent-service-$PROFILE"
 
 echo "== 6. base clone for $REPO =="
 # One clone per profile inside its own project directory by default.
-CLONE="${CLONE_DIR:-$BASE/projects/$PROFILE/repo}"
+CLONE="${CLONE_DIR:-$BASE/data/projects/$PROFILE/repo}"
 mkdir -p "$(dirname "$CLONE")"
 if [ -d "$CLONE/.git" ]; then
   echo "  already present at $CLONE"
@@ -121,7 +123,7 @@ echo "== 8. seed the workspace registry with its main session =="
 # makes DSH prune the id on boot (the session file does not exist yet).
 MASTER=$(python3 "$BASE/bin/master-id.py" --profile "$PROFILE" --port "$PORT" --root "$BASE" 2>/dev/null | tail -1) || MASTER=""
 if [ -z "${MASTER:-}" ]; then
-  MASTER=$(node "$BASE/bin/read-master-id.cjs" "$BASE/projects/$PROFILE/state/orchestrator.sqlite" 2>/dev/null | tail -1) || MASTER=""
+  MASTER=$(node "$BASE/bin/read-master-id.cjs" "$BASE/data/projects/$PROFILE/state/orchestrator.sqlite" 2>/dev/null | tail -1) || MASTER=""
 fi
 echo "  master session: ${MASTER:-（未取到，面板首次打开时会注册）}"
 python3 - "$BASE" "$PROFILE" "$MASTER" <<'PY'
@@ -144,7 +146,7 @@ PY
 echo "== 9. ensure running and configure the deployment =="
 "$BASE/bin/superagent-service-$PROFILE" start 2>&1 | grep -E '"(runtime|url)"|errors' | sed 's/^/  /' || true
 python3 $BASE/bin/configure-project.py \
-  "$PORT" "$REPO" "$CLONE" "$ALLOW" "$BRANCH"
+  "$PORT" "$REPO" "$CLONE" "$ALLOW" "$BRANCH" "$PROFILE"
 
 echo "== 10. settle the workspace registry =="
 # DSH registers the main session into workspace.json on a boot where the session file

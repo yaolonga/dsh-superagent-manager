@@ -1,3 +1,6 @@
+import type { ReleaseWorkflow } from './release-workflow.js'
+export type { ReleaseWorkflow } from './release-workflow.js'
+
 /** Shared API types between the Node control-plane server and the React web UI. */
 
 export interface ProfileHealth {
@@ -367,4 +370,173 @@ export interface ProxyTestResponse {
   latencyMs: number
   proxy: string | null
   detail: string
+}
+
+export type ExecutorKind = 'dsh' | 'codex' | 'claude-code'
+
+export type EnvFieldType = 'text' | 'secret' | 'number' | 'boolean'
+
+export interface SkillEnvField {
+  key: string
+  label: string
+  type: EnvFieldType
+  placeholder?: string
+  required?: boolean
+  defaultValue?: string
+}
+
+export interface SkillMetaJson {
+  id: string
+  name: string
+  description: string
+  env?: SkillEnvField[]
+}
+
+export interface SkillSummary {
+  id: string
+  name: string
+  description: string
+  env: SkillEnvField[]
+  hasScripts: boolean
+  hasReferences: boolean
+  hasAssets: boolean
+  fileCount: number
+  usedBy: string[]
+  updatedAt: string
+}
+
+export interface SkillFileEntry {
+  path: string
+  size: number
+  executable: boolean
+  isText: boolean
+}
+
+export interface SkillDetail extends SkillSummary {
+  skillMd: string
+  skillJsonRaw: string | null
+  files: SkillFileEntry[]
+  dirs: string[]
+}
+
+export interface SkillUploadConflict {
+  conflict: true
+  reason: 'id-exists' | 'name-exists'
+  existingId: string
+  existingName: string
+  suggestedRenameId: string
+  usedBy: string[]
+  message: string
+}
+
+export interface SkillBindingConflict {
+  skillId: string
+  scope: 'repo' | 'global'
+  location: string
+  detail: string
+}
+
+export interface WorkflowTemplate {
+  id: string
+  name: string
+  description: string
+  builtin?: boolean
+  releaseWorkflow?: ReleaseWorkflow
+  workflow: {
+    baseBranch: string
+    branchPrefix: string
+    linkNodeModules: boolean
+  }
+  executorDefaults: {
+    reviewGate: boolean
+  }
+  promptOverrides: {
+    delivery?: string
+  }
+  skills: string[]
+  mcps?: string[]
+}
+
+export interface ProfileSharedVar {
+  key: string
+  label?: string
+  type: EnvFieldType
+  value?: string
+  hasSecret?: boolean
+  clearSecret?: boolean
+}
+
+export interface ProfileSkillEnvState {
+  values: Record<string, Record<string, string>>
+  configuredSecrets: Record<string, string[]>
+}
+
+export interface ProfileSkillsResponse {
+  templateId: string | null
+  executorType: ExecutorKind
+  skills: string[]
+  skillEnv: ProfileSkillEnvState
+  skillEnvRefs: Record<string, Record<string, string>>
+  sharedEnv: ProfileSharedVar[]
+  availableSkills: SkillSummary[]
+  conflicts: SkillBindingConflict[]
+}
+
+export type McpTransportKind = 'stdio' | 'streamable-http'
+
+export interface McpServerDefinition {
+  id: string
+  name: string
+  serverName: string
+  description: string
+  transport: McpTransportKind
+  command?: string
+  args?: string[]
+  cwd?: string
+  envTemplate?: Record<string, string>
+  url?: string
+  headersTemplate?: Record<string, string>
+  toolCallTimeoutMs?: number
+  failOnStartupError?: boolean
+  env: SkillEnvField[]
+}
+
+export interface McpSummary extends McpServerDefinition {
+  usedBy: string[]
+  updatedAt: string
+}
+
+export type ProfileMcpEnvState = ProfileSkillEnvState
+
+export interface ProfileMcpsResponse {
+  mcps: string[]
+  mcpEnv: ProfileMcpEnvState
+  mcpEnvRefs: Record<string, Record<string, string>>
+  sharedEnv: ProfileSharedVar[]
+  availableMcps: McpSummary[]
+  executorType: ExecutorKind
+}
+
+export interface McpDiscoveredTool {
+  name: string
+  prefixedName: string
+  description?: string
+  inputSchema?: Record<string, unknown>
+}
+
+export interface McpTestResult {
+  ok: boolean
+  transport: McpTransportKind
+  serverName: string
+  durationMs: number
+  serverInfo?: {
+    name?: string
+    version?: string
+    protocolVersion?: string
+  }
+  instructions?: string
+  tools: McpDiscoveredTool[]
+  missingVars?: string[]
+  stderr?: string
+  error?: string
 }

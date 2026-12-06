@@ -23,11 +23,11 @@ function safeJoin(dest: string, name: string): string | undefined {
   return target
 }
 
-function writeEntry(dest: string, name: string, data: Buffer, stats: ExtractStats): void {
+function writeEntry(dest: string, name: string, data: Buffer, stats: ExtractStats, maxTotalBytes = MAX_TOTAL_BYTES): void {
   const target = safeJoin(dest, name)
   if (!target) return
   stats.total += data.length
-  if (stats.total > MAX_TOTAL_BYTES) throw new Error('解压后体积超过上限（512MB）')
+  if (stats.total > maxTotalBytes) throw new Error('解压后体积超过上限')
   mkdirSync(dirname(target), { recursive: true })
   writeFileSync(target, data)
   stats.files++
@@ -82,12 +82,17 @@ function findEndOfCentralDirectory(buffer: Buffer): number {
   return -1
 }
 
-function extractZip(buffer: Buffer, dest: string, stats: ExtractStats): void {
+function extractZip(
+  buffer: Buffer,
+  dest: string,
+  stats: ExtractStats,
+  limits: { maxEntries: number; maxTotalBytes: number } = { maxEntries: MAX_ENTRIES, maxTotalBytes: MAX_TOTAL_BYTES },
+): void {
   const eocd = findEndOfCentralDirectory(buffer)
   if (eocd < 0) throw new Error('不是有效的 zip 文件（找不到中央目录）')
   const total = buffer.readUInt16LE(eocd + 10)
   const directoryOffset = buffer.readUInt32LE(eocd + 16)
-  if (total > MAX_ENTRIES) throw new Error('压缩包内文件数超过上限')
+  if (total > limits.maxEntries) throw new Error(`压缩包内文件数超过上限（${limits.maxEntries}）`)
 
   let cursor = directoryOffset
   for (let index = 0; index < total; index++) {
@@ -98,10 +103,13 @@ function extractZip(buffer: Buffer, dest: string, stats: ExtractStats): void {
     const nameLength = buffer.readUInt16LE(cursor + 28)
     const extraLength = buffer.readUInt16LE(cursor + 30)
     const commentLength = buffer.readUInt16LE(cursor + 32)
+    const externalAttr = buffer.readUInt32LE(cursor + 38)
     const localOffset = buffer.readUInt32LE(cursor + 42)
     const name = buffer.subarray(cursor + 46, cursor + 46 + nameLength).toString('utf8')
     cursor += 46 + nameLength + extraLength + commentLength
 
+    const posixMode = (externalAttr >>> 16) & 0o170000
+    if (posixMode === 0o120000) throw new Error(`压缩包内不允许包含软链接：${name}`)
     if (name.endsWith('/')) continue
     if (buffer.readUInt32LE(localOffset) !== LOCAL) throw new Error(`zip 条目头损坏：${name}`)
     const localNameLength = buffer.readUInt16LE(localOffset + 26)
@@ -112,29 +120,45 @@ function extractZip(buffer: Buffer, dest: string, stats: ExtractStats): void {
     let content: Buffer
     if (method === 0) content = Buffer.from(raw)
     else if (method === 8) {
-      const remaining = MAX_TOTAL_BYTES - stats.total
-      if (remaining <= 0) throw new Error('解压后体积超过上限（512MB）')
+      const remaining = limits.maxTotalBytes - stats.total
+      if (remaining <= 0) throw new Error('解压后体积超过上限')
       content = inflateRawSync(raw, { maxOutputLength: remaining })
     } else throw new Error(`不支持的 zip 压缩方式 ${method}：${name}`)
 
     if (uncompressedSize && content.length !== uncompressedSize) {
       throw new Error(`zip 条目解压后大小不符：${name}`)
     }
-    writeEntry(dest, name, content, stats)
+    if (stats.total + content.length > limits.maxTotalBytes) {
+      throw new Error('解压后体积超过上限')
+    }
+    writeEntry(dest, name, content, stats, limits.maxTotalBytes)
   }
 }
 
-export function extractArchive(buffer: Buffer, filename: string, dest: string) {
+export function extractArchive(
+  buffer: Buffer,
+  filename: string,
+  dest: string,
+  limits?: { maxEntries?: number; maxTotalBytes?: number },
+) {
   if (!buffer?.length) throw new Error('没有收到文件内容')
   mkdirSync(dest, { recursive: true })
   const stats: ExtractStats = { files: 0, total: 0 }
+  const resolvedLimits = {
+    maxEntries: limits?.maxEntries ?? MAX_ENTRIES,
+    maxTotalBytes: limits?.maxTotalBytes ?? MAX_TOTAL_BYTES,
+  }
 
   const isGzip = buffer.length > 2 && buffer[0] === 0x1f && buffer[1] === 0x8b
   const isZip = buffer.length > 4 && buffer.readUInt32LE(0) === 0x04034b50
 
-  if (isZip) extractZip(buffer, dest, stats)
-  else if (isGzip) extractTar(gunzipSync(buffer, { maxOutputLength: MAX_TOTAL_BYTES }), dest, stats)
-  else throw new Error('只支持 .zip 与 .tar.gz/.tgz（其他格式请先打包）')
+  if (isZip) extractZip(buffer, dest, stats, resolvedLimits)
+  else if (isGzip) {
+    if (limits?.maxEntries || limits?.maxTotalBytes) {
+      throw new Error('当前操作仅支持 .zip / .skill 压缩包')
+    }
+    extractTar(gunzipSync(buffer, { maxOutputLength: resolvedLimits.maxTotalBytes }), dest, stats)
+  } else throw new Error('只支持 .zip / .skill 与 .tar.gz/.tgz（其他格式请先打包）')
 
   if (!stats.files) throw new Error('压缩包里没有文件')
   const manifest = existsSync(join(dest, 'package.json'))

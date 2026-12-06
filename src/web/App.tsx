@@ -14,6 +14,7 @@ import { type RouteState, Sidebar, type ThemeMode, profileLabel } from './compon
 import { EnvPage } from './pages/EnvPage'
 import { FaqPage } from './pages/FaqPage'
 import { IdentityPage } from './pages/IdentityPage'
+import { McpsPage } from './pages/McpsPage'
 import { ModelsPage } from './pages/ModelsPage'
 import { NewProfilePage } from './pages/NewProfilePage'
 import { OverviewPage } from './pages/OverviewPage'
@@ -21,6 +22,8 @@ import { PluginsPage } from './pages/PluginsPage'
 import { ProfileConfigPage } from './pages/ProfileConfigPage'
 import { ProfileLogsPage } from './pages/ProfileLogsPage'
 import { ProfileOverviewPage } from './pages/ProfileOverviewPage'
+import { SkillsPage } from './pages/SkillsPage'
+import { TemplatesPage } from './pages/TemplatesPage'
 
 function parseHash(): RouteState {
   const parts = location.hash.replace(/^#\/?/, '').split('/')
@@ -344,6 +347,9 @@ export function App() {
           overview: '总览',
           models: '共享模型',
           plugins: '插件',
+          skills: '技能库',
+          mcps: 'MCP 服务',
+          templates: '工作流模板',
           doctor: '环境',
           bootstrap: '环境',
           updates: '环境',
@@ -512,6 +518,12 @@ export function App() {
                   onMarkPendingRestart={markPendingRestart}
                   onReload={() => load(true)}
                 />
+              ) : route.page === 'skills' ? (
+                <SkillsPage onToast={showToast} onConfirm={askConfirm} />
+              ) : route.page === 'mcps' ? (
+                <McpsPage onToast={showToast} onConfirm={askConfirm} />
+              ) : route.page === 'templates' ? (
+                <TemplatesPage onToast={showToast} onConfirm={askConfirm} />
               ) : route.page === 'identity' ? (
                 <IdentityPage
                   identities={identities}

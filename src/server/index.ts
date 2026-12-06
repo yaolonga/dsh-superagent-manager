@@ -1,3 +1,5 @@
+import { routeResourceLibraries } from './routes/resource-libraries.js'
+import { routeProfileResources } from './routes/profile-resources.js'
 import { timingSafeEqual } from 'node:crypto'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { type IncomingMessage, type ServerResponse, createServer } from 'node:http'
@@ -562,6 +564,9 @@ const server = createServer(async (req, res) => {
       json(res, 200, { market: setMarketIndexes(RUNTIME, Array.isArray(input.indexes) ? input.indexes : []) })
       return
     }
+    const resourceContext = { req, res, url, readBody, readRawBody, json, assertProfileName }
+    if (await routeResourceLibraries(resourceContext)) return
+
     if (req.method === 'POST' && url.pathname === '/api/provider') {
       const input = await readBody(req)
       const provider = { ...(input.provider ?? {}) }
@@ -654,7 +659,7 @@ const server = createServer(async (req, res) => {
       return
     }
     const action =
-      /^\/api\/profile\/([^/]+)\/(service|plugins|remove|logs|detail|source|doctor|model|alias)$/.exec(
+      /^\/api\/profile\/([^/]+)\/(service|plugins|remove|logs|detail|source|doctor|model|alias|skills|mcps|shared-env|apply-template)$/.exec(
         url.pathname,
       )
     if (action) {
@@ -679,6 +684,7 @@ const server = createServer(async (req, res) => {
         json(res, 200, saveProfileAlias(name, input.alias))
         return
       }
+      if (await routeProfileResources(resourceContext, name, action[2], input)) return
       if (action[2] === 'source') {
         const overlay = readOverlay(name)
         const overlayToggle =
@@ -813,10 +819,13 @@ server.listen(PORT, HOST, () => {
   console.log(`listen: ${HOST}:${PORT}`)
   console.log(`runtime: ${RUNTIME}`)
   console.log(`web: ${WEB_DIR}`)
-  const pruned = pruneLogs()
-  if (pruned) console.log(`pruned ${pruned} old profile logs`)
-  const swept = sweepStrayFlows()
-  if (swept.length) console.log(`swept stray auth flows: ${swept.join(', ')}`)
+  // 集成测试使用独立运行根；测试启动不清理宿主机日志或认证进程。
+  if (process.env.NODE_ENV !== 'test') {
+    const pruned = pruneLogs()
+    if (pruned) console.log(`pruned ${pruned} old profile logs`)
+    const swept = sweepStrayFlows()
+    if (swept.length) console.log(`swept stray auth flows: ${swept.join(', ')}`)
+  }
 })
 
 const SLOW_MS = 2000

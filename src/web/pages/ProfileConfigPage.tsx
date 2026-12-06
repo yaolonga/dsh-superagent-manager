@@ -9,6 +9,8 @@ import type {
 import { useEffect, useState } from 'react'
 import { client } from '../api/client'
 import { Dropdown } from '../components/Dropdown'
+import { ProfileEnvironmentSettings } from '../components/profile-config/ProfileEnvironmentSettings'
+import { mergeDingTalkConfig, resolveDingTalkSourceEntry } from '../sources/dingtalk-config'
 
 interface ProfileConfigPageProps {
   profile: ProfileSummary
@@ -227,19 +229,22 @@ export function ProfileConfigPage({
     setBusyBtn('dt')
     onSetBusy(profile.name, dingtalkOn ? '保存并重启中…' : '关闭钉钉中…')
     try {
+      const fresh = await client.profileDetail(profile.name).catch(() => null)
+      const hadEntry = (detail?.settings?.sources ?? []).some((s: any) => s.id === 'dingtalk')
+      const entry = resolveDingTalkSourceEntry(fresh, dingtalkOn && (profile.dingtalk || hadEntry))
+      const config = mergeDingTalkConfig(dingtalkOn ? entry : undefined, {
+        chats: dingtalkOn && dtChatId.trim()
+          ? [{ chatId: dtChatId.trim(), name: dtChatName.trim(), listen: dtListen }]
+          : [],
+        directMessages: dingtalkOn && dtDirectMessages,
+        otherChats: dingtalkOn && dtAllGroups ? 'mentions' : 'none',
+      })
       await client.saveProfileSource(profile.name, {
         id: 'dingtalk',
         dingtalkRow: dingtalkOn,
         value: {
           enabled: true,
-          config: {
-            chats:
-              dingtalkOn && dtChatId.trim()
-                ? [{ chatId: dtChatId.trim(), name: dtChatName.trim(), listen: dtListen }]
-                : [],
-            directMessages: dingtalkOn && dtDirectMessages,
-            otherChats: dingtalkOn && dtAllGroups ? 'mentions' : 'none',
-          },
+          config,
         },
         meta: {
           dingtalk: dingtalkOn
@@ -582,6 +587,17 @@ export function ProfileConfigPage({
           </button>
         </div>
       </div>
+
+      <ProfileEnvironmentSettings
+        key={`environment:${profile.name}`}
+        profileName={profile.name}
+        cloneDir={detail?.clone || undefined}
+        onToast={onToast}
+        onReload={onReload}
+        onSetBusy={onSetBusy}
+        onMarkPendingRestart={onMarkPendingRestart}
+        onTemplateApplied={() => void loadData()}
+      />
 
       <div className="card">
         <h2>模型设置</h2>

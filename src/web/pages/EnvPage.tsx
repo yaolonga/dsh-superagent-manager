@@ -13,6 +13,9 @@ import type {
 import { useEffect, useRef, useState } from 'react'
 import { client, copyToClipboard } from '../api/client'
 
+const withUpdateWarning = (message: string, warning?: string) =>
+  warning ? `${message}；注意：${warning}` : message
+
 interface EnvPageProps {
   initialTab: 'doctor' | 'bootstrap' | 'updates'
   doctor: DoctorResponse | null
@@ -242,11 +245,12 @@ export function EnvPage({
         if (res.needRestart && res.runningProfiles.length) {
           onMarkPendingRestart(res.runningProfiles, `DSH SuperAgent 插件已更新到 ${res.to}`)
         }
-        onToast(
+        onToast(withUpdateWarning(
           res.runningProfiles.length
             ? `已更新到 ${res.to}，请按需手动重启运行中的 profile 使新版本生效`
             : `DSH SuperAgent 插件已更新到 ${res.to}`,
-        )
+          res.error,
+        ))
         onUpdatesLoaded(await client.updates(true))
       }
     } catch (error: any) {
@@ -275,11 +279,12 @@ export function EnvPage({
         if (res.needRestart && res.runningProfiles.length) {
           onMarkPendingRestart(res.runningProfiles, `DSH SuperAgent 已从源码更新到 ${res.to}`)
         }
-        onToast(
+        onToast(withUpdateWarning(
           res.runningProfiles.length
             ? `已从源码构建更新到 ${res.to}，请按需手动重启相关 profile 生效`
             : `DSH SuperAgent 已从源码构建更新到 ${res.to}`,
-        )
+          res.error,
+        ))
         onUpdatesLoaded(await client.updates(true))
       }
     } catch (error: any) {
@@ -303,10 +308,14 @@ export function EnvPage({
     try {
       onToast(`正在回滚 DSH SuperAgent 插件到 ${prev}…`)
       const res = await client.rollbackSuperagent()
+      if (!res.ok) {
+        onToast(res.error || '回滚失败', true)
+        return
+      }
       if (res.runningProfiles.length) {
         onMarkPendingRestart(res.runningProfiles, `DSH SuperAgent 插件已回滚到 ${res.to}`)
       }
-      onToast(`已回滚到 ${res.to}，重启相关 profile 后生效`)
+      onToast(withUpdateWarning(`已回滚到 ${res.to}，重启相关 profile 后生效`, res.error))
       onUpdatesLoaded(await client.updates(true))
     } catch (error: any) {
       onToast(error.message, true)

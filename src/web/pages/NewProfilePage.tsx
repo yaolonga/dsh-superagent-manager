@@ -2,6 +2,9 @@ import type { CatalogResponse, CreateJobState, IdentityResponse, OverviewRespons
 import { useEffect, useRef, useState } from 'react'
 import { client } from '../api/client'
 import { Dropdown } from '../components/Dropdown'
+import { NewProfileResources } from './new-profile/NewProfileResources'
+import { NewProfileTemplateSelect } from './new-profile/NewProfileTemplateSelect'
+import { useNewProfileResources } from './new-profile/use-new-profile-resources'
 
 interface NewProfilePageProps {
   overview: OverviewResponse | null
@@ -21,6 +24,7 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
     return ports.length ? Math.max(...ports) + 1 : 3082
   }
 
+  const resources = useNewProfileResources()
   const [name, setName] = useState('')
   const [alias, setAlias] = useState('')
   const [port, setPort] = useState(String(suggestPort()))
@@ -80,6 +84,7 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
         plugins: [...picked],
         provider: modelMode === 'custom' ? provider : '',
         model: modelMode === 'custom' ? model.trim() : '',
+        ...resources.payload,
       })
       const jobName = name.trim() || 'profile'
       setJob({ id: started.id, name: jobName, status: 'running', steps: [], log: '' })
@@ -230,6 +235,7 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
             <label>端口</label>
             <input value={port} onChange={(e) => setPort(e.target.value)} inputMode="numeric" />
           </div>
+          <NewProfileTemplateSelect state={resources} onBranchChange={setBranch} />
           <div className="field span-2">
             <label>GitHub 仓库（owner/name）</label>
             <div className="row" style={{ gap: 8, flexWrap: 'nowrap' }}>
@@ -396,13 +402,9 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
             </div>
           </div>
         ) : null}
-        <div className="row" style={{ marginTop: 16 }}>
-          <button type="button" className="primary" disabled={submitting} onClick={submit}>
-            {submitting ? '提交中…' : '创建 profile'}
-          </button>
-          <span className="muted">约 1–3 分钟；期间不要重复提交</span>
-        </div>
+
       </div>
+      <NewProfileResources state={resources} clone={clone} submitting={submitting} onSubmit={() => void submit()} />
     </>
   )
 }

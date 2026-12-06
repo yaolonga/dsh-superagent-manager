@@ -77,6 +77,24 @@ export function Sidebar({
       meta: catalog ? `${catalog.downloaded.length} 已下载` : '',
     },
     {
+      label: '技能库',
+      icon: 'skills',
+      hash: '#/g/skills',
+      active: route.kind === 'g' && route.page === 'skills',
+    },
+    {
+      label: 'MCP 服务',
+      icon: 'mcps',
+      hash: '#/g/mcps',
+      active: route.kind === 'g' && route.page === 'mcps',
+    },
+    {
+      label: '工作流模板',
+      icon: 'templates',
+      hash: '#/g/templates',
+      active: route.kind === 'g' && route.page === 'templates',
+    },
+    {
       label: '机器人身份',
       icon: 'identity',
       hash: '#/g/identity',
