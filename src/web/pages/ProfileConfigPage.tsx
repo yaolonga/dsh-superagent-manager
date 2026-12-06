@@ -594,6 +594,7 @@ export function ProfileConfigPage({
           </span>
         </label>
         <DingTalkCardSettings
+          profileName={profile.name}
           state={{ cardTemplateId: dtCardTemplateId, cardTemplateSupported: dtCardTemplateSupported }}
           onChange={(patch) => {
             setDtCardTemplateId(patch.cardTemplateId ?? '')
