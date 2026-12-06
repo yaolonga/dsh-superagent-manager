@@ -1,6 +1,6 @@
 {
   "name": "dsh-superagent-manager",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "本地 Web 应用：可视化管理 DeepSeek Harness 的 profile、公共插件库与公共模型 provider",
   "type": "module",
   "bin": {
