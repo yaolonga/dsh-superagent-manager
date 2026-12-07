@@ -240,6 +240,8 @@ interface ActiveFlow {
 
 const deviceFlows = new Map<string, ActiveFlow>()
 
+export const hasPendingDeviceLogin = () => [...deviceFlows.values()].some((flow) => flow.status === 'starting' || flow.status === 'pending')
+
 export async function startGithubDeviceFlow(): Promise<DeviceFlowState> {
   const ghAgent = posix.join(PATHS.bin, 'gh-agent')
   if (!rtExists(ghAgent)) throw new Error('gh-agent 未安装')

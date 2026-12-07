@@ -175,15 +175,24 @@ dsh-superagent-manager: http://127.0.0.1:3090/?token=<你的 token>
 ### CLI 参数
 
 ```bash
-dsh-superagent-manager [选项]
+dsh-superagent-manager [start] [选项]
+dsh-superagent-manager update [版本|latest] --source release|npm
+dsh-superagent-manager version
 
 选项:
   --port <port>     HTTP 监听端口（默认 3090，或环境变量 PORT）
   --host <addr>     HTTP 监听地址（默认 127.0.0.1，或环境变量 HOST；局域网访问可设 0.0.0.0）
   --root <dir>      运行根目录（默认 ~/.dsh-superagent-manager，或环境变量 DSH_SAM_ROOT）
   --print-token     打印带 token 的访问地址后退出
+  --open            启动后打开浏览器
+  --wsl-distro <d>  Windows 下选择 WSL 发行版
+  -v, --version     打印 CLI 安装版本，不启动环境
   -h, --help        显示帮助
 ```
+
+CLI 已提供 npm 的命令入口。npm 包正式发布后，可通过 `npm install -g dsh-superagent-manager` 安装，再运行 `dsh-superagent-manager start --open`；临时运行可使用 `npx --yes dsh-superagent-manager@latest start --open`。当前是否可安装取决于 npm registry 的实际发布状态。
+
+`update` 默认读取 GitHub 的最新正式 Release；`update --source npm` 从 npm registry 读取最新稳定版本。两种来源均下载预构建软件包，验证后隔离安装，重新启动管理台时生效。安装、固定版本、镜像和发布检查见 [CLI 与 npm 分发](docs/cli.md)。
 
 ---
 
@@ -200,7 +209,7 @@ dsh-superagent-manager [选项]
 
 管理台本体与 DSH SuperAgent 插件均在 **「环境 → 版本与更新」** 中统一通过 **GitHub Releases API** 管理：
 
-- **管理台更新**：检测所配置 GitHub 仓库的最新 Release，展示更新说明并提供升级命令。
+- **管理台更新**：检测所配置 GitHub 仓库的最新 Release，提供直接更新按钮与 CLI 命令。下载正式构建包并校验后，由 CLI 重启管理台 HTTP 服务；新版启动失败时恢复旧版。CLI 还支持 npm registry 来源；仅更新管理台时不重启项目 Profile。直接运行 HTTP 入口时需按提示手动启动 CLI。
 - **DSH SuperAgent 插件更新**（支持指向你自己的 fork 仓库）：
   1. 通过 GitHub Releases API 检测最新发布的 Release 标签（直连受限时自动回退到已登录的 `gh-agent`）。
   2. 切换代码前先读取目标版本的 `engines.dsh`，与当前内置 DSH CLI 做**版本墙校验**，不兼容直接拦截。

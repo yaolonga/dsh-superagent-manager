@@ -1,5 +1,8 @@
 import { routeResourceLibraries } from './routes/resource-libraries.js'
 import { routeProfileResources } from './routes/profile-resources.js'
+import { routeManagerUpdates } from './routes/manager-updates.js'
+import { configureManagerUpdateGuard, managerUpdateInProgress } from './services/updates/manager/service.js'
+import { readManagerContext } from './services/updates/manager/context.js'
 import { timingSafeEqual } from 'node:crypto'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { type IncomingMessage, type ServerResponse, createServer } from 'node:http'
@@ -54,6 +57,7 @@ import {
   checkUpdates,
   rollbackSuperagent,
   saveUpdateConfig,
+  isSuperagentUpdateRunning,
 } from './services/updates.js'
 import {
   cancelGithubDeviceFlow,
@@ -69,6 +73,7 @@ import {
   startFeishuDeviceFlow,
   startGithubDeviceFlow,
   sweepStrayFlows,
+  hasPendingDeviceLogin,
 } from './services/identity.js'
 import {
   createProfile,
@@ -95,6 +100,7 @@ import {
   syncPlugins,
   uploadPlugin,
   waitReady,
+  hasRunningProfileCreation,
   writeDefaultModel,
 } from './services/profile.js'
 
@@ -250,8 +256,16 @@ function renderLoginPage(invalidToken: boolean): string {
 </html>`
 }
 
+let activeMutations = 0
+configureManagerUpdateGuard(() => {
+  if (activeMutations > 0 || isSuperagentUpdateRunning() || latestBootstrapJob()?.status === 'running' || hasRunningProfileCreation() || hasPendingDeviceLogin()) {
+    throw new Error('管理台仍有配置保存、插件更新、项目创建或登录任务进行中，请完成后再更新管理台')
+  }
+})
+
 const server = createServer(async (req, res) => {
   const url = new URL(req.url ?? '/', `http://127.0.0.1:${PORT}`)
+  let ownsMutation = false
   try {
     if (url.pathname === '/') {
       const provided = url.searchParams.get('token')
@@ -323,6 +337,17 @@ const server = createServer(async (req, res) => {
       json(res, 401, { error: 'unauthorized' })
       return
     }
+
+    const managerRoute = url.pathname === '/api/updates/manager' || url.pathname.startsWith('/api/updates/manager/')
+    if (req.method !== 'GET' && req.method !== 'HEAD' && !managerRoute) {
+      if (managerUpdateInProgress()) {
+        json(res, 409, { error: '管理台正在更新，暂不能修改配置或启动其他操作，请等待更新完成' })
+        return
+      }
+      activeMutations++
+      ownsMutation = true
+    }
+    if (await routeManagerUpdates(req, res, url, { json, readBody })) return
 
     /* ---------- System & Overview ---------- */
     if (req.method === 'GET' && url.pathname === '/api/overview') {
@@ -768,6 +793,8 @@ const server = createServer(async (req, res) => {
     json(res, 404, { error: 'not found' })
   } catch (error: any) {
     json(res, 400, { error: String(error?.message ?? error) })
+  } finally {
+    if (ownsMutation) activeMutations--
   }
 })
 
@@ -820,13 +847,30 @@ server.listen(PORT, HOST, () => {
   console.log(`runtime: ${RUNTIME}`)
   console.log(`web: ${WEB_DIR}`)
   // 集成测试使用独立运行根；测试启动不清理宿主机日志或认证进程。
-  if (process.env.NODE_ENV !== 'test') {
+  if (process.env.NODE_ENV !== 'test' && process.env.DSH_SAM_SKIP_STARTUP_CLEANUP !== '1') {
     const pruned = pruneLogs()
     if (pruned) console.log(`pruned ${pruned} old profile logs`)
     const swept = sweepStrayFlows()
     if (swept.length) console.log(`swept stray auth flows: ${swept.join(', ')}`)
   }
+  if (process.send && process.env.DSH_SAM_SUPERVISED === '1') {
+    process.send({ type: 'manager-ready', bootId: process.env.DSH_SAM_BOOT_ID, version: readManagerContext().version })
+  }
 })
+
+if (process.send && process.env.DSH_SAM_SUPERVISED === '1') {
+  let shuttingDown = false
+  const stopManager = () => {
+    if (shuttingDown) return
+    shuttingDown = true
+    const forced = setTimeout(() => { server.closeAllConnections(); process.exit(0) }, 3_000)
+    forced.unref()
+    server.close(() => { clearTimeout(forced); process.exit(0) })
+    server.closeIdleConnections()
+  }
+  process.on('message', (message: any) => { if (message?.type === 'manager-stop') stopManager() })
+  process.once('disconnect', stopManager)
+}
 
 const SLOW_MS = 2000
 const startedAt = new Map<IncomingMessage, number>()
