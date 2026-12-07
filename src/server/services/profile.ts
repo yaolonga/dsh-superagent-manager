@@ -575,6 +575,8 @@ interface InternalCreateJob {
 
 const createJobs = new Map<string, InternalCreateJob>()
 
+export const hasRunningProfileCreation = () => [...createJobs.values()].some((job) => job.status === 'running')
+
 function reportStep(job: InternalCreateJob | undefined, key: string, title: string) {
   if (!job) return
   const active = job.steps.find(step => step.status === 'active')

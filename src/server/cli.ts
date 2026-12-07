@@ -12,13 +12,27 @@ import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { layout, resolveRuntimeRoot } from './infra/config.js'
-import { IS_WIN_HOST, RUNTIME_HOME, WSL_INFO, rtExists, rtReadText, rtWriteText } from './infra/runtime.js'
+import { parseManagerCliArguments } from './cli-args.js'
+import { locateManagerPackage, readManagerContext } from './services/updates/manager/context.js'
 
 const HELP = `dsh-superagent-manager — 管理 DeepSeek Harness profile 的本地 Web 应用
 
 用法:
-  dsh-superagent-manager [选项]
+  dsh-superagent-manager [start] [选项]
+  dsh-superagent-manager update [版本|latest] [更新选项] [实例选项]
+  dsh-superagent-manager version
+
+命令:
+  start                启动管理台（默认命令）
+  update               下载并校验正式版本，下次启动时生效
+  version              打印已安装 CLI 的版本，不启动运行环境
+
+更新选项:
+      --source <源>    release（默认，GitHub Release）或 npm
+      --version <版本> 指定正式版本，省略则读取 latest
+      --tag <标签>     Release 的精确标签（例如 v0.3.1）
+      --repo <仓库>    Release 来源（默认 yaolonga/dsh-superagent-manager）
+      --registry <url> npm registry（默认 https://registry.npmjs.org）
 
 选项:
   -p, --port <n>       监听端口（默认 3090，也可用 PORT）
@@ -27,31 +41,54 @@ const HELP = `dsh-superagent-manager — 管理 DeepSeek Harness profile 的本�
       --wsl-distro <d> Windows 下指定 WSL 发行版（默认自动检测）
       --open           启动后自动打开系统浏览器
       --print-token    只打印当前 token 和 URL，不启动
+      --update <tag>   兼容旧版 Release 升级命令
+  -v, --version        打印已安装 CLI 的版本
   -h, --help           显示这份帮助
+
+示例:
+  dsh-superagent-manager start --open
+  dsh-superagent-manager update
+  dsh-superagent-manager update --source npm
+  dsh-superagent-manager update 0.4.0 --source npm
 `
 
-const args = process.argv.slice(2)
-const flag = (name: string): string | undefined => {
-  const names = name.split('|')
-  const index = args.findIndex((arg) => names.includes(arg))
-  return index === -1 ? undefined : args[index + 1]
+let options: ReturnType<typeof parseManagerCliArguments>
+try {
+  options = parseManagerCliArguments(process.argv.slice(2))
+} catch (error: any) {
+  process.stderr.write(`${error.message}\n使用 --help 查看可用命令。\n`)
+  process.exit(2)
 }
-if (args.includes('-h') || args.includes('--help')) {
+if (options.command === 'help') {
   process.stdout.write(HELP)
   process.exit(0)
 }
+if (options.command === 'version') {
+  const pkg = JSON.parse(readFileSync(join(locateManagerPackage(), 'package.json'), 'utf8'))
+  process.stdout.write(`${pkg.version}\n`)
+  process.exit(0)
+}
 
-const rawPort = flag('--port|-p') ?? process.env.PORT ?? '3090'
+const rawPort = options.port ?? process.env.PORT ?? '3090'
 const port = Number(rawPort)
 if (!Number.isInteger(port) || port < 1024 || port > 65535) {
   process.stderr.write(`端口不合法：${rawPort}\n`)
   process.exit(2)
 }
 
-const host = (flag('--host') ?? process.env.HOST ?? '127.0.0.1').trim() || '127.0.0.1'
+const host = (options.host ?? process.env.HOST ?? '127.0.0.1').trim() || '127.0.0.1'
 
-const wslDistroArg = flag('--wsl-distro')
+const wslDistroArg = options.wslDistro
 if (wslDistroArg) process.env.DSH_SAM_WSL_DISTRO = wslDistroArg
+// RuntimeAdapter 在加载时选择发行版；必须先应用 CLI 参数再加载。
+const { layout, resolveRuntimeRoot } = await import('./infra/config.js')
+const { IS_WIN_HOST, RUNTIME_HOME, WSL_INFO, rtExists, rtReadText, rtWriteText } = await import(
+  './infra/runtime.js'
+)
+if (IS_WIN_HOST && WSL_INFO.available) {
+  if (WSL_INFO.distro) process.env.DSH_SAM_WSL_DISTRO = WSL_INFO.distro
+  if (WSL_INFO.user) process.env.DSH_SAM_WSL_USER = WSL_INFO.user
+}
 
 function openBrowser(url: string) {
   try {
@@ -64,65 +101,77 @@ function openBrowser(url: string) {
   }
 }
 
-const runtime = resolveRuntimeRoot(RUNTIME_HOME, flag('--root|-r') ?? process.env.DSH_SA_BASE)
+const runtime = resolveRuntimeRoot(RUNTIME_HOME, options.root ?? process.env.DSH_SA_BASE)
 const paths = layout(runtime)
-
-if (IS_WIN_HOST) {
-  if (WSL_INFO.available) {
-    process.stdout.write(`Windows 宿主机模式：已桥接 WSL（${WSL_INFO.distro}），运行根 ${runtime}\n`)
-  } else {
-    process.stdout.write('Windows 宿主机模式：尚未检测到 WSL2，管理台将以引导模式启动\n')
-  }
-}
-
-// Resolve or persist the auth token (in runtime root if available, otherwise host fallback).
-let token = process.env.PM_TOKEN || ''
-if (!token) {
-  if (!IS_WIN_HOST || WSL_INFO.available) {
-    try {
-      if (rtExists(paths.tokenFile)) token = rtReadText(paths.tokenFile).trim()
-    } catch {
-      token = ''
-    }
-    if (!token) {
-      token = randomBytes(18).toString('base64url')
-      try {
-        rtWriteText(paths.tokenFile, `${token}\n`, 0o600)
-      } catch {
-        /* runtime root not initialised yet; keep ephemeral token */
-      }
-    }
-  } else {
-    const hostFallbackDir = join(homedir(), '.dsh-superagent-manager')
-    const hostTokenFile = join(hostFallbackDir, 'token')
-    try {
-      if (existsSync(hostTokenFile)) token = readFileSync(hostTokenFile, 'utf8').trim()
-    } catch {
-      token = ''
-    }
-    if (!token) {
-      token = randomBytes(18).toString('base64url')
-      try {
-        mkdirSync(hostFallbackDir, { recursive: true })
-        writeFileSync(hostTokenFile, `${token}\n`)
-      } catch {
-        /* ignore */
-      }
-    }
-  }
-}
-
-const displayHost = host === '0.0.0.0' || host === '::' ? '127.0.0.1' : host
-const url = `http://${displayHost}:${port}/?token=${token}`
-if (args.includes('--print-token')) {
-  process.stdout.write(`${url}\n`)
-  process.exit(0)
-}
-
 process.env.HOST = host
 process.env.PORT = String(port)
-process.env.PM_TOKEN = token
 process.env.DSH_SA_BASE = runtime
+const managerContext = readManagerContext({ runtimeRoot: runtime, port, host })
 
-await import('./index.js')
-if (args.includes('--open')) openBrowser(url)
+if (options.command === 'update') {
+  try {
+    const { runManagerCliUpdate } = await import('./commands/update.js')
+    const { getProxyConfig } = await import('./infra/exec.js')
+    await runManagerCliUpdate(options, managerContext, getProxyConfig().effective ?? undefined)
+  } catch (error: any) {
+    process.stderr.write(`${error.message}\n`)
+    process.exitCode = 1
+  }
+} else {
+  if (IS_WIN_HOST) {
+    if (WSL_INFO.available) {
+      process.stdout.write(`Windows 宿主机模式：已桥接 WSL（${WSL_INFO.distro}），运行根 ${runtime}\n`)
+    } else {
+      process.stdout.write('Windows 宿主机模式：尚未检测到 WSL2，管理台将以引导模式启动\n')
+    }
+  }
+
+  // Resolve or persist the auth token (in runtime root if available, otherwise host fallback).
+  let token = process.env.PM_TOKEN || ''
+  if (!token) {
+    if (!IS_WIN_HOST || WSL_INFO.available) {
+      try {
+        if (rtExists(paths.tokenFile)) token = rtReadText(paths.tokenFile).trim()
+      } catch {
+        token = ''
+      }
+      if (!token) {
+        token = randomBytes(18).toString('base64url')
+        try {
+          rtWriteText(paths.tokenFile, `${token}\n`, 0o600)
+        } catch {
+          /* runtime root not initialised yet; keep ephemeral token */
+        }
+      }
+    } else {
+      const hostFallbackDir = join(homedir(), '.dsh-superagent-manager')
+      const hostTokenFile = join(hostFallbackDir, 'token')
+      try {
+        if (existsSync(hostTokenFile)) token = readFileSync(hostTokenFile, 'utf8').trim()
+      } catch {
+        token = ''
+      }
+      if (!token) {
+        token = randomBytes(18).toString('base64url')
+        try {
+          mkdirSync(hostFallbackDir, { recursive: true })
+          writeFileSync(hostTokenFile, `${token}\n`)
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+  }
+
+  const displayHost = host === '0.0.0.0' || host === '::' ? '127.0.0.1' : host
+  const url = `http://${displayHost}:${port}/?token=${token}`
+  if (options.printToken) {
+    process.stdout.write(`${url}\n`)
+    process.exit(0)
+  }
+
+  process.env.PM_TOKEN = token
+  if (options.open) openBrowser(url)
+  const { runManagerSupervisor } = await import('./services/updates/manager/supervisor.js')
+  process.exitCode = await runManagerSupervisor(managerContext)
+}

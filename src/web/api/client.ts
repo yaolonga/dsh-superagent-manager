@@ -33,8 +33,10 @@ import type {
   RestartSummary,
   ScopeConflict,
   SuperagentApplyResult,
+  UpdateTargetState,
   UpdatesResponse,
 } from '@shared/types'
+import type { ManagerUpdateJob, ManagerUpdateStatus } from '@shared/updates/manager'
 
 export async function api<T = any>(path: string, options?: RequestInit): Promise<T> {
   const response = await fetch(path, {
@@ -190,6 +192,19 @@ export const client = {
       body: JSON.stringify({ days }),
     }),
   updates: (fresh = false) => api<UpdatesResponse>(`/api/updates${fresh ? '?fresh=1' : ''}`),
+  managerUpdateCheck: (fresh = false, signal?: AbortSignal) =>
+    api<UpdateTargetState>(`/api/updates/manager/check${fresh ? '?fresh=1' : ''}`, { signal }),
+  managerUpdateStatus: (signal?: AbortSignal) => api<ManagerUpdateStatus>('/api/updates/manager', { signal }),
+  applyManagerUpdate: (tag: string) =>
+    api<ManagerUpdateJob>('/api/updates/manager/apply', {
+      method: 'POST',
+      body: JSON.stringify({ tag }),
+    }),
+  restartManagerUpdate: (id: string) =>
+    api<{ ok: boolean }>('/api/updates/manager/restart', {
+      method: 'POST',
+      body: JSON.stringify({ id }),
+    }),
   saveUpdateConfig: (payload: {
     managerRepo?: string | null
     superagentRepo?: string | null
@@ -198,13 +213,10 @@ export const client = {
     api<{
       ok: boolean
       updates: { managerRepo: string | null; superagentRepo: string | null; superagentBranch: string | null }
-    }>(
-      '/api/updates/config',
-      {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      },
-    ),
+    }>('/api/updates/config', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   applySuperagentUpdate: (tag?: string) =>
     api<SuperagentApplyResult>('/api/updates/superagent/apply', {
       method: 'POST',

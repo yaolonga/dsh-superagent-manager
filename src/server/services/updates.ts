@@ -27,6 +27,8 @@ export const DEFAULT_SUPERAGENT_BRANCH = 'master'
 
 let superagentOpInFlight = false
 
+export const isSuperagentUpdateRunning = () => superagentOpInFlight
+
 interface UpdateConfig {
   managerRepo?: string | null
   superagentRepo?: string | null
@@ -34,6 +36,9 @@ interface UpdateConfig {
 }
 
 let cachedResponse: { at: number; data: UpdatesResponse } | null = null
+let configRevision = 0
+let cachedManager: { key: string; at: number; data: UpdateTargetState } | null = null
+const managerChecks = new Map<string, Promise<UpdateTargetState>>()
 
 const BUNDLE_DIR = posix.join(PATHS.root, 'bundles', 'dsh-superagent')
 const UPDATE_STATE_FILE = posix.join(PATHS.state, 'superagent-update.json')
@@ -67,11 +72,31 @@ export function parseGithubRepo(input: string | null | undefined): string | null
 
 function readUpdateConfig(): UpdateConfig {
   const config = readJson<any>(PATHS.configFile) ?? {}
-  const rawBranch = typeof config.updates?.superagentBranch === 'string' ? config.updates.superagentBranch.trim() : ''
+  const rawBranch =
+    typeof config.updates?.superagentBranch === 'string' ? config.updates.superagentBranch.trim() : ''
   return {
     managerRepo: parseGithubRepo(config.updates?.managerRepo),
     superagentRepo: parseGithubRepo(config.updates?.superagentRepo),
     superagentBranch: rawBranch && TAG_RE.test(rawBranch) ? rawBranch : null,
+  }
+}
+
+function managerCheckTarget() {
+  const pkg = readManagerPackage()
+  const repo = readUpdateConfig().managerRepo ?? pkg.repo ?? DEFAULT_MANAGER_REPO
+  return {
+    repo,
+    version: pkg.version,
+    key: JSON.stringify([repo, pkg.version, configRevision]),
+  }
+}
+
+/** 本机状态轮询不重复访问 GitHub；目标来自当前仓库、运行版本最近一次 Release 检测。 */
+export function managerUpdateSelection(): { repo: string; tag: string | null } {
+  const target = managerCheckTarget()
+  return {
+    repo: target.repo,
+    tag: cachedManager?.key === target.key ? (cachedManager.data.latest?.tag ?? null) : null,
   }
 }
 
@@ -98,6 +123,9 @@ export function saveUpdateConfig(input: UpdateConfig): UpdateConfig {
   config.updatedAt = new Date().toISOString()
   rtWriteText(PATHS.configFile, `${JSON.stringify(config, null, 2)}\n`)
   cachedResponse = null
+  cachedManager = null
+  managerChecks.clear()
+  configRevision++
   return config.updates
 }
 
@@ -203,6 +231,36 @@ async function fetchReleases(
   return { latest: null, releases: [], error: '无法连接 GitHub Releases API（请检查网络或代理）' }
 }
 
+/** 仅检测管理台，不探测插件或 DSH 环境；并发页面共享同一次网络请求。 */
+export async function checkManagerUpdates(fresh = false): Promise<UpdateTargetState> {
+  const target = managerCheckTarget()
+  if (!fresh && cachedManager?.key === target.key && Date.now() - cachedManager.at < CACHE_TTL_MS) {
+    return cachedManager.data
+  }
+  const inFlight = managerChecks.get(target.key)
+  if (inFlight) return inFlight
+  const revision = configRevision
+  const checking = fetchReleases(target.repo)
+    .then((result) => {
+      const data: UpdateTargetState = {
+        repo: target.repo,
+        currentVersion: target.version,
+        latest: result.latest,
+        releases: result.releases,
+        hasUpdate: Boolean(result.latest?.tag && compareSemver(result.latest.tag, target.version) > 0),
+        error: result.error,
+      }
+      // 保存更新源时，旧请求允许结束，但不能恢复失效缓存或覆盖新的目标。
+      if (revision === configRevision) cachedManager = { key: target.key, at: Date.now(), data }
+      return data
+    })
+    .finally(() => {
+      if (managerChecks.get(target.key) === checking) managerChecks.delete(target.key)
+    })
+  managerChecks.set(target.key, checking)
+  return checking
+}
+
 async function detectSuperagentLocal() {
   const pkg = rtReadJson<any>(posix.join(BUNDLE_DIR, 'package.json'))
   const version = String(pkg?.version || '0.0.0')
@@ -239,33 +297,23 @@ async function fetchRemoteBranchHead(repo: string | null, branch: string): Promi
 
 export async function checkUpdates(fresh = false): Promise<UpdatesResponse> {
   if (!fresh && cachedResponse && Date.now() - cachedResponse.at < CACHE_TTL_MS) {
-    return cachedResponse.data
+    return { ...cachedResponse.data, manager: await checkManagerUpdates() }
   }
+  const revision = configRevision
   const cfg = readUpdateConfig()
-  const mgrPkg = readManagerPackage()
   const localSa = await detectSuperagentLocal()
   const savedState = rtReadJson<UpdateStateRecord>(UPDATE_STATE_FILE)
 
-  const managerRepo = cfg.managerRepo ?? mgrPkg.repo ?? DEFAULT_MANAGER_REPO
   const superagentRepo = cfg.superagentRepo ?? localSa.originRepo ?? DEFAULT_SUPERAGENT_REPO
   const superagentBranch = cfg.superagentBranch ?? DEFAULT_SUPERAGENT_BRANCH
 
-  const [mgrRelease, saRelease, remoteCommit] = await Promise.all([
-    managerRepo ? fetchReleases(managerRepo) : Promise.resolve({ latest: null, releases: [], error: null }),
+  const [manager, saRelease, remoteCommit] = await Promise.all([
+    checkManagerUpdates(fresh),
     superagentRepo
       ? fetchReleases(superagentRepo)
       : Promise.resolve({ latest: null, releases: [], error: null }),
     fetchRemoteBranchHead(superagentRepo, superagentBranch),
   ])
-
-  const manager: UpdateTargetState = {
-    repo: managerRepo,
-    currentVersion: mgrPkg.version,
-    latest: mgrRelease.latest,
-    releases: mgrRelease.releases,
-    hasUpdate: Boolean(mgrRelease.latest?.tag && compareSemver(mgrRelease.latest.tag, mgrPkg.version) > 0),
-    error: mgrRelease.error,
-  }
 
   const saCurrentRef = localSa.tag || localSa.version
   const hasBranchUpdate = Boolean(remoteCommit && localSa.commit && remoteCommit !== localSa.commit)
@@ -297,7 +345,7 @@ export async function checkUpdates(fresh = false): Promise<UpdatesResponse> {
     manager,
     superagent,
   }
-  cachedResponse = { at: Date.now(), data }
+  if (revision === configRevision) cachedResponse = { at: Date.now(), data }
   return data
 }
 

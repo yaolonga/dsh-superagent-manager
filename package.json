@@ -1,6 +1,7 @@
 {
   "name": "dsh-superagent-manager",
   "version": "0.3.0",
+  "managerUpdateProtocol": 1,
   "description": "本地 Web 应用：可视化管理 DeepSeek Harness 的 profile、公共插件库与公共模型 provider",
   "type": "module",
   "bin": {
@@ -11,6 +12,7 @@
     "scripts/",
     "templates/",
     "README.md",
+    "docs/cli.md",
     "README.en.md",
     "LICENSE",
     "DESIGN.md"
@@ -31,6 +33,7 @@
     "lint": "biome check src",
     "format": "biome format --write src",
     "test": "vitest run",
+    "prepack": "npm run build",
     "start": "node dist/server/cli.mjs",
     "init": "bash scripts/init.sh",
     "upgrade": "bash scripts/init.sh --upgrade"

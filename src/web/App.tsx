@@ -9,7 +9,9 @@ import type {
 } from '@shared/types'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { client } from './api/client'
+import { globalPageTitles, parseHash, resolvePanelUrl } from './app/navigation'
 import { DialogModal, type DialogRequest } from './components/Dialog'
+import { ManagerUpdateNotice } from './components/manager-updates/ManagerUpdateNotice'
 import { type RouteState, Sidebar, type ThemeMode, profileLabel } from './components/Sidebar'
 import { EnvPage } from './pages/EnvPage'
 import { FaqPage } from './pages/FaqPage'
@@ -24,26 +26,6 @@ import { ProfileLogsPage } from './pages/ProfileLogsPage'
 import { ProfileOverviewPage } from './pages/ProfileOverviewPage'
 import { SkillsPage } from './pages/SkillsPage'
 import { TemplatesPage } from './pages/TemplatesPage'
-
-function parseHash(): RouteState {
-  const parts = location.hash.replace(/^#\/?/, '').split('/')
-  if (parts[0] === 'p' && parts[1]) return { kind: 'p', name: parts[1], page: parts[2] || 'overview' }
-  return { kind: 'g', page: parts[1] || 'overview' }
-}
-
-function resolvePanelUrl(rawUrl: string | null | undefined): string | null {
-  if (!rawUrl) return null
-  try {
-    const u = new URL(rawUrl)
-    const curHost = window.location.hostname
-    if (curHost && curHost !== '127.0.0.1' && curHost !== 'localhost' && (u.hostname === '127.0.0.1' || u.hostname === 'localhost')) {
-      u.hostname = curHost
-    }
-    return u.toString()
-  } catch {
-    return rawUrl
-  }
-}
 
 export function App() {
   const [route, setRoute] = useState<RouteState>(parseHash)
@@ -343,20 +325,7 @@ export function App() {
 
   const pageTitle =
     route.kind === 'g'
-      ? ({
-          overview: '总览',
-          models: '共享模型',
-          plugins: '插件',
-          skills: '技能库',
-          mcps: 'MCP 服务',
-          templates: '工作流模板',
-          doctor: '环境',
-          bootstrap: '环境',
-          updates: '环境',
-          identity: '机器人身份',
-          faq: '常见问题',
-          new: '新建 profile',
-        }[route.page] ?? '总览')
+      ? (globalPageTitles[route.page] ?? '总览')
       : `${profileLabel(activeProfile) || route.name} · ${{ overview: '概览', manage: '概览', source: '配置', config: '配置', panel: '面板', logs: '日志' }[route.page] ?? ''}`
 
   const pageSubtitle =
@@ -614,6 +583,10 @@ export function App() {
         {toastState.msg}
       </div>
       <DialogModal dialog={dialog} onClose={closeDialog} />
+      <ManagerUpdateNotice
+        suspended={Boolean(dialog) || busyProfiles.size > 0 || !overview}
+        onOpen={() => navigate('#/g/updates')}
+      />
     </div>
   )
 }
