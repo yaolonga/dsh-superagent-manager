@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ProjectMeta } from '../../src/server/infra/dsh-client.js'
+import type { ProfileEnvironmentDeps } from '../../src/server/services/profile/environment.js'
 
 const state = vi.hoisted(() => ({
   project: {} as ProjectMeta,
@@ -49,7 +50,7 @@ import {
 function dependencies() {
   return {
     ensureScript: vi.fn(),
-    serviceAction: vi.fn(async () => ({ ok: true })),
+    serviceAction: vi.fn<ProfileEnvironmentDeps['serviceAction']>().mockResolvedValue({ ok: true }),
     waitReady: vi.fn(async () => true),
   }
 }
@@ -106,6 +107,46 @@ describe('Profile 技能/MCP 与共享变量保存适配', () => {
     expect(result.restarted).toBe(true)
   })
 
+  it('技能保存期间用户停止导致重启跳过，不误报重启或等待就绪', async () => {
+    state.running = true
+    state.syncSkills.mockResolvedValue({ envChanged: true })
+    const deps = dependencies()
+    deps.serviceAction.mockResolvedValue({ ok: true, skipped: true, output: '项目已明确停止' })
+    const result = await saveProfileSkillsConfig('demo', { skills: ['skill-one'] }, deps)
+    expect(state.syncSkills).toHaveBeenCalledOnce()
+    expect(state.syncPrepare).toHaveBeenCalledWith('demo', deps.ensureScript)
+    expect(deps.serviceAction).toHaveBeenCalledWith('demo', 'restart')
+    expect(result).toMatchObject({ envChanged: true, restarted: false })
+    expect(deps.waitReady).not.toHaveBeenCalled()
+  })
+
+  it('MCP 保存期间用户停止导致重启跳过，保留同步结果但不等待就绪', async () => {
+    state.running = true
+    state.syncMcps.mockResolvedValue({ envChanged: false, overlayChanged: true, mcpJsonChanged: false })
+    const deps = dependencies()
+    deps.serviceAction.mockResolvedValue({ ok: true, skipped: true })
+    const result = await saveProfileMcpsConfig('demo', { mcps: ['mcp-one'] }, deps)
+    expect(state.syncMcps).toHaveBeenCalledOnce()
+    expect(deps.serviceAction).toHaveBeenCalledWith('demo', 'restart')
+    expect(result).toMatchObject({ overlayChanged: true, restarted: false })
+    expect(deps.waitReady).not.toHaveBeenCalled()
+  })
+
+  it('共享变量保存期间用户停止导致重启跳过，变量仍保存且不误报重启', async () => {
+    state.running = true
+    const deps = dependencies()
+    deps.serviceAction.mockResolvedValue({ ok: true, skipped: true })
+    const result = await saveProfileSharedEnv('demo', {
+      sharedEnv: [{ key: 'SHARED_TOKEN', type: 'secret', value: 'never-echo' }],
+    }, deps)
+    expect(state.writeEnv).toHaveBeenCalledWith('demo', expect.objectContaining({ liveSkillEnvFile: '/isolated/skill-env.json' }))
+    expect(state.project.sharedEnv?.[0]).toMatchObject({ key: 'SHARED_TOKEN', value: 'never-echo' })
+    expect(deps.serviceAction).toHaveBeenCalledWith('demo', 'restart')
+    expect(result).toMatchObject({ envChanged: true, restarted: false })
+    expect(result.sharedEnv[0]).toMatchObject({ value: '', hasSecret: true })
+    expect(deps.waitReady).not.toHaveBeenCalled()
+  })
+
   it('拒绝删除仍被绑定技能引用的共享变量，且不写配置', async () => {
     state.project.sharedEnv = [{ key: 'SHARED_TOKEN', type: 'secret', value: 'preserved' }]
     state.project.skillEnvRefs = { 'skill-one': { TOKEN: 'SHARED_TOKEN' } }
@@ -132,5 +173,22 @@ describe('Profile 技能/MCP 与共享变量保存适配', () => {
     await actual.ensureRunningAndReady('demo', 3456)
     expect(deps.serviceAction).toHaveBeenCalledWith('demo', 'start')
     expect(deps.waitReady).toHaveBeenCalledWith('demo', 30_000)
+  })
+
+  it.each([
+    { result: { ok: true, skipped: true, output: '项目运行意图已变化，跳过过期操作' }, message: '项目运行意图已变化' },
+    { result: { ok: true, skipped: true }, message: '服务启动已跳过，请先启动 Profile 后再应用模板' },
+  ])('模板启动被跳过时立即返回原因，不继续等待就绪：$message', async ({ result, message }) => {
+    const deps = dependencies()
+    deps.serviceAction.mockResolvedValue(result)
+    state.applyTemplate.mockImplementation(async (name: string, _options: unknown, actual: {
+      ensureRunningAndReady: (name: string, port: number) => Promise<void>
+    }) => {
+      await actual.ensureRunningAndReady(name, 3456)
+      return { ok: true }
+    })
+    await expect(applyWorkflowTemplateToProfile('demo', { templateId: 'custom' }, deps)).rejects.toThrow(message)
+    expect(deps.serviceAction).toHaveBeenCalledWith('demo', 'start')
+    expect(deps.waitReady).not.toHaveBeenCalled()
   })
 })

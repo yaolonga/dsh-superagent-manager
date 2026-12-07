@@ -60,6 +60,18 @@ vi.mock('../../src/server/services/profile/environment.js', () => ({
   getProfileSharedEnvState: vi.fn(), saveProfileSharedEnv: vi.fn(), saveProfileSkillsConfig: vi.fn(), saveProfileMcpsConfig: vi.fn(),
 }))
 
+// 此文件验证创建装配；生命周期队列、持久化与恢复在 profile-lifecycle 中独立覆盖。
+vi.mock('../../src/server/services/profile/lifecycle/runtime.js', () => ({
+  isProfileCreationPending: () => false,
+  withProfileCreation: (_name: string, action: () => Promise<unknown>) => action(),
+  profileLifecycleController: (invoke: (name: string, action: string) => Promise<unknown>) => ({
+    execute: invoke,
+    remove: (_name: string, action: () => Promise<unknown>) => action(),
+  }),
+  rememberCreatedProfile: vi.fn(),
+  recoverRuntimeProfiles: vi.fn(),
+}))
+
 import { createProfile, serviceAction } from '../../src/server/services/profile.js'
 
 beforeEach(() => {

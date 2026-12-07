@@ -30,6 +30,7 @@ export interface RootLayout {
   archive: string
   tokenFile: string
   catalogFile: string
+  lifecycleFile: string
 }
 
 export function expandPosixHome(value: string, homeDir: string): string {
@@ -76,5 +77,6 @@ export function layout(root: string, dshHomeOverride?: string): RootLayout {
     archive: posix.join(root, '_archive', 'removed-profiles'),
     tokenFile: posix.join(root, 'state', 'token'),
     catalogFile: posix.join(root, 'state', 'catalog.json'),
+    lifecycleFile: posix.join(root, 'state', 'profile-lifecycle.json'),
   }
 }

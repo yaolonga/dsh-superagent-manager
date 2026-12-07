@@ -88,6 +88,7 @@ import {
   refreshProfileProviders,
   removeProfile,
   restartIdleProfiles,
+  restoreRunningProfiles,
   saveFeishuSyncChat,
   saveProfileAlias,
   saveProfileModel,
@@ -653,7 +654,11 @@ const server = createServer(async (req, res) => {
         const synced = 'providers' in input ? saveProfileProviders(name, input.providers).providers : undefined
         const result = await serviceAction(name, 'restart')
         if (!result.ok) throw new Error(result.error || '重启失败')
-        json(res, 200, { restarted: [name], skipped: [], ...(synced === undefined ? {} : { providers: synced }) })
+        json(res, 200, {
+          restarted: result.skipped ? [] : [name],
+          skipped: result.skipped ? [{ name, reason: result.output || '项目已停止，跳过重启' }] : [],
+          ...(synced === undefined ? {} : { providers: synced }),
+        })
         return
       }
       refreshProfileProviders()
@@ -723,7 +728,7 @@ const server = createServer(async (req, res) => {
           if (!enabled) {
             if (changed && overlay.port && isPortListening(overlay.port)) {
               const svc = await serviceAction(name, 'restart')
-              if (!svc.ok) throw new Error(svc.error || '重启服务失败')
+              if (!svc.ok || svc.skipped) throw new Error(svc.error || svc.output || '重启服务失败')
               await waitReady(name, 30_000)
             }
             const meta = readProject(name)
@@ -740,13 +745,13 @@ const server = createServer(async (req, res) => {
           }
           if (changed) {
             const svc = await serviceAction(name, overlay.port && isPortListening(overlay.port) ? 'restart' : 'start')
-            if (!svc.ok) throw new Error(svc.error || '启动服务失败')
+            if (!svc.ok || svc.skipped) throw new Error(svc.error || svc.output || '启动服务失败')
             await waitReady(name, 30_000)
           }
         }
         if (req.method === 'POST' && overlay.port && !isPortListening(overlay.port)) {
           const started = await serviceAction(name, 'start')
-          if (!started.ok) throw new Error(started.error || '服务未运行且自动启动失败')
+          if (!started.ok || started.skipped) throw new Error(started.error || started.output || '服务未运行且自动启动失败')
           await waitReady(name, 30_000)
         }
         const result = await profileSource(name, overlay.port, req.method === 'POST' ? input : undefined)
@@ -755,7 +760,7 @@ const server = createServer(async (req, res) => {
         }
         if (req.method === 'POST' && input.restart !== false) {
           const svc = await serviceAction(name, 'restart')
-          if (!svc.ok) throw new Error(svc.error || '保存成功，但重启服务失败')
+          if (!svc.ok || svc.skipped) throw new Error(svc.error || svc.output || '保存成功，但重启服务失败')
           await waitReady(name, 30_000)
           result.restarted = true
         }
@@ -763,7 +768,7 @@ const server = createServer(async (req, res) => {
         return
       }
       if (action[2] === 'service') {
-        json(res, 200, await serviceAction(name, input.action))
+        json(res, 200, await serviceAction(name, input.action, { origin: 'user' }))
         return
       }
       if (action[2] === 'plugins') {
@@ -831,6 +836,20 @@ process.on('uncaughtException', (error) => {
   console.error('[uncaughtException]', error instanceof Error ? error.stack : error)
 })
 
+const profileRecovery = new AbortController()
+let shuttingDown = false
+const stopManager = () => {
+  if (shuttingDown) return
+  shuttingDown = true
+  profileRecovery.abort()
+  const forced = setTimeout(() => { server.closeAllConnections(); process.exit(0) }, 3_000)
+  forced.unref()
+  server.close(() => { clearTimeout(forced); process.exit(0) })
+  server.closeIdleConnections()
+}
+process.once('SIGINT', stopManager)
+process.once('SIGTERM', stopManager)
+
 server.listen(PORT, HOST, () => {
   const localHost = HOST === '0.0.0.0' || HOST === '::' ? '127.0.0.1' : HOST
   console.log(`dsh-superagent-manager: http://${localHost}:${PORT}/?token=${TOKEN}`)
@@ -856,18 +875,17 @@ server.listen(PORT, HOST, () => {
   if (process.send && process.env.DSH_SAM_SUPERVISED === '1') {
     process.send({ type: 'manager-ready', bootId: process.env.DSH_SAM_BOOT_ID, version: readManagerContext().version })
   }
+  // 启动恢复不阻塞 Manager 就绪，也不受跳过日志清理的调试开关影响。
+  if (process.env.NODE_ENV !== 'test') {
+    setImmediate(() => {
+      void restoreRunningProfiles(profileRecovery.signal)
+        .then(result => console.log('[profile-recovery]', JSON.stringify(result)))
+        .catch(error => console.error('[profile-recovery]', error instanceof Error ? error.message : error))
+    })
+  }
 })
 
 if (process.send && process.env.DSH_SAM_SUPERVISED === '1') {
-  let shuttingDown = false
-  const stopManager = () => {
-    if (shuttingDown) return
-    shuttingDown = true
-    const forced = setTimeout(() => { server.closeAllConnections(); process.exit(0) }, 3_000)
-    forced.unref()
-    server.close(() => { clearTimeout(forced); process.exit(0) })
-    server.closeIdleConnections()
-  }
   process.on('message', (message: any) => { if (message?.type === 'manager-stop') stopManager() })
   process.once('disconnect', stopManager)
 }

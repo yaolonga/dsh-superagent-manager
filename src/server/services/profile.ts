@@ -66,6 +66,15 @@ import { ensureProfileServiceLoadsSkillsEnv, listSkills, syncProfileSkillsAndEnv
 import { assertSafeClonePath, getTemplate } from './templates.js'
 import { syncExecutorPrepareRuntime } from './workflow-apply.js'
 import * as profileEnvironment from './profile/environment.js'
+import {
+  isProfileCreationPending,
+  profileLifecycleController,
+  recoverRuntimeProfiles,
+  rememberCreatedProfile,
+  withProfileCreation,
+} from './profile/lifecycle/runtime.js'
+import type { ProfileServiceOptions } from './profile/lifecycle/controller.js'
+import type { ProfileServiceResult } from './profile/lifecycle/types.js'
 
 export function readModels(): SharedModelsInfo {
   if (!rtExists(MODELS)) return { provider: null, model: null, providers: [] }
@@ -451,8 +460,8 @@ export async function restartIdleProfiles(
         continue
       }
       const result = await serviceAction(name, 'restart')
-      if (result.ok) restarted.push(name)
-      else skipped.push({ name, reason: '重启失败' })
+      if (result.ok && !result.skipped) restarted.push(name)
+      else skipped.push({ name, reason: result.error || (result.skipped ? result.output : '') || '重启失败' })
     } catch (error: any) {
       skipped.push({ name, reason: String(error?.message ?? error).slice(0, 80) })
     }
@@ -675,6 +684,10 @@ export const saveProfileMcpsConfig = (
 ) => profileEnvironment.saveProfileMcpsConfig(name, input, environmentDeps)
 
 export async function createProfile(body: any, job?: InternalCreateJob) {
+  return withProfileCreation(String(body.name ?? '').trim(), () => createProfileImpl(body, job))
+}
+
+async function createProfileImpl(body: any, job?: InternalCreateJob) {
   const name = String(body.name ?? '').trim()
   const templateId = body.templateId ? String(body.templateId).trim() : null
   const selectedTemplate = templateId ? getTemplate(templateId) : null
@@ -764,7 +777,7 @@ export async function createProfile(body: any, job?: InternalCreateJob) {
     },
   )
   if (!result.ok) {
-    await discardProfile(name)
+    await discardProfile(name, true)
     const detail = [result.stderr, result.stdout].filter(Boolean).join('\n').slice(-1500)
     throw new Error(`new-project 失败（已回滚）：${detail}`)
   }
@@ -859,29 +872,37 @@ export async function createProfile(body: any, job?: InternalCreateJob) {
       if (restarted.ok) await waitReady(name, 30_000).catch(() => {})
     }
   }
+  await rememberCreatedProfile(name, profileLifecycle())
   reportStep(job, 'done', '完成')
   return { name, plugins, model: provider && model ? { provider, model } : null, output: result.stdout }
 }
 
-export async function discardProfile(name: string): Promise<void> {
-  try {
-    const overlay = readOverlay(name)
-    if (overlay.port) {
-      run(
-        'python3',
-        [
-          posix.join(PATHS.root, 'bundles', 'dsh-superagent', 'scripts', 'dsh-superagent'),
-          '--profile',
-          name,
-          '--url',
-          `http://127.0.0.1:${overlay.port}`,
-          'stop',
-        ],
-        60_000,
-      ).catch(() => {})
-    }
-  } catch {
-    /* ignore */
+async function stopAndVerify(name: string, port: number | undefined): Promise<void> {
+  if (!port) return
+  const res = await runProfileService(name, 'stop')
+  const deadline = Date.now() + 15_000
+  while (isPortListening(port) && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 1000))
+  }
+  if (isPortListening(port)) {
+    throw new Error(`停止 ${name} 失败，端口 ${port} 仍在监听${res.error ? `：${res.error}` : ''}`)
+  }
+  if (!res.ok) {
+    throw new Error(res.error || `停止 ${name} 失败`)
+  }
+}
+
+export async function discardProfile(name: string, partial = false): Promise<void> {
+  return profileLifecycle().remove(name, () => discardProfileFiles(name, partial), { allowIncomplete: partial })
+}
+
+async function discardProfileFiles(name: string, partial = false): Promise<void> {
+  const overlay = readOverlay(name)
+  if (overlay.port) {
+    await stopAndVerify(name, overlay.port)
+  }
+  if (!partial && !overlay.port) {
+    throw new Error('这台设备的 machine 覆盖层里没有端口')
   }
   for (const target of [
     posix.join(PROFILES, name),
@@ -892,7 +913,7 @@ export async function discardProfile(name: string): Promise<void> {
     try {
       await rtRemoveTree(target)
     } catch {
-      /* best effort */
+      if (!partial) throw new Error(`清理 ${name} 失败`)
     }
   }
 }
@@ -959,7 +980,25 @@ async function syncPendingExecutor(name: string, action: string): Promise<void> 
   }
 }
 
-export async function serviceAction(name: string, action: string) {
+let lifecycle: ReturnType<typeof profileLifecycleController> | undefined
+function profileLifecycle() {
+  return lifecycle ??= profileLifecycleController(runProfileService)
+}
+
+export function serviceAction(name: string, action: string, options?: ProfileServiceOptions): Promise<ProfileServiceResult> {
+  if (options?.origin === 'user' && isProfileCreationPending(name)) {
+    return Promise.reject(new Error('项目正在创建，请完成后再操作服务'))
+  }
+  return profileLifecycle().execute(name, action, options)
+}
+
+export function restoreRunningProfiles(signal: AbortSignal) {
+  return recoverRuntimeProfiles(
+    (identity, revision) => serviceAction(identity.profile, 'start', { origin: 'recovery', revision, signal }), signal,
+  )
+}
+
+async function runProfileService(name: string, action: string, respectStop = false): Promise<ProfileServiceResult> {
   if (!['start', 'stop', 'restart', 'status'].includes(action)) throw new Error('unknown action')
   const overlay = readOverlay(name)
   if (!overlay.port) throw new Error('这台设备的 machine 覆盖层里没有端口')
@@ -969,6 +1008,7 @@ export async function serviceAction(name: string, action: string) {
   const startedAt = Date.now()
   const dshScript = posix.join(PATHS.root, 'bundles', 'dsh-superagent', 'scripts', 'dsh-superagent')
   const baseArgs = ['--profile', name, '--url', `http://127.0.0.1:${overlay.port}`]
+  if (respectStop) baseArgs.push('--respect-stop')
   // Never route local loopback health checks (http://127.0.0.1:<port>) through an inherited HTTP proxy.
   const localControlEnv: Record<string, string> = {
     HTTP_PROXY: '',
@@ -1046,8 +1086,13 @@ export async function syncPlugins(name: string, reference?: string) {
 
 export async function removeProfile(name: string, confirm: string) {
   if (confirm !== name) throw new Error('删除需要在 confirm 里原样填写 profile 名')
+  if (isProfileCreationPending(name)) throw new Error('项目正在创建，请完成后再删除')
+  return profileLifecycle().remove(name, () => archiveProfileFiles(name))
+}
+
+async function archiveProfileFiles(name: string) {
   const overlay = readOverlay(name)
-  if (overlay.port) await serviceAction(name, 'stop')
+  if (overlay.port) await stopAndVerify(name, overlay.port)
   const stamp = new Date().toISOString().replace(/[:.]/g, '-')
   const archive = posix.join(PATHS.archive, `${name}-${stamp}`)
   rtMkdir(archive)

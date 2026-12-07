@@ -11,7 +11,9 @@ import { withProfileWorkflowMutation } from '../release/service.js'
 
 export interface ProfileEnvironmentDeps {
   ensureScript: () => void
-  serviceAction: (name: string, action: string) => Promise<{ ok: boolean; error?: string }>
+  serviceAction: (name: string, action: string) => Promise<{
+    ok: boolean; error?: string; skipped?: boolean; output?: string
+  }>
   waitReady: (name: string, timeoutMs?: number) => Promise<boolean>
 }
 
@@ -35,6 +37,9 @@ export async function applyWorkflowTemplateToProfile(
     ensureRunningAndReady: async (name, port) => {
       if (!isPortListening(port)) {
         const started = await deps.serviceAction(name, 'start')
+        if (started.skipped) {
+          throw new Error(started.error || started.output || '服务启动已跳过，请先启动 Profile 后再应用模板')
+        }
         if (!started.ok) throw new Error(started.error || '启动服务以应用模板失败')
       }
       if (!await deps.waitReady(name, 30_000)) throw new Error('启动服务后未就绪，模板未应用')
@@ -136,8 +141,8 @@ async function saveProfileSharedEnvUnlocked(
   let restarted = false
   if ((envChanged || mcpJsonChanged) && input.restart !== false && running) {
     const res = await deps.serviceAction(profileName, 'restart')
-    restarted = res.ok
-    if (res.ok) await deps.waitReady(profileName, 30_000).catch(() => {})
+    restarted = res.ok && !res.skipped
+    if (restarted) await deps.waitReady(profileName, 30_000).catch(() => {})
   }
   return {
     sharedEnv: redactSharedEnv(nextSharedEnv),
@@ -220,8 +225,8 @@ async function saveProfileSkillsConfigUnlocked(
     running
   ) {
     const res = await deps.serviceAction(profileName, 'restart')
-    restarted = res.ok
-    if (res.ok) await deps.waitReady(profileName, 30_000).catch(() => {})
+    restarted = res.ok && !res.skipped
+    if (restarted) await deps.waitReady(profileName, 30_000).catch(() => {})
   }
   return { ...syncResult, restarted }
 }
@@ -272,8 +277,8 @@ async function saveProfileMcpsConfigUnlocked(
     running
   ) {
     const res = await deps.serviceAction(profileName, 'restart')
-    restarted = res.ok
-    if (res.ok) await deps.waitReady(profileName, 30_000).catch(() => {})
+    restarted = res.ok && !res.skipped
+    if (restarted) await deps.waitReady(profileName, 30_000).catch(() => {})
   }
   return { ...syncResult, restarted }
 }
