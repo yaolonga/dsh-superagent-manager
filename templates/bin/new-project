@@ -15,27 +15,65 @@ export DSH_HOME="@DSH_HOME@"
 
 PROFILE="${1:-}"; PORT="${2:-}"; REPO="${3:-}"; BRANCH="${4:-HEAD}"
 ALLOW="${ALLOW:-}"
+REPOSITORY_PROVIDER="${REPOSITORY_PROVIDER:-github}"
+REPOSITORY_BASE_URL="${REPOSITORY_BASE_URL:-https://github.com}"
+GH_WRAPPER="${GH_AGENT_BIN:-$BASE/bin/gh-agent}"
+repository_token="${REPOSITORY_TOKEN:-}"
+if [ "$REPOSITORY_PROVIDER" = "github" ] && [ -z "$repository_token" ]; then
+  repository_token=$("$GH_WRAPPER" auth token 2>/dev/null || true)
+fi
+unset REPOSITORY_TOKEN
+ASKPASS=""
+if [ -n "$repository_token" ]; then
+  ASKPASS=$(mktemp)
+  trap 'rm -f "$ASKPASS"' EXIT
+  cat > "$ASKPASS" <<'SH'
+#!/usr/bin/env sh
+case "$1" in
+  *Username*) printf '%s\n' "oauth2" ;;
+  *) printf '%s\n' "$REPOSITORY_TOKEN" ;;
+esac
+SH
+  chmod 700 "$ASKPASS"
+fi
 
 if [ -z "$PROFILE" ] || [ -z "$PORT" ] || [ -z "$REPO" ]; then
   echo "usage: $0 <profile> <port> <owner/repo> [base-branch]" >&2
   exit 2
 fi
 case "$PROFILE" in *[!a-z0-9-]*|[0-9]*|'') echo "profile name must be lowercase letters, digits and dashes" >&2; exit 2;; esac
+[ "${#PROFILE}" -le 128 ] || { echo 'profile name exceeds 128 characters' >&2; exit 2; }
 case "$REPO" in */*) ;; *) echo "repository must be owner/name" >&2; exit 2;; esac
+case "$REPOSITORY_PROVIDER" in github|gitea) ;; *) echo "unsupported repository provider: $REPOSITORY_PROVIDER" >&2; exit 2;; esac
 [ -e "$DSH_HOME/profiles/$PROFILE" ] && { echo "profile $PROFILE already exists" >&2; exit 1; }
-[ -e "$BASE/data/projects/$PROFILE" ] && { echo "projects/$PROFILE already exists" >&2; exit 1; }
+[ -e "$BASE/data/projects/$PROFILE" ] && { echo "data/projects/$PROFILE already exists" >&2; exit 1; }
 ss -ltn 2>/dev/null | grep -q ":$PORT " && { echo "port $PORT is already in use" >&2; exit 1; }
 
-echo "== 1. write access check =="
-PUSH=$("$BASE/bin/gh-agent" api "repos/$REPO" --jq '.permissions.push' 2>/dev/null || echo error)
-if [ "$PUSH" != "true" ]; then
-  cat >&2 <<MSG
-  the agent account cannot push to $REPO (push=$PUSH).
-  Invite the GitHub bot account as a collaborator with write access and accept the invitation first.
-MSG
+echo "== 1. repository access check =="
+if [ "$REPOSITORY_PROVIDER" = "github" ]; then
+  PUSH=$("$GH_WRAPPER" api "repos/$REPO" --jq '.permissions.push' 2>/dev/null || echo error)
+  if [ "$PUSH" != "true" ]; then
+    echo "  the GitHub agent account cannot push to $REPO (push=$PUSH)." >&2
+    exit 1
+  fi
+else
+  echo "  Gitea access is validated by the Manager before deployment"
+fi
+echo "  ok: $REPOSITORY_PROVIDER repository access"
+
+# Claim the project atomically. A rejected creation must never own another attempt's files.
+PROJECT_DIR="$BASE/data/projects/$PROFILE"
+mkdir -p "$BASE/data/projects"
+mkdir "$PROJECT_DIR"
+if [ -e "$DSH_HOME/profiles/$PROFILE" ] || [ -e "$BASE/bin/superagent-cli-$PROFILE" ] || [ -e "$BASE/bin/superagent-service-$PROFILE" ]; then
+  rmdir "$PROJECT_DIR"
+  echo "profile $PROFILE or its wrappers already exist" >&2
   exit 1
 fi
-echo "  ok: bot account can push to $REPO"
+if [ -n "${MANAGER_CREATION_ID:-}" ]; then
+  printf '%s\n' "$MANAGER_CREATION_ID" > "$PROJECT_DIR/.manager-creation"
+  unset MANAGER_CREATION_ID
+fi
 
 echo "== 2. create profile $PROFILE from the web template =="
 "$BASE/toolchain/dsh/bin/dsh" "$PROFILE" --from-default-profile web --dump-config > /tmp/$PROFILE.dump.yml
@@ -54,14 +92,13 @@ fi
 SPECS=("link:$BASE/bundles/dsh-superagent")
 for spec in "${CHOSEN[@]}"; do
   case "$spec" in
-    ''|dsh-superagent|"link:$BASE/bundles/dsh-superagent") continue ;;
+    ''|dsh-superagent|"link:$BASE/source"|"link:$BASE/bundles/dsh-superagent") continue ;;
     *) SPECS+=("$spec") ;;
   esac
 done
 "$BASE/toolchain/dsh/bin/dsh" plugin --profile "$PROFILE" add "${SPECS[@]}" 2>&1 | sed 's/^/  /'
 
 echo "== 4. per-project directories and machine overlay =="
-mkdir -p "$BASE/data/projects/$PROFILE"
 cat > "$BASE/data/projects/$PROFILE/machine.patch.yml" <<YAML
 # Project ${PROFILE}: its own port, state directory, conversations and workspace registry.
 - id: webserver
@@ -70,6 +107,7 @@ cat > "$BASE/data/projects/$PROFILE/machine.patch.yml" <<YAML
     port: $PORT
 - id: dsh-superagent
   config:
+    profileId: "$PROFILE"
     stateDir: $BASE/data/projects/$PROFILE/state
 - id: session-persistence-jsonl
   config:
@@ -78,7 +116,7 @@ cat > "$BASE/data/projects/$PROFILE/machine.patch.yml" <<YAML
   config:
     root: $BASE/data/projects/$PROFILE/storages
 YAML
-echo "  wrote projects/$PROFILE/machine.patch.yml"
+echo "  wrote data/projects/$PROFILE/machine.patch.yml"
 
 echo "== 5. wrappers =="
 cat > "$BASE/bin/superagent-cli-$PROFILE" <<WRAP
@@ -88,8 +126,9 @@ BASE="@ROOT@"
 export PATH="\$BASE/bin:\$BASE/toolchain/node/bin:\$BASE/toolchain/dsh/bin:\$PATH"
 export DSH_HOME="@DSH_HOME@"
 if [ -f "\$BASE/config/env.local" ]; then set -a; . "\$BASE/config/env.local"; set +a; fi
+if [ -f "\$BASE/config/agents.env" ]; then set -a; . "\$BASE/config/agents.env"; set +a; fi
 if [ -f "\$BASE/data/projects/$PROFILE/skills.env" ]; then set -a; . "\$BASE/data/projects/$PROFILE/skills.env"; set +a; fi
-exec "\$BASE/bin/dsh" --profile $PROFILE "\$@"
+exec "\$BASE/toolchain/dsh/bin/dsh" --profile $PROFILE "\$@"
 WRAP
 cat > "$BASE/bin/superagent-service-$PROFILE" <<WRAP
 #!/usr/bin/env bash
@@ -98,6 +137,7 @@ BASE="@ROOT@"
 export PATH="\$BASE/bin:\$BASE/toolchain/node/bin:\$BASE/toolchain/dsh/bin:/usr/local/bin:/usr/bin:/bin"
 export DSH_HOME="@DSH_HOME@"
 if [ -f "\$BASE/config/env.local" ]; then set -a; . "\$BASE/config/env.local"; set +a; fi
+if [ -f "\$BASE/config/agents.env" ]; then set -a; . "\$BASE/config/agents.env"; set +a; fi
 if [ -f "\$BASE/data/projects/$PROFILE/skills.env" ]; then set -a; . "\$BASE/data/projects/$PROFILE/skills.env"; set +a; fi
 exec python3 "\$BASE/bundles/dsh-superagent/scripts/dsh-superagent" --profile $PROFILE --url http://${BIND_HOST:-127.0.0.1}:$PORT "\$@"
 WRAP
@@ -107,11 +147,37 @@ echo "  bin/superagent-cli-$PROFILE, bin/superagent-service-$PROFILE"
 echo "== 6. base clone for $REPO =="
 # One clone per profile inside its own project directory by default.
 CLONE="${CLONE_DIR:-$BASE/data/projects/$PROFILE/repo}"
+CLONE_URL="${REPOSITORY_BASE_URL%/}/$REPO.git"
 mkdir -p "$(dirname "$CLONE")"
 if [ -d "$CLONE/.git" ]; then
   echo "  already present at $CLONE"
+  EXISTING_REMOTE=$(git -C "$CLONE" remote get-url origin 2>/dev/null || true)
+  EXPECTED_REMOTE=$(printf '%s' "${CLONE_URL%.git}" | tr '[:upper:]' '[:lower:]')
+  ACTUAL_REMOTE=$(printf '%s' "${EXISTING_REMOTE%.git}" | tr '[:upper:]' '[:lower:]')
+  if [ -z "$ACTUAL_REMOTE" ] || [ "$ACTUAL_REMOTE" != "$EXPECTED_REMOTE" ]; then
+    echo "existing clone origin does not match the selected repository" >&2
+    exit 1
+  fi
 else
-  git -c http.version=HTTP/1.1 clone "https://github.com/$REPO.git" "$CLONE" 2>&1 | sed 's/^/  /'
+  if [ -n "$repository_token" ]; then
+    GIT_ASKPASS="$ASKPASS" REPOSITORY_TOKEN="$repository_token" GIT_TERMINAL_PROMPT=0 git -c http.version=HTTP/1.1 clone "$CLONE_URL" "$CLONE" 2>&1 | sed 's/^/  /'
+  else
+    git -c http.version=HTTP/1.1 clone "$CLONE_URL" "$CLONE" 2>&1 | sed 's/^/  /'
+  fi
+fi
+
+if [ "$BRANCH" != "HEAD" ]; then
+  if [ -n "$repository_token" ]; then
+    GIT_ASKPASS="${ASKPASS:-}" REPOSITORY_TOKEN="$repository_token" GIT_TERMINAL_PROMPT=0 git -C "$CLONE" ls-remote --exit-code --heads origin "refs/heads/$BRANCH" >/dev/null || {
+      echo "baseline branch $BRANCH does not exist or cannot be read" >&2
+      exit 1
+    }
+  else
+    git -C "$CLONE" ls-remote --exit-code --heads origin "refs/heads/$BRANCH" >/dev/null || {
+      echo "baseline branch $BRANCH does not exist or cannot be read" >&2
+      exit 1
+    }
+  fi
 fi
 
 echo "== 7. first start (creates the state database) =="
@@ -145,8 +211,9 @@ PY
 
 echo "== 9. ensure running and configure the deployment =="
 "$BASE/bin/superagent-service-$PROFILE" start 2>&1 | grep -E '"(runtime|url)"|errors' | sed 's/^/  /' || true
-python3 $BASE/bin/configure-project.py \
-  "$PORT" "$REPO" "$CLONE" "$ALLOW" "$BRANCH" "$PROFILE"
+REPOSITORY_TOKEN="$repository_token" GH_AGENT_BIN="$GH_WRAPPER" python3 $BASE/bin/configure-project.py \
+  "$PORT" "$REPO" "$CLONE" "$ALLOW" "$BRANCH" "$REPOSITORY_PROVIDER" "$REPOSITORY_BASE_URL" "$PROFILE"
+unset repository_token
 
 echo "== 10. settle the workspace registry =="
 # DSH registers the main session into workspace.json on a boot where the session file

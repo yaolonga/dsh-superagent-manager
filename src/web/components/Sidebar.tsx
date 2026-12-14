@@ -55,57 +55,84 @@ export function Sidebar({
           : route.page
       : ''
 
-  const globalItems: { label: string; icon: IconName; hash: string; active: boolean; meta?: string }[] = [
+  const globalItems: { section: string; label: string; icon: IconName; hash: string; active: boolean; meta?: string }[] = [
     {
+      section: '工作区',
       label: '总览',
       icon: 'overview',
       hash: '#/g/overview',
       active: route.kind === 'g' && route.page === 'overview',
     },
     {
-      label: '共享模型',
+      section: '资源',
+      label: '模型',
       icon: 'models',
       hash: '#/g/models',
       active: route.kind === 'g' && route.page === 'models',
-      meta: overview?.models.provider ?? '',
     },
     {
+      section: '资源',
       label: '插件',
       icon: 'plugins',
       hash: '#/g/plugins',
       active: route.kind === 'g' && route.page === 'plugins',
-      meta: catalog ? `${catalog.downloaded.length} 已下载` : '',
     },
     {
-      label: '技能库',
+      section: '资源',
+      label: '技能',
       icon: 'skills',
       hash: '#/g/skills',
       active: route.kind === 'g' && route.page === 'skills',
     },
     {
+      section: '资源',
       label: 'MCP 服务',
       icon: 'mcps',
       hash: '#/g/mcps',
       active: route.kind === 'g' && route.page === 'mcps',
     },
     {
-      label: '工作流模板',
+      section: '资源',
+      label: '工作流',
       icon: 'templates',
       hash: '#/g/templates',
       active: route.kind === 'g' && route.page === 'templates',
     },
     {
-      label: '机器人身份',
+      section: '工作区',
+      label: '执行器',
+      icon: 'server',
+      hash: '#/g/execution-hub',
+      active: route.kind === 'g' && route.page === 'execution-hub',
+    },
+    {
+      section: '系统',
+      label: '服务器配置',
+      icon: 'config',
+      hash: '#/g/server-settings',
+      active: route.kind === 'g' && route.page === 'server-settings',
+    },
+    {
+      section: '系统',
+      label: '身份与渠道',
       icon: 'identity',
       hash: '#/g/identity',
       active: route.kind === 'g' && route.page === 'identity',
-      meta: identities ? (identities.github.loggedIn && identities.feishu.botReady ? '就绪' : '待配置') : '',
+      meta: identities
+        ? (identities.github.loggedIn || (identities.repositories ?? []).some((r) => r.configured)) &&
+          (identities.feishu.botReady || Boolean(identities.dingtalk?.configured))
+          ? '就绪'
+          : '待配置'
+        : '',
     },
     {
-      label: '环境',
+      section: '系统',
+      label: '环境与更新',
       icon: 'doctor',
       hash: '#/g/doctor',
-      active: route.kind === 'g' && (route.page === 'doctor' || route.page === 'bootstrap' || route.page === 'updates'),
+      active:
+        route.kind === 'g' &&
+        (route.page === 'doctor' || route.page === 'bootstrap' || route.page === 'updates' || route.page === 'agents'),
       meta: doctor
         ? doctor.summary.fail
           ? `${doctor.summary.fail} 失败`
@@ -115,7 +142,8 @@ export function Sidebar({
         : '',
     },
     {
-      label: '常见问题',
+      section: '系统',
+      label: '帮助中心',
       icon: 'faq',
       hash: '#/g/faq',
       active: route.kind === 'g' && route.page === 'faq',
@@ -160,41 +188,47 @@ export function Sidebar({
 
       <button type="button" className="primary-action" onClick={() => onNavigate('#/g/new')}>
         <Icon name="plus" size={16} />
-        新建 profile
+        新建实例
       </button>
 
       <div className="nav">
-        <div className="section">
-          <span>全局</span>
-          <span className="spacer" />
-          <div className="tools">
-            <button type="button" title="重新读取状态" onClick={onRefresh}>
-              <Icon name="refresh" size={13} />
-            </button>
+        {(['工作区', '资源', '系统'] as const).map((section) => (
+          <div className="nav-group" key={section}>
+            <div className="section">
+              <span>{section}</span>
+              {section === '工作区' && (
+                <span className="spacer" />
+              )}
+              {section === '工作区' && (
+                <div className="tools">
+                  <button type="button" title="重新读取状态" onClick={onRefresh}>
+                    <Icon name="refresh" size={13} />
+                  </button>
+                </div>
+              )}
+            </div>
+            {globalItems.filter((item) => item.section === section).map((item) => (
+              <button
+                key={item.hash}
+                type="button"
+                className={`item${item.active ? ' active' : ''}`}
+                onClick={() => onNavigate(item.hash)}
+              >
+                <Icon name={item.icon} />
+                <span className="label">{item.label}</span>
+                {item.meta ? <span className="meta">{item.meta}</span> : null}
+              </button>
+            ))}
           </div>
-        </div>
-
-        {globalItems.map((item) => (
-          <button
-            key={item.hash}
-            type="button"
-            className={`item${item.active ? ' active' : ''}`}
-            onClick={() => onNavigate(item.hash)}
-          >
-            <Icon name={item.icon} />
-            <span className="label">{item.label}</span>
-            {item.meta ? <span className="meta">{item.meta}</span> : null}
-          </button>
         ))}
 
-        <div className="section">
-          <span>项目</span>
+        <div className="section profile-section-heading">
+          <span>运行实例</span>
+          <span className="section-count">{profiles.length}</span>
         </div>
 
         {!profiles.length ? (
-          <div className="item">
-            <span className="label muted">还没有 profile</span>
-          </div>
+          <div className="profile-empty">暂无实例</div>
         ) : null}
 
         {profiles.map((profile) => {
@@ -208,11 +242,9 @@ export function Sidebar({
                 type="button"
                 disabled={Boolean(busyText)}
                 className={`item${isCurrent ? ' active' : ''}${open ? ' open' : ''}${busyText ? ' is-busy' : ''}`}
-                title={
-                  busyText
-                    ? `${profileLabel(profile)} (${profile.name}) · ${busyText}`
-                    : `${profileLabel(profile)} (${profile.name}) · :${profile.port ?? '?'} · ${state}`
-                }
+                title={busyText
+                  ? `${profileLabel(profile)} (${profile.name}) · ${busyText}`
+                  : `${profileLabel(profile)} (${profile.name}) · :${profile.port ?? '?'} · ${state}`}
                 onClick={() => {
                   onToggleExpand(profile.name)
                   if (!open) onNavigate(`#/p/${profile.name}/overview`)
@@ -226,17 +258,15 @@ export function Sidebar({
                 ) : (
                   <span className={`dot ${dotClass(state)}`} title={state} />
                 )}
-                <span className="caret">
-                  <Icon name="caret" size={12} />
-                </span>
+                <span className="caret"><Icon name="caret" size={12} /></span>
               </button>
 
               <div className={`node-children${open ? ' open' : ''}${busyText ? ' is-busy' : ''}`}>
                 {(
                   [
-                    ['面板', 'panel', 'panel'],
+                    ['运行面板', 'panel', 'panel'],
                     ['概览', 'overview', 'overview'],
-                    ['配置', 'source', 'config'],
+                    ['设置', 'source', 'config'],
                     ['日志', 'logs', 'logs'],
                   ] as [string, string, IconName][]
                 ).map(([label, page, iconName]) => (
@@ -258,7 +288,7 @@ export function Sidebar({
                   onClick={() => onRemoveProfile(profile.name)}
                 >
                   <Icon name="trash" size={14} />
-                  <span className="label">删除</span>
+                  <span className="label">删除实例</span>
                 </button>
               </div>
             </div>

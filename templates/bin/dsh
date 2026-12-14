@@ -4,6 +4,7 @@ BASE="@ROOT@"
 export PATH="$BASE/toolchain/node/bin:$BASE/toolchain/dsh/bin:$BASE/bin:$PATH"
 export DSH_HOME="@DSH_HOME@"
 if [ -f "$BASE/config/env.local" ]; then set -a; . "$BASE/config/env.local"; set +a; fi
+if [ -f "$BASE/config/agents.env" ]; then set -a; . "$BASE/config/agents.env"; set +a; fi
 # Pick the machine overlay that belongs to the requested profile.
 PROFILE=superagent
 expect=0

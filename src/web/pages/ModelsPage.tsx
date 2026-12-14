@@ -52,10 +52,18 @@ interface ModelsPageProps {
     confirmLabel?: string
     danger?: boolean
   }) => Promise<boolean>
+  onMarkPendingRestart: (names: string[], reason: string) => void
   onReload: () => Promise<void>
 }
 
-export function ModelsPage({ overview, catalog, onToast, onConfirm, onReload }: ModelsPageProps) {
+export function ModelsPage({
+  overview,
+  catalog,
+  onToast,
+  onConfirm,
+  onMarkPendingRestart,
+  onReload,
+}: ModelsPageProps) {
   const providers = catalog?.providers?.providers ?? []
   const shared = catalog?.providers?.default ?? overview?.models
   const defaultName = overview?.models?.provider ?? ''
@@ -70,6 +78,21 @@ export function ModelsPage({ overview, catalog, onToast, onConfirm, onReload }: 
   const providerOptions = providers.map((p) => ({ value: p.name, label: p.displayName || p.name }))
   const activeProvider = providers.find((p) => p.name === selProvider)
 
+  const notifyRestartEffect = (baseMsg: string, res: RestartSummary | undefined, reason: string) => {
+    const restartedNote = restartNote(res)
+    if (restartedNote) {
+      onToast(`${baseMsg}${restartedNote}`)
+      return
+    }
+    const pending = res?.pendingRestartProfiles ?? []
+    if (pending.length) {
+      onMarkPendingRestart(pending, reason)
+      onToast(`${baseMsg}；已标记 ${pending.join('、')} 待手动重启后生效`)
+    } else {
+      onToast(`${baseMsg}（不会自动重启 profile，后续启动将加载最新配置）`)
+    }
+  }
+
   const saveDefault = async () => {
     if (!selProvider || !selModel.trim()) {
       onToast('provider 和模型都要选', true)
@@ -77,8 +100,12 @@ export function ModelsPage({ overview, catalog, onToast, onConfirm, onReload }: 
     }
     setSavingDefault(true)
     try {
-      const res = await client.saveDefaultModel(selProvider, selModel.trim())
-      onToast(`已保存 ${res.provider} / ${res.model}${restartNote(res)}`)
+      const res = await client.saveDefaultModel(selProvider, selModel.trim(), false)
+      notifyRestartEffect(
+        `已保存 ${res.provider} / ${res.model}`,
+        res,
+        `默认模型已切换为 ${res.provider} / ${res.model}`,
+      )
       await onReload()
     } catch (error: any) {
       onToast(error.message, true)
@@ -104,14 +131,15 @@ export function ModelsPage({ overview, catalog, onToast, onConfirm, onReload }: 
   const removeProvider = async (name: string) => {
     const yes = await onConfirm({
       title: `删除 provider ${name}`,
-      message: '会从共享模型层 models.patch.yml 里移除它，相关 profile 会被重启。',
+      message:
+        '会从共享模型层 models.patch.yml 里移除它；运行中的相关 profile 不会自动重启，需稍后手动重启生效。',
       confirmLabel: '删除',
       danger: true,
     })
     if (!yes) return
     try {
-      const res = await client.removeProvider(name)
-      onToast(`已删除 ${name}${restartNote(res)}`)
+      const res = await client.removeProvider(name, false)
+      notifyRestartEffect(`已删除 ${name}`, res, `已移除模型 provider ${name}`)
       await onReload()
     } catch (error: any) {
       onToast(error.message, true)
@@ -159,8 +187,13 @@ export function ModelsPage({ overview, catalog, onToast, onConfirm, onReload }: 
         api: draft.api,
         models: [...new Set(draft.models.map((m) => m.trim()).filter(Boolean))],
       }
-      const res = await client.saveProvider(provider, draft.key.trim())
-      onToast(`已保存 provider ${provider.name}${restartNote(res)}`)
+      const isEdit = draft.mode === 'edit'
+      const res = await client.saveProvider(provider, draft.key.trim(), false)
+      notifyRestartEffect(
+        `已保存 provider ${provider.name}`,
+        res,
+        `模型 provider ${provider.name} 已${isEdit ? '更新' : '添加'}`,
+      )
       setDraft(null)
       await onReload()
     } catch (error: any) {
@@ -336,7 +369,11 @@ export function ModelsPage({ overview, catalog, onToast, onConfirm, onReload }: 
                   <input
                     type="password"
                     value={draft.key}
-                    placeholder={draft.keyConfigured ? '已保存在 env.local，留空保持不变' : '自动生成变量并写入 env.local'}
+                    placeholder={
+                      draft.keyConfigured
+                        ? '已保存在 env.local，留空保持不变'
+                        : '自动生成变量并写入 env.local'
+                    }
                     onChange={(e) => setDraft({ ...draft, key: e.target.value })}
                   />
                 </div>
@@ -417,6 +454,15 @@ export function ModelsPage({ overview, catalog, onToast, onConfirm, onReload }: 
               <span className="muted" style={{ fontSize: 11.5 }}>
                 已选 <b>{draft.picker.selected.size}</b> 个
               </span>
+              <button
+                type="button"
+                className="icon-btn"
+                title="关闭"
+                aria-label="关闭"
+                onClick={() => setDraft(null)}
+              >
+                ✕
+              </button>
             </div>
             <div className="modal-body">
               <div className="row">

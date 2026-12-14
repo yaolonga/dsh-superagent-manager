@@ -1,8 +1,10 @@
 import { posix } from 'node:path'
 import type { ReleaseWorkflow } from '../../shared/release-workflow.js'
+import type { RepositoryProvider } from '../../shared/repositories.js'
+import { SOURCE_LIST } from '../../shared/sources.js'
 import type { ProfileHealth, ProfileModel, ProfileSharedVar } from '../../shared/types.js'
 import { LOGS, PATHS, PROFILES, PROJECTS, isPortListening } from './exec.js'
-import { rtExists, rtListDir, rtReadJson, rtReadText, rtStat } from './runtime.js'
+import { rtExists, rtListDir, rtMkdir, rtReadJson, rtReadText, rtStat, rtWriteText } from './runtime.js'
 
 export const listDir = rtListDir
 export const readJson = rtReadJson
@@ -11,8 +13,10 @@ export interface OverlayInfo {
   host?: string
   port?: number
   stateDir?: string
+  skillEnvFile?: string
   feishu?: boolean
   dingtalk?: boolean
+  sources?: Record<string, boolean>
 }
 
 export interface DshSuperagentYamlConfig {
@@ -128,10 +132,22 @@ export function readOverlay(profile: string): OverlayInfo {
   const text = rtReadText(path)
   const host = /^\s*host:\s*(\S+)/m.exec(text)?.[1]?.trim()
   const port = /^\s*port:\s*(\d+)/m.exec(text)?.[1]
-  const stateDir = /^\s*stateDir:\s*(.+)$/m.exec(text)?.[1]?.trim()
-  const feishu = /- id:\s*dsh-superagent-feishu\s*\n\s*disabled:\s*false/.test(text)
-  const dingtalk = /- id:\s*dsh-superagent-dingtalk\s*\n\s*disabled:\s*false/.test(text)
-  return { host, port: port ? Number(port) : undefined, stateDir, feishu, dingtalk }
+  const saCfg = readDshSuperagentYamlConfig(text)
+  const stateDir = saCfg.stateDir || /^\s*stateDir:\s*(.+)$/m.exec(text)?.[1]?.trim()
+  const sources: Record<string, boolean> = {}
+  for (const src of SOURCE_LIST) {
+    const escaped = src.overlayId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    sources[src.id] = new RegExp(`- id:\\s*${escaped}\\s*\\n\\s*disabled:\\s*false`).test(text)
+  }
+  return {
+    host,
+    port: port ? Number(port) : undefined,
+    stateDir,
+    ...(saCfg.skillEnvFile !== undefined ? { skillEnvFile: saCfg.skillEnvFile } : {}),
+    feishu: sources.feishu === true,
+    dingtalk: sources.dingtalk === true,
+    sources,
+  }
 }
 
 /**
@@ -195,6 +211,10 @@ export interface ProjectMeta {
   releaseWorkflow?: ReleaseWorkflow | null
   executorType?: 'dsh' | 'codex' | 'claude-code'
   pendingExecutorSync?: boolean
+  /** 可选扩展：仅当为该实例分配独立 CODEX_HOME 隔离目录时写入；未分配则沿用运行用户 ~/.codex。 */
+  codexHome?: string | null
+  /** 可选扩展：仅当为该实例分配独立 CLAUDE_CONFIG_DIR 隔离目录时写入；未分配则沿用运行用户 ~/.claude。 */
+  claudeHome?: string | null
   skills?: string[]
   skillEnv?: Record<string, Record<string, string>>
   skillEnvRefs?: Record<string, Record<string, string>>
@@ -202,24 +222,33 @@ export interface ProjectMeta {
   mcpEnv?: Record<string, Record<string, string>>
   mcpEnvRefs?: Record<string, Record<string, string>>
   sharedEnv?: ProfileSharedVar[]
-  /** 兼容已存的代码库引用，资源配置不迁移仓库或身份。 */
+  createdAt?: string
+  migratedFrom?: string
+  /** 通用代码库元数据；旧项目缺失时按 GitHub + 默认站点兼容读取。 */
   repository?: {
-    provider?: 'github' | 'gitea'
+    provider?: RepositoryProvider
     baseUrl?: string
     repo?: string
     identityRef?: string | null
     branch?: string
   }
-  createdAt?: string
   feishu?: {
+    identityRef?: string | null
     chatId?: string | null
+    chatIds?: string[]
+    chats?: { chatId: string; name?: string; listen?: string }[]
     name?: string
     listen?: string
     syncChat?: string | null
+    directMessages?: boolean
     otherChats?: string
   } | null
   dingtalk?: {
+    cardTemplateId?: string
+    identityRef?: string | null
     chatId?: string | null
+    chatIds?: string[]
+    chats?: { chatId: string; name?: string; listen?: string }[]
     name?: string
     listen?: string
     directMessages?: boolean
@@ -231,7 +260,10 @@ export function readProject(profile: string): ProjectMeta {
   return rtReadJson<ProjectMeta>(posix.join(PROJECTS, profile, 'project.json')) ?? {}
 }
 
-export function readProfilePackage(profile: string): { dependencies: Record<string, string>; bundles: string[] } {
+export function readProfilePackage(profile: string): {
+  dependencies: Record<string, string>
+  bundles: string[]
+} {
   const pkg = rtReadJson<any>(posix.join(PROFILES, profile, 'package.json'))
   return {
     dependencies: pkg?.dependencies ?? {},
@@ -250,44 +282,134 @@ export const normalizeKey = (value: unknown): string =>
 export function keyFromEnv(name: string, envFile = PATHS.envFile): string {
   if (!name || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return ''
   if (!rtExists(envFile)) return ''
-  const hit = new RegExp(`^\\s*(?:export\\s+)?${name}=['"]?([^'"\\n]+)['"]?\\s*$`, 'm').exec(rtReadText(envFile))
+  const hit = new RegExp(`^\\s*(?:export\\s+)?${name}=['"]?([^'"\\n]+)['"]?\\s*$`, 'm').exec(
+    rtReadText(envFile),
+  )
   return normalizeKey(hit?.[1])
 }
 
-let panelTokenCache: { key: string; byPort: Map<number, { token: string; log: string; host: string } | undefined> } = {
+export interface PanelTokenRecord {
+  token: string
+  host: string
+  log: string
+  savedAt?: string
+}
+
+function readPersistedPanelTokens(tokensFile: string): Record<string, PanelTokenRecord> {
+  if (!tokensFile || !rtExists(tokensFile)) return {}
+  try {
+    const raw = rtReadJson<Record<string, PanelTokenRecord>>(tokensFile)
+    return raw && typeof raw === 'object' ? raw : {}
+  } catch {
+    return {}
+  }
+}
+
+function savePersistedPanelToken(port: number, entry: PanelTokenRecord, tokensFile: string): void {
+  if (!tokensFile) return
+  try {
+    const dir = posix.dirname(tokensFile)
+    if (dir && !rtExists(dir)) rtMkdir(dir)
+    const map = readPersistedPanelTokens(tokensFile)
+    map[String(port)] = {
+      token: entry.token,
+      host: entry.host || '127.0.0.1',
+      log: entry.log,
+      savedAt: new Date().toISOString(),
+    }
+    rtWriteText(tokensFile, `${JSON.stringify(map, null, 2)}\n`, 0o600)
+  } catch {
+    /* ignore write error on read-only paths */
+  }
+}
+
+export function removePersistedPanelToken(port?: number, tokensFile = PATHS.panelTokensFile): void {
+  if (!port || !tokensFile || !rtExists(tokensFile)) return
+  try {
+    const map = readPersistedPanelTokens(tokensFile)
+    if (!(String(port) in map)) return
+    delete map[String(port)]
+    rtWriteText(tokensFile, `${JSON.stringify(map, null, 2)}\n`, 0o600)
+    panelTokenCache.byPort.delete(port)
+  } catch {
+    /* best effort */
+  }
+}
+
+let panelTokenCache: {
+  key: string
+  byPort: Map<number, { token: string; log: string; host: string } | undefined>
+} = {
   key: '',
   byPort: new Map(),
 }
 
-export function panelToken(port?: number, logsDir = LOGS): { token: string; log: string; host: string } | undefined {
-  if (!port || !rtExists(logsDir)) return undefined
-  const entries = rtListDir(logsDir)
-  const key = `${logsDir}:${rtStat(logsDir).mtimeMs}:${entries.length}`
+export function panelToken(
+  port?: number,
+  logsDir = LOGS,
+  tokensFile = logsDir === LOGS ? PATHS.panelTokensFile : '',
+): { token: string; log: string; host: string } | undefined {
+  if (!port) return undefined
+  const logsExist = rtExists(logsDir)
+  const entries = logsExist ? rtListDir(logsDir) : []
+  const logsStamp = logsExist ? `${rtStat(logsDir).mtimeMs}:${entries.length}` : 'missing'
+  const tokensStamp = tokensFile && rtExists(tokensFile) ? String(rtStat(tokensFile).mtimeMs) : 'none'
+  const key = `${logsDir}:${tokensFile}:${logsStamp}:${tokensStamp}`
   if (panelTokenCache.key !== key) panelTokenCache = { key, byPort: new Map() }
   if (panelTokenCache.byPort.has(port)) return panelTokenCache.byPort.get(port)
 
   const logs = entries
-    .filter(entry => entry.isFile() && entry.name.endsWith('.log'))
-    .map(entry => ({ name: entry.name, at: rtStat(posix.join(logsDir, entry.name)).mtimeMs }))
+    .filter((entry) => entry.isFile() && entry.name.endsWith('.log'))
+    .map((entry) => ({ name: entry.name, at: rtStat(posix.join(logsDir, entry.name)).mtimeMs }))
     .sort((a, b) => b.at - a.at)
 
   let found: { token: string; log: string; host: string } | undefined
+  const tokenRe = new RegExp(`http://([^/\\s:]+):${port}/\\?token=([A-Za-z0-9_-]+)`, 'g')
   for (const log of logs) {
     const text = rtReadText(posix.join(logsDir, log.name))
-    const hit = new RegExp(`http://([^/\\s:]+):${port}/\\?token=([A-Za-z0-9_-]+)`).exec(text)
-    if (hit) {
-      found = { host: hit[1], token: hit[2], log: log.name }
+    const matches = [...text.matchAll(tokenRe)]
+    const lastMatch = matches[matches.length - 1]
+    if (lastMatch) {
+      found = { host: lastMatch[1], token: lastMatch[2], log: log.name }
       break
     }
   }
+
+  if (found && tokensFile) {
+    const existing = readPersistedPanelTokens(tokensFile)[String(port)]
+    if (!existing || existing.token !== found.token || existing.host !== found.host) {
+      savePersistedPanelToken(port, found, tokensFile)
+    }
+  } else if (!found && tokensFile) {
+    const saved = readPersistedPanelTokens(tokensFile)[String(port)]
+    if (saved?.token) {
+      found = {
+        token: saved.token,
+        host: saved.host || '127.0.0.1',
+        log: saved.log || '(persisted)',
+      }
+    }
+  }
+
   panelTokenCache.byPort.set(port, found)
   return found
 }
 
-export async function health(port?: number, known?: { token: string; log: string; host?: string }): Promise<ProfileHealth> {
+export async function health(
+  port?: number,
+  known?: { token: string; log: string; host?: string },
+): Promise<ProfileHealth> {
   if (!port) return { state: 'unknown', detail: 'no port in the machine overlay' }
   const found = known ?? panelToken(port)
-  if (!found) return { state: 'stopped', detail: 'no startup log with a token for this port' }
+  if (!found) {
+    if (isPortListening(port)) {
+      return {
+        state: 'running',
+        detail: '端口正在监听，但缺少启动日志和已保存的面板 token；请重启服务以恢复面板访问',
+      }
+    }
+    return { state: 'stopped', detail: '未运行（无可用面板 token）' }
+  }
   const host = found.host || '127.0.0.1'
   const base = `http://${host}:${port}`
   try {
@@ -295,21 +417,32 @@ export async function health(port?: number, known?: { token: string; log: string
       redirect: 'manual',
       signal: AbortSignal.timeout(3000),
     })
-    const cookie = (login.headers.getSetCookie?.() ?? []).map(c => c.split(';')[0]).join('; ')
+    const cookie = (login.headers.getSetCookie?.() ?? []).map((c) => c.split(';')[0]).join('; ')
     const response = await fetch(`${base}/orchestrator/api/state`, {
       headers: { 'x-orchestrator-request': '1', origin: base, cookie },
       signal: AbortSignal.timeout(3000),
     })
-    if (!response.ok) return { state: `http ${response.status}`, detail: 'management API refused' }
+    if (!response.ok) {
+      const detail =
+        response.status === 401 || response.status === 403
+          ? '面板 token 已失效或管理 API 拒绝访问，请点击「重启」重新生成'
+          : 'management API refused'
+      return { state: `http ${response.status}`, detail }
+    }
     const body = (await response.json()) as any
     const h = body.health ?? {}
+    const sources: Record<string, string | null> = {}
+    for (const src of SOURCE_LIST) {
+      sources[src.id] = h[src.id]?.state ?? null
+    }
     return {
       state: h.runtime?.state ?? 'unknown',
       detail: h.runtime?.detail ?? '',
       setup: body.setup?.problem?.code ?? null,
       github: h.github?.state ?? null,
-      feishu: h.feishu?.state ?? null,
-      dingtalk: h.dingtalk?.state ?? null,
+      feishu: sources.feishu ?? null,
+      dingtalk: sources.dingtalk ?? null,
+      sources,
       paused: body.paused === true,
       master: body.masterId,
       running: body.load?.running ?? 0,
@@ -338,7 +471,7 @@ export async function management(port?: number, logsDir = LOGS): Promise<Managem
     redirect: 'manual',
     signal: AbortSignal.timeout(8000),
   })
-  const cookie = (login.headers.getSetCookie?.() ?? []).map(c => c.split(';')[0]).join('; ')
+  const cookie = (login.headers.getSetCookie?.() ?? []).map((c) => c.split(';')[0]).join('; ')
   const get = async (path: string) => {
     const response = await fetch(`${base}/orchestrator/api/${path}`, {
       headers: { 'x-orchestrator-request': '1', origin: base, cookie },

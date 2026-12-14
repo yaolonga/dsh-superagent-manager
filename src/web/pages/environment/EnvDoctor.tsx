@@ -9,10 +9,25 @@ interface Props {
   onRemoveProfile: (name: string) => void
   onToast: (message: string, error?: boolean) => void
   onBootstrap: () => void
-  onConfirm: (opts: { title: string; message: string; confirmLabel?: string; danger?: boolean }) => Promise<boolean>
+  onLocalAgents?: () => void
+  onConfirm: (opts: {
+    title: string
+    message: string
+    confirmLabel?: string
+    danger?: boolean
+  }) => Promise<boolean>
 }
 
-export function EnvDoctor({ doctor, overview, onDoctorLoaded, onRemoveProfile, onToast, onBootstrap, onConfirm }: Props) {
+export function EnvDoctor({
+  doctor,
+  overview,
+  onDoctorLoaded,
+  onRemoveProfile,
+  onToast,
+  onBootstrap,
+  onLocalAgents,
+  onConfirm,
+}: Props) {
   const [busyDoctor, setBusyDoctor] = useState(false)
 
   const rerunDoctor = async () => {
@@ -57,6 +72,17 @@ export function EnvDoctor({ doctor, overview, onDoctorLoaded, onRemoveProfile, o
         <button type="button" className="sm" onClick={onBootstrap}>
           去一键初始化
         </button>
+      )
+    }
+    if (check.id === 'runtime-codex' || check.id.startsWith('runtime-agent-')) {
+      return onLocalAgents ? (
+        <button type="button" className="sm" onClick={onLocalAgents}>
+          去配置本机智能体
+        </button>
+      ) : (
+        <a className="btn sm" href="#/g/agents">
+          去配置本机智能体
+        </a>
       )
     }
     if (check.id === 'runtime-tmux' || check.id === 'runtime-python' || check.id === 'runtime-git') {

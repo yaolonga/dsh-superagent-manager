@@ -1,4 +1,5 @@
-import type { ProfileSummary } from '@shared/types'
+import { SOURCE_LIST } from '@shared/sources'
+import { type ProfileSummary, isProfileUp } from '@shared/types'
 
 interface ProfileOverviewPageProps {
   profile: ProfileSummary
@@ -8,6 +9,7 @@ interface ProfileOverviewPageProps {
 
 export function ProfileOverviewPage({ profile, onServiceAction, onSyncPlugins }: ProfileOverviewPageProps) {
   const health = profile.health ?? { state: 'unknown' }
+  const up = isProfileUp(health.state)
   return (
     <>
       <div className="tiles">
@@ -17,20 +19,21 @@ export function ProfileOverviewPage({ profile, onServiceAction, onSyncPlugins }:
           {health.detail ? <div className="d">{health.detail}</div> : null}
         </div>
         <div className="tile">
-          <div className="k">github</div>
+          <div className="k">{profile.repository?.provider ?? 'github'}</div>
           <div className="v">{health.github ?? '—'}</div>
           <div className="d">来源轮询</div>
         </div>
-        <div className="tile">
-          <div className="k">feishu</div>
-          <div className="v">{health.feishu ?? (profile.feishu ? '未就绪' : '未启用')}</div>
-          <div className="d">飞书长连接事件</div>
-        </div>
-        <div className="tile">
-          <div className="k">dingtalk</div>
-          <div className="v">{health.dingtalk ?? (profile.dingtalk ? '未就绪' : '未启用')}</div>
-          <div className="d">钉钉 Stream 事件</div>
-        </div>
+        {SOURCE_LIST.map((src) => {
+          const enabled = profile.enabledSources?.[src.id] ?? profile[src.id]
+          const status = health.sources?.[src.id] ?? health[src.id]
+          return (
+            <div key={src.id} className="tile">
+              <div className="k">{src.id}</div>
+              <div className="v">{status ?? (enabled ? '未就绪' : '未启用')}</div>
+              <div className="d">{src.healthDescription}</div>
+            </div>
+          )
+        })}
         <div className="tile">
           <div className="k">工单</div>
           <div className="v">{health.running ?? 0}</div>
@@ -41,13 +44,28 @@ export function ProfileOverviewPage({ profile, onServiceAction, onSyncPlugins }:
       <div className="card">
         <h2>服务与插件</h2>
         <div className="row">
-          <button type="button" onClick={() => onServiceAction(profile.name, 'start')}>
+          <button
+            type="button"
+            disabled={up}
+            title={up ? '服务已启动，请使用「重启」或「停止」' : '启动服务'}
+            onClick={() => onServiceAction(profile.name, 'start')}
+          >
             启动
           </button>
-          <button type="button" onClick={() => onServiceAction(profile.name, 'restart')}>
+          <button
+            type="button"
+            disabled={!up}
+            title={!up ? '服务未启动，请点击「启动」' : '重启服务'}
+            onClick={() => onServiceAction(profile.name, 'restart')}
+          >
             重启
           </button>
-          <button type="button" onClick={() => onServiceAction(profile.name, 'stop')}>
+          <button
+            type="button"
+            disabled={!up}
+            title={!up ? '服务已停止' : '停止服务'}
+            onClick={() => onServiceAction(profile.name, 'stop')}
+          >
             停止
           </button>
           <button type="button" onClick={() => onSyncPlugins(profile.name)}>
@@ -71,7 +89,11 @@ export function ProfileOverviewPage({ profile, onServiceAction, onSyncPlugins }:
           <dt>端口</dt>
           <dd>{profile.port ?? '—'}</dd>
           <dt>仓库</dt>
-          <dd>{profile.repo ?? '未登记'}</dd>
+          <dd>
+            {profile.repository
+              ? `${profile.repository.provider} · ${profile.repository.baseUrl} · ${profile.repository.repo}`
+              : (profile.repo ?? '未登记')}
+          </dd>
           <dt>基线分支</dt>
           <dd>{profile.branch ?? '—'}</dd>
           <dt>允许名单</dt>

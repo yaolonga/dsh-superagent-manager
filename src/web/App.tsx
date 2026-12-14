@@ -11,9 +11,10 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { client } from './api/client'
 import { globalPageTitles, parseHash, resolvePanelUrl } from './app/navigation'
 import { DialogModal, type DialogRequest } from './components/Dialog'
-import { ManagerUpdateNotice } from './components/manager-updates/ManagerUpdateNotice'
 import { type RouteState, Sidebar, type ThemeMode, profileLabel } from './components/Sidebar'
+import { ManagerUpdateNotice } from './components/manager-updates/ManagerUpdateNotice'
 import { EnvPage } from './pages/EnvPage'
+import { ExecutionHubPage } from './pages/ExecutionHubPage'
 import { FaqPage } from './pages/FaqPage'
 import { IdentityPage } from './pages/IdentityPage'
 import { McpsPage } from './pages/McpsPage'
@@ -24,6 +25,7 @@ import { PluginsPage } from './pages/PluginsPage'
 import { ProfileConfigPage } from './pages/ProfileConfigPage'
 import { ProfileLogsPage } from './pages/ProfileLogsPage'
 import { ProfileOverviewPage } from './pages/ProfileOverviewPage'
+import { ServerSettingsPage } from './pages/ServerSettingsPage'
 import { SkillsPage } from './pages/SkillsPage'
 import { TemplatesPage } from './pages/TemplatesPage'
 
@@ -50,12 +52,19 @@ export function App() {
   )
   const [busyProfiles, setBusyProfiles] = useState<Map<string, string>>(new Map())
   const [pendingRestart, setPendingRestart] = useState<Map<string, string>>(new Map())
+  const [readyRevision, setReadyRevision] = useState<Record<string, number>>({})
   const [toastState, setToastState] = useState<{ msg: string; err?: boolean; show: boolean }>({
     msg: '',
     show: false,
   })
   const [dialog, setDialog] = useState<DialogRequest | null>(null)
   const toastTimer = useRef<number | null>(null)
+  const fullIdentityLoaded = useRef(false)
+
+  const handleIdentityUpdated = useCallback((next: IdentityResponse) => {
+    fullIdentityLoaded.current = true
+    setIdentities(next)
+  }, [])
 
   const showToast = useCallback((msg: string, err = false) => {
     setToastState({ msg, err, show: true })
@@ -107,19 +116,29 @@ export function App() {
   const load = useCallback(
     async (silent = false) => {
       try {
-        const [ov, cat, conf] = await Promise.all([
+        const [ov, cat, conf, summary] = await Promise.all([
           client.overview(),
           client.catalog(),
           client.conflicts().catch(() => ({ conflicts: [] })),
+          fullIdentityLoaded.current ? Promise.resolve(null) : client.identitySummary().catch(() => null),
         ])
         setOverview(ov)
         setCatalog(cat)
         setConflicts(conf.conflicts ?? [])
+        if (summary && !fullIdentityLoaded.current) {
+          setIdentities((prev) => prev ?? summary)
+        }
+        if (!fullIdentityLoaded.current) {
+          client
+            .identity()
+            .then(handleIdentityUpdated)
+            .catch(() => {})
+        }
       } catch (error: any) {
         if (!silent) showToast(error.message, true)
       }
     },
-    [showToast],
+    [handleIdentityUpdated, showToast],
   )
 
   useEffect(() => {
@@ -142,17 +161,26 @@ export function App() {
   }, [applyTheme, load])
 
   useEffect(() => {
-    if (
-      route.kind === 'g' &&
-      (route.page === 'identity' || route.page === 'new') &&
-      (!identities || !identities.github.loggedIn)
-    ) {
+    const needFull = route.kind === 'g' && route.page === 'identity'
+    const needSummary =
+      (route.kind === 'g' && route.page === 'new') || (route.kind === 'p' && route.page === 'config')
+
+    if ((needFull || needSummary) && !identities) {
       client
-        .identity()
-        .then(setIdentities)
+        .identitySummary()
+        .then((summary) => {
+          if (!fullIdentityLoaded.current) setIdentities((prev) => prev ?? summary)
+        })
         .catch(() => {})
     }
-  }, [route])
+
+    if ((needFull || needSummary) && !fullIdentityLoaded.current) {
+      client
+        .identity()
+        .then(handleIdentityUpdated)
+        .catch(() => {})
+    }
+  }, [route, identities, handleIdentityUpdated])
 
   const navigate = (hash: string) => {
     location.hash = hash
@@ -226,10 +254,21 @@ export function App() {
     try {
       showToast(`正在${label} ${name}…`)
       const res = await client.profileService(name, action)
-      if (res.ok) {
-        if (action === 'start' || action === 'restart') clearPendingRestart(name)
-        showToast(`${label}完成${action === 'start' || action === 'restart' ? '，等待服务就绪…' : ''}`)
-        if (action === 'start' || action === 'restart') await waitForProfile(name, 60_000)
+      if (res.ok && !res.skipped) {
+        if (action === 'stop') {
+          showToast('停止完成')
+        } else {
+          showToast(`正在等待 ${name} 就绪…`)
+          if (await waitForProfile(name, 60_000)) {
+            clearPendingRestart(name)
+            setReadyRevision((prev) => ({ ...prev, [name]: (prev[name] ?? 0) + 1 }))
+            showToast(`${name} ${label}完成，服务已就绪`)
+          } else {
+            showToast(`${name} ${label}后尚未就绪，请检查服务日志`, true)
+          }
+        }
+      } else if (res.skipped) {
+        showToast(`${name} 已跳过${label}，请检查当前服务状态`, true)
       } else {
         const reason = (res.error || res.output || '未知错误，请查看日志').trim()
         showToast(`${label}失败：${reason.split('\n')[0].slice(0, 140)}`, true)
@@ -369,7 +408,12 @@ export function App() {
               <div className={`panel-addr${panelProxyEnabled ? ' active' : ' dim'}`}>
                 <span className="panel-addr-tag">代理</span>
                 {proxiedPanelHref && panelProxyEnabled ? (
-                  <a href={proxiedPanelHref} target="_blank" rel="noopener noreferrer" title={proxiedDisplayUrl}>
+                  <a
+                    href={proxiedPanelHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title={proxiedDisplayUrl}
+                  >
                     <code>{proxiedDisplayUrl}</code>
                   </a>
                 ) : (
@@ -382,7 +426,12 @@ export function App() {
               <div className={`panel-addr${!panelProxyEnabled ? ' active' : ''}`}>
                 <span className="panel-addr-tag">原始</span>
                 {directPanelHref ? (
-                  <a href={directPanelHref} target="_blank" rel="noopener noreferrer" title={directDisplayUrl}>
+                  <a
+                    href={directPanelHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title={directDisplayUrl}
+                  >
                     <code>{directDisplayUrl}</code>
                   </a>
                 ) : (
@@ -401,7 +450,11 @@ export function App() {
                 disabled={togglingPanelProxy}
                 className={`panel-switch${panelProxyEnabled ? ' on' : ''}`}
                 onClick={handleTogglePanelProxy}
-                title={panelProxyEnabled ? '点击关闭反代，改为直连 127.0.0.1' : '点击开启反代，统一经由入口端口转发'}
+                title={
+                  panelProxyEnabled
+                    ? '点击关闭反代，改为直连 127.0.0.1'
+                    : '点击开启反代，统一经由入口端口转发'
+                }
               >
                 <span className="panel-switch-track">
                   <span className="panel-switch-thumb" />
@@ -477,6 +530,7 @@ export function App() {
                   catalog={catalog}
                   onToast={showToast}
                   onConfirm={askConfirm}
+                  onMarkPendingRestart={markPendingRestart}
                   onReload={() => load(true)}
                 />
               ) : route.page === 'plugins' ? (
@@ -498,13 +552,26 @@ export function App() {
                   identities={identities}
                   overview={overview}
                   onToast={showToast}
-                  onIdentityUpdated={setIdentities}
+                  onIdentityUpdated={handleIdentityUpdated}
                   onMarkPendingRestart={markPendingRestart}
                 />
-              ) : route.page === 'doctor' || route.page === 'bootstrap' || route.page === 'updates' ? (
+              ) : route.page === 'execution-hub' ? (
+                <ExecutionHubPage onToast={showToast} onConfirm={askConfirm} />
+              ) : route.page === 'server-settings' ? (
+                <ServerSettingsPage onToast={showToast} />
+              ) : route.page === 'doctor' ||
+                route.page === 'bootstrap' ||
+                route.page === 'updates' ||
+                route.page === 'agents' ? (
                 <EnvPage
                   initialTab={
-                    route.page === 'bootstrap' ? 'bootstrap' : route.page === 'updates' ? 'updates' : 'doctor'
+                    route.page === 'bootstrap'
+                      ? 'bootstrap'
+                      : route.page === 'updates'
+                        ? 'updates'
+                        : route.page === 'agents'
+                          ? 'agents'
+                          : 'doctor'
                   }
                   doctor={doctor}
                   platform={platform}
@@ -514,10 +581,11 @@ export function App() {
                   updates={updates}
                   onDoctorLoaded={setDoctor}
                   onPlatformLoaded={setPlatform}
-                  onIdentityLoaded={setIdentities}
+                  onIdentityLoaded={handleIdentityUpdated}
                   onUpdatesLoaded={setUpdates}
                   onMarkPendingRestart={markPendingRestart}
                   onRemoveProfile={handleRemoveProfile}
+                  onReloadOverview={() => void load(true)}
                   onToast={showToast}
                   onConfirm={askConfirm}
                 />
@@ -560,8 +628,11 @@ export function App() {
             ) : route.page === 'source' || route.page === 'config' ? (
               <ProfileConfigPage
                 profile={activeProfile}
+                onRestarted={clearPendingRestart}
+                readyRevision={readyRevision[activeProfile.name] ?? 0}
                 overview={overview}
                 catalog={catalog}
+                identities={identities}
                 openPolicyByDefault={route.page === 'config'}
                 onToast={showToast}
                 onReload={() => load(true)}

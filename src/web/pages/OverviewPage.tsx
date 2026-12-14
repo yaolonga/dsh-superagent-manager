@@ -1,14 +1,18 @@
-import type { CatalogResponse, OverviewResponse, ScopeConflict } from '@shared/types'
+import { SOURCE_LIST } from '@shared/sources'
+import { type CatalogResponse, type OverviewResponse, type ScopeConflict, isProfileUp } from '@shared/types'
 import { dotClass, profileLabel } from '../components/Sidebar'
 
 const CONFLICT_LABELS: Record<string, string> = {
   repo: '仓库',
   clone: 'clone 目录',
-  'feishu-chat': '飞书群',
-  'dingtalk-chat': '钉钉群',
   port: '端口',
-  'feishu-broad': '飞书全群 @',
-  'dingtalk-broad': '钉钉全群 @',
+  ...Object.fromEntries(
+    SOURCE_LIST.flatMap((s) => [
+      [s.chatConflictKind, s.chatConflictLabel],
+      [s.broadConflictKind, s.broadConflictLabel],
+      [s.directConflictKind, s.directConflictLabel],
+    ]),
+  ),
 }
 
 interface OverviewPageProps {
@@ -107,7 +111,7 @@ export function OverviewPage({
           <tbody>
             {profiles.map((p) => {
               const st = p.health?.state ?? 'unknown'
-              const up = st === 'ready' || st === 'starting'
+              const up = isProfileUp(st)
               const busyText = busyProfiles.get(p.name)
               return (
                 <tr
@@ -130,9 +134,14 @@ export function OverviewPage({
                   <td className="mono">{p.repo ?? '未登记'}</td>
                   <td>
                     <div className="sub-tags">
-                      {p.feishu ? <span className="tag ok">飞书</span> : null}
-                      {p.dingtalk ? <span className="tag ok">钉钉</span> : null}
-                      {!p.feishu && !p.dingtalk ? <span className="tag">关</span> : null}
+                      {SOURCE_LIST.filter((s) => p.enabledSources?.[s.id] ?? p[s.id]).map((s) => (
+                        <span key={s.id} className="tag ok">
+                          {s.label}
+                        </span>
+                      ))}
+                      {!SOURCE_LIST.some((s) => p.enabledSources?.[s.id] ?? p[s.id]) ? (
+                        <span className="tag">关</span>
+                      ) : null}
                     </div>
                   </td>
                   <td>
@@ -146,29 +155,36 @@ export function OverviewPage({
                             {p.health.detail}
                           </div>
                         ) : null}
-                        {p.health?.github || (p.feishu && p.health?.feishu) || (p.dingtalk && p.health?.dingtalk) ? (
+                        {p.health?.github ||
+                        SOURCE_LIST.some(
+                          (s) =>
+                            (p.enabledSources?.[s.id] ?? p[s.id]) &&
+                            (p.health?.sources?.[s.id] ?? p.health?.[s.id]),
+                        ) ? (
                           <div className="sub-tags">
                             {p.health?.github ? (
                               <span
                                 className={`tag ${p.health.github === 'ready' || p.health.github === 'ok' ? 'ok' : 'warn'}`}
                               >
-                                gh: {p.health.github}
+                                {p.repository?.provider && p.repository.provider !== 'github'
+                                  ? p.repository.provider
+                                  : 'gh'}
+                                : {p.health.github}
                               </span>
                             ) : null}
-                            {p.feishu && p.health?.feishu ? (
-                              <span
-                                className={`tag ${p.health.feishu === 'ready' || p.health.feishu === 'ok' ? 'ok' : 'warn'}`}
-                              >
-                                飞书: {p.health.feishu}
-                              </span>
-                            ) : null}
-                            {p.dingtalk && p.health?.dingtalk ? (
-                              <span
-                                className={`tag ${p.health.dingtalk === 'ready' || p.health.dingtalk === 'ok' ? 'ok' : 'warn'}`}
-                              >
-                                钉钉: {p.health.dingtalk}
-                              </span>
-                            ) : null}
+                            {SOURCE_LIST.map((s) => {
+                              const enabled = p.enabledSources?.[s.id] ?? p[s.id]
+                              const state = p.health?.sources?.[s.id] ?? p.health?.[s.id]
+                              if (!enabled || !state) return null
+                              return (
+                                <span
+                                  key={s.id}
+                                  className={`tag ${state === 'ready' || state === 'ok' ? 'ok' : 'warn'}`}
+                                >
+                                  {s.label}: {state}
+                                </span>
+                              )
+                            })}
                           </div>
                         ) : null}
                       </>

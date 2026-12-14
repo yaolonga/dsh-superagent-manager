@@ -101,7 +101,11 @@ export type ManagerCommandTarget =
   | { source?: 'release'; tag: string; repo: string }
   | { source: 'npm'; tag: string; registry: string }
 
-export function managerCommand(context: ManagerContext, target?: ManagerCommandTarget): string {
+export function managerCommand(
+  context: ManagerContext,
+  target?: ManagerCommandTarget,
+  options: { useSavedListener?: boolean } = {},
+): string {
   const cli = join(context.launcherRoot, 'dist', 'server', 'cli.mjs')
   const args = [process.execPath, cli, target ? 'update' : 'start']
   if (target) {
@@ -114,7 +118,8 @@ export function managerCommand(context: ManagerContext, target?: ManagerCommandT
     if (target.source === 'npm') args.push('--registry', target.registry)
     else args.push('--repo', target.repo)
   }
-  args.push('--root', context.runtimeRoot, '--port', String(context.port), '--host', context.host)
+  args.push('--root', context.runtimeRoot)
+  if (!options.useSavedListener) args.push('--port', String(context.port), '--host', context.host)
   if (context.wslDistro) args.push('--wsl-distro', context.wslDistro)
   return `${process.platform === 'win32' ? '& ' : ''}${args.map(quote).join(' ')}`
 }

@@ -22,6 +22,10 @@ export interface RootLayout {
   dsh: string
   gh: string
   lark: string
+  codex: string
+  claudeCode: string
+  agentsDir: string
+  agentsEnvFile: string
   cache: string
   web: string
   state: string
@@ -29,8 +33,9 @@ export interface RootLayout {
   bin: string
   archive: string
   tokenFile: string
-  catalogFile: string
+  panelTokensFile: string
   lifecycleFile: string
+  catalogFile: string
 }
 
 export function expandPosixHome(value: string, homeDir: string): string {
@@ -69,6 +74,10 @@ export function layout(root: string, dshHomeOverride?: string): RootLayout {
     dsh: posix.join(root, 'toolchain', 'dsh'),
     gh: posix.join(root, 'toolchain', 'gh'),
     lark: posix.join(root, 'toolchain', 'lark'),
+    codex: posix.join(root, 'toolchain', 'codex'),
+    claudeCode: posix.join(root, 'toolchain', 'claude-code'),
+    agentsDir: posix.join(root, 'toolchain', 'agents'),
+    agentsEnvFile: posix.join(configDir, 'agents.env'),
     cache: posix.join(root, 'cache'),
     web: posix.join(root, 'web'),
     state: posix.join(root, 'state'),
@@ -76,7 +85,8 @@ export function layout(root: string, dshHomeOverride?: string): RootLayout {
     bin: posix.join(root, 'bin'),
     archive: posix.join(root, '_archive', 'removed-profiles'),
     tokenFile: posix.join(root, 'state', 'token'),
-    catalogFile: posix.join(root, 'state', 'catalog.json'),
+    panelTokensFile: posix.join(root, 'state', 'panel-tokens.json'),
     lifecycleFile: posix.join(root, 'state', 'profile-lifecycle.json'),
+    catalogFile: posix.join(root, 'state', 'catalog.json'),
   }
 }

@@ -21,6 +21,12 @@ export interface WorkflowApplyDeps {
   ensureRunningAndReady: (profileName: string, port: number) => Promise<void>
 }
 
+export function executorDriverFor(executorType: ExecutorKind): 'embedded-dsh' | 'codex' | 'claude-code' {
+  if (executorType === 'codex') return 'codex'
+  if (executorType === 'claude-code') return 'claude-code'
+  return 'embedded-dsh'
+}
+
 export function resolveProfileBaseBranch(project: ProjectMeta, template?: WorkflowTemplate | null): string {
   if (template) return template.workflow.baseBranch.trim()
   const raw = String(project.repository?.branch ?? project.branch ?? '').trim()
@@ -128,13 +134,22 @@ export async function syncExecutorPrepareRuntime(
   const settings = await client.get('settings')
   const execBlock = settings.blocks?.executor
   if (!execBlock) return false
-  if (execBlock.value?.prepare !== nextPrepare) {
+  const nextDriver = executorDriverFor(executorType)
+  const shouldIncludeDriver = executorType !== 'dsh' || 'driver' in (execBlock.value ?? {})
+  if (
+    execBlock.value?.prepare !== nextPrepare ||
+    (shouldIncludeDriver && execBlock.value?.driver !== nextDriver)
+  ) {
     const res = await putOrchestratorBlock(
       client.base,
       client.cookie,
       '/orchestrator/api/settings/executor',
       {
-        value: { ...(execBlock.value ?? {}), prepare: nextPrepare },
+        value: {
+          ...(execBlock.value ?? {}),
+          prepare: nextPrepare,
+          ...(shouldIncludeDriver ? { driver: nextDriver } : {}),
+        },
         revision: execBlock.revision,
       },
     )
@@ -262,13 +277,20 @@ async function applyWorkflowTemplateUnlocked(
   const prevMcpEnv = JSON.parse(JSON.stringify(prevProject.mcpEnv ?? {}))
 
   try {
-    // 1. Update executor (prepare + reviewGate)
+    // 1. Update executor (prepare + reviewGate + driver)
+    const nextDriver = executorDriverFor(executorType)
+    const shouldIncludeDriver = executorType !== 'dsh' || 'driver' in prevExecutorValue
     const execPut = await putOrchestratorBlock(
       client.base,
       client.cookie,
       '/orchestrator/api/settings/executor',
       {
-        value: { ...prevExecutorValue, prepare, reviewGate },
+        value: {
+          ...prevExecutorValue,
+          prepare,
+          reviewGate,
+          ...(shouldIncludeDriver ? { driver: nextDriver } : {}),
+        },
         revision: execBlock.revision,
       },
     )

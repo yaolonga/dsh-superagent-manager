@@ -13,9 +13,10 @@ import { useEffect, useRef, useState } from 'react'
 import { client, copyToClipboard } from '../api/client'
 import { EnvUpdates } from './env-updates/EnvUpdates'
 import { EnvDoctor } from './environment/EnvDoctor'
+import { EnvLocalAgents } from './environment/EnvLocalAgents'
 
 interface EnvPageProps {
-  initialTab: 'doctor' | 'bootstrap' | 'updates'
+  initialTab: 'doctor' | 'bootstrap' | 'updates' | 'agents'
   doctor: DoctorResponse | null
   platform: PlatformInfoResponse | null
   overview: OverviewResponse | null
@@ -28,6 +29,7 @@ interface EnvPageProps {
   onUpdatesLoaded: (u: UpdatesResponse) => void
   onMarkPendingRestart: (names: string[], reason: string) => void
   onRemoveProfile: (name: string) => void
+  onReloadOverview: () => void
   onToast: (msg: string, err?: boolean) => void
   onConfirm: (opts: {
     title: string
@@ -51,10 +53,11 @@ export function EnvPage({
   onUpdatesLoaded,
   onMarkPendingRestart,
   onRemoveProfile,
+  onReloadOverview,
   onToast,
   onConfirm,
 }: EnvPageProps) {
-  const [tab, setTab] = useState<'doctor' | 'bootstrap' | 'updates'>(initialTab)
+  const [tab, setTab] = useState<'doctor' | 'bootstrap' | 'updates' | 'agents'>(initialTab)
   const [bootJob, setBootJob] = useState<BootstrapJobState | null>(null)
   const [bootWithLark, setBootWithLark] = useState(true)
   const [startingBoot, setStartingBoot] = useState(false)
@@ -536,6 +539,9 @@ export function EnvPage({
         >
           安装引导
         </button>
+        <button type="button" className={tab === 'agents' ? 'active' : ''} onClick={() => setTab('agents')}>
+          本机智能体
+        </button>
         <button type="button" className={tab === 'updates' ? 'active' : ''} onClick={() => setTab('updates')}>
           版本与更新
           {updates && (updates.manager.hasUpdate || updates.superagent.hasUpdate) ? (
@@ -547,11 +553,36 @@ export function EnvPage({
       </div>
       <div className="scroll-pane">
         {tab === 'doctor' ? (
-          <EnvDoctor doctor={doctor} overview={overview} onDoctorLoaded={onDoctorLoaded}
-            onRemoveProfile={onRemoveProfile} onToast={onToast} onBootstrap={() => setTab('bootstrap')} onConfirm={onConfirm} />
-        ) : tab === 'bootstrap' ? renderBootstrapBody() : (
-          <EnvUpdates updates={updates} onUpdatesLoaded={onUpdatesLoaded} onToast={onToast}
-            onMarkPendingRestart={onMarkPendingRestart} onConfirm={onConfirm} />
+          <EnvDoctor
+            doctor={doctor}
+            overview={overview}
+            onDoctorLoaded={onDoctorLoaded}
+            onRemoveProfile={onRemoveProfile}
+            onToast={onToast}
+            onBootstrap={() => setTab('bootstrap')}
+            onLocalAgents={() => setTab('agents')}
+            onConfirm={onConfirm}
+          />
+        ) : tab === 'bootstrap' ? (
+          renderBootstrapBody()
+        ) : tab === 'agents' ? (
+          <EnvLocalAgents
+            onToast={onToast}
+            onMarkPendingRestart={onMarkPendingRestart}
+            onReloadOverview={onReloadOverview}
+            onRefreshDoctor={() => {
+              client.doctor().then(onDoctorLoaded).catch(() => {})
+            }}
+            onConfirm={onConfirm}
+          />
+        ) : (
+          <EnvUpdates
+            updates={updates}
+            onUpdatesLoaded={onUpdatesLoaded}
+            onToast={onToast}
+            onMarkPendingRestart={onMarkPendingRestart}
+            onConfirm={onConfirm}
+          />
         )}
       </div>
     </>

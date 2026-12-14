@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Configures one dsh-superagent deployment through its management API.
 
-    configure-project.py <port> <owner/repo> <base-clone> [allowed-login] [base-branch] [profile]
+    configure-project.py <port> <owner/repo> <base-clone> [allowed-login] [base-branch] [provider] [base-url]
 
 Order follows SETUP.md: GitHub Source, then Policy, then Execution. Every save may
 restart the service, so the client re-reads the newest token for that profile.
@@ -18,7 +18,7 @@ import urllib.error
 import urllib.request
 
 BASE_DIR = "@ROOT@"
-GH_WRAPPER = f"{BASE_DIR}/bin/gh-agent"
+GH_WRAPPER = os.environ.get("GH_AGENT_BIN", "").strip() or f"{BASE_DIR}/bin/gh-agent"
 
 DEFAULT_RULES = [
     {"id": "copy", "name": "Copy fixes", "enabled": True,
@@ -34,13 +34,20 @@ def main() -> None:
     port = int(sys.argv[1])
     repo = sys.argv[2]
     clone = sys.argv[3]
-    allowed = (sys.argv[4] if len(sys.argv) > 4 else "").strip() or repo.split("/")[0]
+    allowed = (sys.argv[4] if len(sys.argv) > 4 else "").strip()
     branch = sys.argv[5] if len(sys.argv) > 5 else "HEAD"
     if not re.fullmatch(r"[A-Za-z0-9._/-]+", branch) or ".." in branch:
         raise SystemExit("invalid base branch")
-    profile = sys.argv[6] if len(sys.argv) > 6 else os.environ.get("DSH_SUPERAGENT_PROFILE", "")
+    profile = sys.argv[8] if len(sys.argv) > 8 else os.environ.get("DSH_SUPERAGENT_PROFILE", "")
     if profile and not re.fullmatch(r"[a-z][a-z0-9-]*", profile):
         raise SystemExit("invalid profile name")
+    provider = sys.argv[6] if len(sys.argv) > 6 else "github"
+    forge_base = (sys.argv[7] if len(sys.argv) > 7 else "https://github.com").rstrip("/")
+    token = os.environ.get("REPOSITORY_TOKEN", "").strip()
+    if provider not in ("github", "gitea"):
+        raise SystemExit("unsupported repository provider")
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", allowed):
+        raise SystemExit("allowed account must be explicitly provided")
 
     bind_host = os.environ.get("BIND_HOST", "127.0.0.1").strip() or "127.0.0.1"
     base = f"http://{bind_host}:{port}"
@@ -137,21 +144,37 @@ def main() -> None:
 
     print(f"== port {port}: {repo} ==")
     connect()
-    source_entry = next((item for item in settings().get("sources", []) if item.get("id") == "github"), {})
-    field_keys = {item if isinstance(item, str) else item.get("key") for item in source_entry.get("fields", [])}
+    settings_view = settings()
+    source_entry = next((item for item in settings_view.get("sources", []) if item.get("id") == "github"), None)
+    if not source_entry or source_entry.get("installed") is False:
+        raise SystemExit("repository Source is not installed; update dsh-superagent first")
+    source_fields = source_entry.get("fields", [])
+    field_keys = {item if isinstance(item, str) else item.get("key") for item in source_fields}
+    if provider == "gitea" and not {"provider", "baseUrl", "token"}.issubset(field_keys):
+        raise SystemExit("installed dsh-superagent does not support Gitea; update it before creating this profile")
+    if provider == "gitea" and "/" in forge_base.removeprefix("https://").removeprefix("http://"):
+        path = forge_base.split("://", 1)[-1].partition("/")[2]
+        if path:
+            raise SystemExit("this dsh-superagent revision cannot use Gitea sites deployed under a URL path")
+    base_branch = "" if not branch or branch == "HEAD" else branch.strip()
     source_config = {
         "repository": repo, "cli": GH_WRAPPER,
+        "provider": provider,
+        "baseUrl": forge_base,
         "pollSeconds": 60, "failuresBeforeError": 3,
         "observeIssues": False, "observePulls": False, "observeComments": False, "observeCi": False,
     }
     if "baseBranch" in field_keys:
-        source_config["baseBranch"] = "" if branch == "HEAD" else branch.strip()
+        source_config["baseBranch"] = base_branch
+    if provider == "gitea" and token:
+        source_config["token"] = token
+        source_config["cli"] = ""
     save("source:github", {"enabled": True, "config": source_config})
     wait_setup()
     save("policy", {"rules": DEFAULT_RULES, "sources": {"github": {"allowed": [{"id": allowed}], "admission": {}}}})
     wait_setup()
     clone_arg = shlex.quote(clone)
-    fetch_url = shlex.quote(f"https://github.com/{repo}.git")
+    fetch_url = shlex.quote(f"{forge_base}/{repo}.git")
     helper = shlex.quote(f"{BASE_DIR}/bin/prepare-profile-workspace")
     prepare = (f'git -C {clone_arg} fetch --no-tags {fetch_url} '
                f'"${{DSH_SUPERAGENT_GITHUB_PR_HEAD:-{branch}}}:refs/dsh-superagent/$DSH_SUPERAGENT_TICKET" && '

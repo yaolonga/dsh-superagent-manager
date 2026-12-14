@@ -12,6 +12,7 @@ import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { localServerUrl } from '../shared/server-address.js'
 import { parseManagerCliArguments } from './cli-args.js'
 import { locateManagerPackage, readManagerContext } from './services/updates/manager/context.js'
 
@@ -45,6 +46,9 @@ const HELP = `dsh-superagent-manager — 管理 DeepSeek Harness profile 的本�
   -v, --version        打印已安装 CLI 的版本
   -h, --help           显示这份帮助
 
+监听地址和端口分别按命令行、环境变量、服务器配置、默认值的顺序读取。
+网页保存后请停止整个 Manager，再用同一运行根启动，去掉需要取消的覆盖项。
+
 示例:
   dsh-superagent-manager start --open
   dsh-superagent-manager update
@@ -69,15 +73,6 @@ if (options.command === 'version') {
   process.exit(0)
 }
 
-const rawPort = options.port ?? process.env.PORT ?? '3090'
-const port = Number(rawPort)
-if (!Number.isInteger(port) || port < 1024 || port > 65535) {
-  process.stderr.write(`端口不合法：${rawPort}\n`)
-  process.exit(2)
-}
-
-const host = (options.host ?? process.env.HOST ?? '127.0.0.1').trim() || '127.0.0.1'
-
 const wslDistroArg = options.wslDistro
 if (wslDistroArg) process.env.DSH_SAM_WSL_DISTRO = wslDistroArg
 // RuntimeAdapter 在加载时选择发行版；必须先应用 CLI 参数再加载。
@@ -85,6 +80,7 @@ const { layout, resolveRuntimeRoot } = await import('./infra/config.js')
 const { IS_WIN_HOST, RUNTIME_HOME, WSL_INFO, rtExists, rtReadText, rtWriteText } = await import(
   './infra/runtime.js'
 )
+const { readServerSettings, resolveServerSettings } = await import('./services/server-settings.js')
 if (IS_WIN_HOST && WSL_INFO.available) {
   if (WSL_INFO.distro) process.env.DSH_SAM_WSL_DISTRO = WSL_INFO.distro
   if (WSL_INFO.user) process.env.DSH_SAM_WSL_USER = WSL_INFO.user
@@ -103,6 +99,17 @@ function openBrowser(url: string) {
 
 const runtime = resolveRuntimeRoot(RUNTIME_HOME, options.root ?? process.env.DSH_SA_BASE)
 const paths = layout(runtime)
+const savedServer = readServerSettings(paths.configDir)
+if (savedServer.warning) process.stderr.write(`${savedServer.warning}\n`)
+let listener: ReturnType<typeof resolveServerSettings>
+try {
+  listener = resolveServerSettings(options, { HOST: process.env.HOST, PORT: process.env.PORT }, savedServer.saved)
+} catch (error) {
+  process.stderr.write(`${(error as Error).message}\n`)
+  process.exit(2)
+}
+const { host, port, overrides } = listener
+process.env.DSH_SAM_LISTEN_OVERRIDES = overrides.join(',')
 process.env.HOST = host
 process.env.PORT = String(port)
 process.env.DSH_SA_BASE = runtime
@@ -163,8 +170,7 @@ if (options.command === 'update') {
     }
   }
 
-  const displayHost = host === '0.0.0.0' || host === '::' ? '127.0.0.1' : host
-  const url = `http://${displayHost}:${port}/?token=${token}`
+  const url = `${localServerUrl(listener)}/?token=${encodeURIComponent(token)}`
   if (options.printToken) {
     process.stdout.write(`${url}\n`)
     process.exit(0)

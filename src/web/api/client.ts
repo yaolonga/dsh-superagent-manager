@@ -1,42 +1,67 @@
+import type { ReleaseWorkflow, ReleaseWorkflowView } from '@shared/release-workflow'
+export type { ReleaseWorkflowView } from '@shared/release-workflow'
 import type {
-  ExecutorKind,
-  McpServerDefinition,
-  McpSummary,
-  McpTestResult,
-  ProfileMcpsResponse,
-  ProfileSharedVar,
-  ProfileSkillsResponse,
-  SkillBindingConflict,
-  SkillDetail,
-  SkillEnvField,
-  SkillSummary,
-  SkillUploadConflict,
-  WorkflowTemplate,
   BootstrapJobState,
   CatalogResponse,
   CreateJobState,
   DeviceFlowState,
   DoctorResponse,
+  ExecutorKind,
+  FeishuChat,
   FeishuChatsResponse,
   FeishuProbeResponse,
   IdentityResponse,
+  LocalAgentActionResult,
+  ManagerServerSettings,
+  ManagerServerSettingsResponse,
+  LocalAgentConfigInput,
+  LocalAgentConfigPreview,
+  LocalAgentId,
+  LocalAgentsResponse,
   MarketResponse,
+  McpServerDefinition,
+  McpSummary,
+  McpTestResult,
   OverviewResponse,
   PlatformInfoResponse,
   PluginUpdateApplyResponse,
   PluginUpdateCheckResponse,
   ProfileDetailResponse,
   ProfileLogsResponse,
+  ProfileMcpsResponse,
+  ProfileSharedVar,
+  ProfileSkillsResponse,
   ProfileSourceResponse,
+  ProfileSourceSaveResponse,
   ProxyConfigResponse,
   ProxyTestResponse,
   RestartSummary,
   ScopeConflict,
+  SkillBindingConflict,
+  SkillDetail,
+  SkillEnvField,
+  SkillSummary,
+  SkillUploadConflict,
   SuperagentApplyResult,
   UpdateTargetState,
   UpdatesResponse,
+  ExecutionHubClient,
+  ExecutionHubClientInput,
+  ExecutionHubResponse,
+  ExecutionHubNode,
+  WorkflowTemplate,
 } from '@shared/types'
 import type { ManagerUpdateJob, ManagerUpdateStatus } from '@shared/updates/manager'
+
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message)
+    this.name = 'ApiError'
+  }
+}
 
 export async function api<T = any>(path: string, options?: RequestInit): Promise<T> {
   const response = await fetch(path, {
@@ -44,7 +69,7 @@ export async function api<T = any>(path: string, options?: RequestInit): Promise
     ...options,
   })
   const body = await response.json().catch(() => ({ error: `HTTP ${response.status}` }))
-  if (!response.ok) throw new Error(body.error || `HTTP ${response.status}`)
+  if (!response.ok) throw new ApiError(body.error || `HTTP ${response.status}`, response.status)
   return body as T
 }
 
@@ -59,37 +84,142 @@ export const client = {
   conflicts: () => api<{ conflicts: ScopeConflict[] }>('/api/conflicts'),
   doctor: () => api<DoctorResponse>('/api/doctor'),
   platform: () => api<PlatformInfoResponse>('/api/platform'),
+  localAgents: (checkUpdates = false) =>
+    api<LocalAgentsResponse>(`/api/local-agents${checkUpdates ? '?checkUpdates=1' : ''}`),
+  executionHub: () => api<ExecutionHubResponse>('/api/execution-hub'),
+  createExecutionHubClient: (input: ExecutionHubClientInput) =>
+    api<{ client: ExecutionHubClient }>('/api/execution-hub/clients', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  revokeExecutionHubClient: (id: string) =>
+    api<{ ok: boolean }>(`/api/execution-hub/clients/${encodeURIComponent(id)}/revoke`, { method: 'POST' }),
+  executionHubNodeAction: (nodeId: string, action: 'start' | 'restart' | 'stop') =>
+    api<{ ok: boolean; result?: unknown; error?: string }>(
+      `/api/execution-hub/nodes/${encodeURIComponent(nodeId)}/${action}`,
+      { method: 'POST' },
+    ),
+  managerServerSettings: () => api<ManagerServerSettingsResponse>('/api/server-settings'),
+  saveManagerServerSettings: (input: ManagerServerSettings) =>
+    api<ManagerServerSettingsResponse>('/api/server-settings', {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    }),
+  probeLocalAgent: (id: LocalAgentId, checkUpdate = false, restartIdle = true) =>
+    api<LocalAgentActionResult>(`/api/local-agents/${encodeURIComponent(id)}/probe`, {
+      method: 'POST',
+      body: JSON.stringify({ checkUpdate, restartIdle }),
+    }),
+  installLocalAgent: (id: LocalAgentId, restartIdle = true) =>
+    api<LocalAgentActionResult>(`/api/local-agents/${encodeURIComponent(id)}/install`, {
+      method: 'POST',
+      body: JSON.stringify({ restartIdle }),
+    }),
+  upgradeLocalAgent: (id: LocalAgentId, restartIdle = true) =>
+    api<LocalAgentActionResult>(`/api/local-agents/${encodeURIComponent(id)}/upgrade`, {
+      method: 'POST',
+      body: JSON.stringify({ restartIdle }),
+    }),
+  uninstallLocalAgent: (id: LocalAgentId, restartIdle = true) =>
+    api<LocalAgentActionResult>(`/api/local-agents/${encodeURIComponent(id)}/uninstall`, {
+      method: 'POST',
+      body: JSON.stringify({ restartIdle }),
+    }),
+  configureLocalAgent: (id: LocalAgentId, input: LocalAgentConfigInput) =>
+    api<LocalAgentActionResult>(`/api/local-agents/${encodeURIComponent(id)}/config`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  previewLocalAgent: (id: LocalAgentId, input: LocalAgentConfigInput) =>
+    api<LocalAgentConfigPreview>(`/api/local-agents/${encodeURIComponent(id)}/preview`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  restoreLocalAgent: (id: LocalAgentId, backupId: string, restartIdle = true) =>
+    api<LocalAgentActionResult>(`/api/local-agents/${encodeURIComponent(id)}/restore`, {
+      method: 'POST',
+      body: JSON.stringify({ backupId, restartIdle }),
+    }),
   identity: (fresh = false) => api<IdentityResponse>(`/api/identity${fresh ? '?fresh=1' : ''}`),
+  identitySummary: () => api<IdentityResponse>('/api/identity/summary'),
   market: (q = '', limit = 40) =>
     api<MarketResponse>(`/api/market?q=${encodeURIComponent(q)}&limit=${limit}`),
-  feishuChats: () => api<FeishuChatsResponse>('/api/feishu/chats'),
-  feishuProbe: () => api<FeishuProbeResponse>('/api/feishu/probe'),
+  feishuChats: (identityRef?: string | null) =>
+    api<FeishuChatsResponse>(
+      `/api/feishu/chats${identityRef ? `?id=${encodeURIComponent(identityRef)}` : ''}`,
+    ),
+  dingtalkChats: () => api<FeishuChatsResponse>('/api/dingtalk/chats'),
+  dingtalkUsers: () => api<{ ok: boolean; users: { id: string; name: string }[] }>('/api/dingtalk/users'),
+  discoverDingtalkChat: (identityRef?: string | null) =>
+    api<{ ok: boolean; chat?: FeishuChat; user?: { id: string; name: string }; error?: string }>(
+      '/api/dingtalk/discover',
+      { method: 'POST', body: JSON.stringify(identityRef ? { identityRef } : {}) },
+    ),
+  feishuProbe: (identityRef?: string | null) =>
+    api<FeishuProbeResponse>(
+      `/api/feishu/probe${identityRef ? `?id=${encodeURIComponent(identityRef)}` : ''}`,
+    ),
+  dingtalkProbe: (identityRef?: string | null) =>
+    api<{ ok: boolean; clientId: string | null; detail: string }>(
+      `/api/dingtalk/probe${identityRef ? `?id=${encodeURIComponent(identityRef)}` : ''}`,
+    ),
 
-  saveGithubToken: (token: string) =>
-    api<{ ok: boolean; detail: string }>('/api/identity/github', {
+  saveGithubToken: (token: string, identityRef?: string, label?: string) =>
+    api<{ id: string; ok: boolean; detail: string }>('/api/identity/github', {
       method: 'POST',
-      body: JSON.stringify({ token }),
+      body: JSON.stringify({ token, identityRef, label }),
     }),
-  checkGithubRepo: (repo: string) =>
+  deleteGithubIdentity: (id: string) =>
+    api<{ deleted: string }>(`/api/identity/github?id=${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  checkGithubRepo: (repo: string, identityRef?: string | null) =>
     api<{ ok: boolean; push: boolean; repo: string; detail: string }>('/api/github/check-repo', {
       method: 'POST',
-      body: JSON.stringify({ repo }),
+      body: JSON.stringify({ repo, identityRef }),
     }),
-  startGithubDevice: () => api<DeviceFlowState>('/api/identity/github/device', { method: 'POST' }),
+  checkRepository: (payload: {
+    provider: 'github' | 'gitea'
+    baseUrl?: string
+    repo: string
+    token?: string
+    identityRef?: string
+  }) => api<any>('/api/repository/check', { method: 'POST', body: JSON.stringify(payload) }),
+  saveGiteaIdentity: (payload: { baseUrl: string; token?: string; clear?: boolean; id?: string }) =>
+    api<any>('/api/identity/gitea', { method: 'POST', body: JSON.stringify(payload) }),
+  startGithubDevice: (identityRef?: string, label?: string) =>
+    api<DeviceFlowState>('/api/identity/github/device', {
+      method: 'POST',
+      body: JSON.stringify({ identityRef, label }),
+    }),
   githubDeviceStatus: (id: string) => api<DeviceFlowState>(`/api/identity/github/device/${id}`),
   cancelGithubDevice: (id: string) => api(`/api/identity/github/device/${id}`, { method: 'DELETE' }),
 
-  saveFeishuApp: (appId: string, appSecret: string) =>
-    api<{ ok: boolean; detail: string }>('/api/identity/feishu', {
+  saveFeishuApp: (appId: string, appSecret: string, identityRef?: string, label?: string) =>
+    api<{ id: string; ok: boolean; detail: string }>('/api/identity/feishu', {
       method: 'POST',
-      body: JSON.stringify({ appId, appSecret }),
+      body: JSON.stringify({ appId, appSecret, identityRef, label }),
     }),
-  saveDingtalkApp: (clientId: string, clientSecret: string) =>
-    api<{ saved: boolean; clientId: string }>('/api/identity/dingtalk', {
+  deleteFeishuIdentity: (id: string) =>
+    api<{ deleted: string }>(`/api/identity/feishu?id=${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  saveDingtalkApp: (clientId: string, clientSecret: string, identityRef?: string, label?: string) =>
+    api<{
+      saved: boolean
+      ok: boolean
+      id: string
+      clientId: string
+      detail: string
+      synced: string[]
+      unsynced: string[]
+    }>('/api/identity/dingtalk', {
       method: 'POST',
-      body: JSON.stringify({ clientId, clientSecret }),
+      body: JSON.stringify({ clientId, clientSecret, identityRef, label }),
     }),
-  startFeishuDevice: () => api<DeviceFlowState>('/api/identity/feishu/device', { method: 'POST' }),
+  deleteDingtalkIdentity: (id: string) =>
+    api<{ deleted: string }>(`/api/identity/dingtalk?id=${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  startFeishuDevice: (identityRef?: string, label?: string) =>
+    api<DeviceFlowState>('/api/identity/feishu/device', {
+      method: 'POST',
+      body: JSON.stringify({ identityRef, label }),
+    }),
   feishuDeviceStatus: (id: string) => api<DeviceFlowState>(`/api/identity/feishu/device/${id}`),
   cancelFeishuDevice: (id: string) => api(`/api/identity/feishu/device/${id}`, { method: 'DELETE' }),
 
@@ -112,10 +242,10 @@ export const client = {
   setMarketIndexes: (indexes: string[]) =>
     api('/api/catalog/market', { method: 'POST', body: JSON.stringify({ indexes }) }),
 
-  saveDefaultModel: (provider: string, model: string) =>
+  saveDefaultModel: (provider: string, model: string, restart = false) =>
     api<{ saved: boolean; provider: string; model: string } & RestartSummary>('/api/models', {
       method: 'POST',
-      body: JSON.stringify({ provider, model }),
+      body: JSON.stringify({ provider, model, restart }),
     }),
   /** `providers`: shared providers to sync to `profile`; null syncs all; omit to keep the current choice. */
   syncModels: (profile?: string, providers?: string[] | null) =>
@@ -123,10 +253,16 @@ export const client = {
       method: 'POST',
       body: JSON.stringify(profile ? (providers === undefined ? { profile } : { profile, providers }) : {}),
     }),
-  saveProvider: (provider: any, key: string) =>
-    api<any & RestartSummary>('/api/provider', { method: 'POST', body: JSON.stringify({ provider, key }) }),
-  removeProvider: (name: string) =>
-    api<any & RestartSummary>('/api/provider/remove', { method: 'POST', body: JSON.stringify({ name }) }),
+  saveProvider: (provider: any, key: string, restart = false) =>
+    api<any & RestartSummary>('/api/provider', {
+      method: 'POST',
+      body: JSON.stringify({ provider, key, restart }),
+    }),
+  removeProvider: (name: string, restart = false) =>
+    api<any & RestartSummary>('/api/provider/remove', {
+      method: 'POST',
+      body: JSON.stringify({ name, restart }),
+    }),
   fetchProviderModels: (payload: { baseURL: string; apiKeyEnv: string; key: string; api: string }) =>
     api<{ models: string[]; errors: string[]; keySource: string }>('/api/provider/models', {
       method: 'POST',
@@ -135,24 +271,46 @@ export const client = {
 
   startCreateProfile: (payload: any) =>
     api<{ id: string }>('/api/profile/jobs', { method: 'POST', body: JSON.stringify(payload) }),
+  previewRepositoryMigration: (name: string, payload: any) =>
+    api<any>(`/api/profile/${encodeURIComponent(name)}/repository-migration-preview`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   readCreateJob: (id: string) => api<CreateJobState>(`/api/profile/jobs/${id}`),
   profileDetail: (name: string) =>
     api<ProfileDetailResponse>(`/api/profile/${encodeURIComponent(name)}/detail`),
   profileDoctor: (name: string) => api<DoctorResponse>(`/api/profile/${encodeURIComponent(name)}/doctor`),
+  profileRepositoryCapabilities: (name: string, provider?: 'github' | 'gitea') =>
+    api<any>(
+      `/api/profile/${encodeURIComponent(name)}/repository-capabilities${provider ? `?provider=${provider}` : ''}`,
+    ),
   profileSource: (name: string) =>
     api<ProfileSourceResponse>(`/api/profile/${encodeURIComponent(name)}/source`),
   saveProfileSource: (name: string, payload: any) =>
-    api<any>(`/api/profile/${encodeURIComponent(name)}/source`, {
+    api<ProfileSourceSaveResponse>(`/api/profile/${encodeURIComponent(name)}/source`, {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  saveFeishuSync: (name: string, syncChat: string) =>
+  saveFeishuSync: (name: string, syncChat: string, revision: number) =>
     api<any>(`/api/profile/${encodeURIComponent(name)}/feishu-sync`, {
       method: 'POST',
-      body: JSON.stringify({ syncChat }),
+      body: JSON.stringify({ syncChat, revision }),
     }),
+  saveSourceAllowed: (
+    name: string,
+    sourceId: string,
+    allowed: { id: string; name?: string }[],
+    revision?: number,
+  ) =>
+    api<{ allowed: { id: string; name?: string }[]; saved: boolean }>(
+      `/api/profile/${encodeURIComponent(name)}/source-allowed`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ sourceId, allowed, revision }),
+      },
+    ),
   profileService: (name: string, action: 'start' | 'stop' | 'restart' | 'status') =>
-    api<{ ok: boolean; error?: string; output?: string; state?: string }>(
+    api<{ ok: boolean; error?: string; output?: string; state?: string; skipped?: boolean }>(
       `/api/profile/${encodeURIComponent(name)}/service`,
       {
         method: 'POST',
@@ -372,6 +530,16 @@ export const client = {
       body: JSON.stringify({ ids }),
     }),
 
+  profileReleaseWorkflow: (name: string) =>
+    api<ReleaseWorkflowView>(`/api/profile/${encodeURIComponent(name)}/release-workflow`),
+  saveProfileReleaseWorkflow: (
+    name: string,
+    payload: { baseRevision: string; override: ReleaseWorkflow | null },
+  ) =>
+    api<ReleaseWorkflowView>(`/api/profile/${encodeURIComponent(name)}/release-workflow`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
   profileSharedEnv: (name: string) =>
     api<{ sharedEnv: ProfileSharedVar[] }>(`/api/profile/${encodeURIComponent(name)}/shared-env`),
   saveProfileSharedEnv: (

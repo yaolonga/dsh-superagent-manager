@@ -10,10 +10,16 @@ export interface ProfileHealth {
   github?: string | null
   feishu?: string | null
   dingtalk?: string | null
+  sources?: Record<string, string | null>
   paused?: boolean
   master?: string | null
   running?: number
   errors?: string[]
+}
+
+export function isProfileUp(state?: string | null): boolean {
+  if (!state) return false
+  return state === 'ready' || state === 'starting' || state === 'running' || state.startsWith('http ')
 }
 
 export interface ProfileModel {
@@ -30,7 +36,15 @@ export interface ProfileSummary {
   directPanelUrl?: string | null
   feishu: boolean
   dingtalk: boolean
+  enabledSources?: Record<string, boolean>
   repo: string | null
+  repository?: {
+    provider: 'github' | 'gitea'
+    baseUrl: string
+    repo: string
+    identityRef?: string | null
+    branch: string
+  } | null
   branch: string | null
   allow: string | null
   baseClone: string | null
@@ -118,7 +132,7 @@ export interface MarketResponse {
 }
 
 export interface ScopeConflict {
-  kind: 'repo' | 'clone' | 'feishu-chat' | 'port' | 'feishu-broad' | 'dingtalk-chat' | 'dingtalk-broad'
+  kind: 'repo' | 'clone' | 'port' | `${string}-chat` | `${string}-broad` | `${string}-direct`
   value: string | number
   profiles: string[]
 }
@@ -135,6 +149,34 @@ export interface DoctorResponse {
   checkedAt: string
   summary: { ok: number; warn: number; fail: number }
   checks: CheckItem[]
+}
+
+export interface GithubIdentitySummary {
+  id: string
+  label: string
+  loggedIn: boolean
+  login: string | null
+  cliPath: string
+  isDefault: boolean
+}
+
+export interface FeishuIdentitySummary {
+  id: string
+  label: string
+  configured: boolean
+  appId: string | null
+  botReady: boolean
+  strictMode: string | null
+  cliPath: string
+  isDefault: boolean
+}
+
+export interface DingtalkIdentitySummary {
+  id: string
+  label: string
+  configured: boolean
+  clientId: string | null
+  isDefault: boolean
 }
 
 export interface IdentityResponse {
@@ -154,6 +196,16 @@ export interface IdentityResponse {
     configured: boolean
     clientId: string | null
   }
+  githubList?: GithubIdentitySummary[]
+  feishuList?: FeishuIdentitySummary[]
+  dingtalkList?: DingtalkIdentitySummary[]
+  repositories?: {
+    provider: 'gitea' | 'github'
+    id: string
+    baseUrl: string
+    login: string | null
+    configured: boolean
+  }[]
 }
 
 export interface DeviceFlowState {
@@ -231,6 +283,13 @@ export interface ProfileDetailResponse {
   panelUrl: string | null
   directPanelUrl?: string | null
   repo: string | null
+  repository?: {
+    provider: 'github' | 'gitea'
+    baseUrl: string
+    repo: string
+    identityRef?: string | null
+    branch: string
+  } | null
   branch: string | null
   allow: string | null
   clone: string | null
@@ -243,6 +302,28 @@ export interface ProfileDetailResponse {
   error: string | null
 }
 
+export interface RepositoryCapabilitiesResponse {
+  installed: boolean
+  supported: boolean
+  provider: 'github' | 'gitea'
+  canRead: boolean
+  canPush: boolean
+  revision: number | null
+  detail: string
+  fields: string[]
+  facts: Record<string, unknown>
+  subpathSupported: boolean
+}
+
+export interface ProfileSourceSaveResponse {
+  saved: true
+  restarted: boolean
+  pendingRestart: boolean
+  warning?: string
+  disabled?: boolean
+  sources?: ProfileSourceResponse['sources']
+}
+
 export interface ProfileSourceResponse {
   sources: { id: string; enabled: boolean; revision: number }[]
   project: {
@@ -251,17 +332,32 @@ export interface ProfileSourceResponse {
     branch?: string
     allow?: string
     clone?: string
+    repository?: {
+      provider?: 'github' | 'gitea'
+      baseUrl?: string
+      repo?: string
+      identityRef?: string | null
+      branch?: string
+    } | null
     model?: ProfileModel | null
     providers?: string[] | null
     feishu?: {
+      identityRef?: string | null
       chatId?: string | null
+      chatIds?: string[]
+      chats?: { chatId: string; name?: string; listen?: string }[]
       name?: string
       listen?: string
       syncChat?: string | null
+      directMessages?: boolean
       otherChats?: string
     } | null
     dingtalk?: {
+      cardTemplateId?: string
+      identityRef?: string | null
       chatId?: string | null
+      chatIds?: string[]
+      chats?: { chatId: string; name?: string; listen?: string }[]
       name?: string
       listen?: string
       directMessages?: boolean
@@ -280,6 +376,7 @@ export interface ProfileLogsResponse {
 export interface RestartSummary {
   restarted?: string[]
   skipped?: { name: string; reason: string }[]
+  pendingRestartProfiles?: string[]
 }
 
 export interface GitHubReleaseInfo {
@@ -539,4 +636,195 @@ export interface McpTestResult {
   missingVars?: string[]
   stderr?: string
   error?: string
+}
+
+export type LocalAgentId = string
+
+export type LocalAgentSource = 'none' | 'system' | 'managed'
+
+export type LocalAgentAuthStatus = 'logged_in' | 'logged_out' | 'unknown'
+
+export type LocalAgentAuthMode = 'login' | 'provider'
+
+export interface LocalAgentCandidateProbe {
+  path: string
+  resolvedPath?: string
+  usable: boolean
+  reason?: string
+}
+
+export interface LocalAgentCapabilities {
+  supportedAuthModes: LocalAgentAuthMode[]
+  supportedProviderApis: string[]
+  preferredProviderApis?: string[]
+  supportsDefaultModel: boolean
+  managedSubdir: string
+  configHomeSubdir: string | null
+  configFormatHint?: string
+  providerProtocolNote?: string
+}
+
+export interface LocalAgentAuthInfo {
+  status: LocalAgentAuthStatus
+  method: string | null
+  detail: string
+  configHome: string
+  authFileExists: boolean
+  commandHint: string
+  envStripNote: string
+}
+
+export interface LocalAgentEnvBinding {
+  key: string
+  value: string | null
+  description: string
+}
+
+export interface LocalAgentModelConfig {
+  authMode: LocalAgentAuthMode
+  providerName: string | null
+  providerDisplayName?: string | null
+  providerApi?: string | null
+  model: string | null
+  catalogModels?: string[] | null
+  configHome: string
+  managedConfigDir: string | null
+  configSyncedAt: string | null
+  compatibilityNote?: string | null
+}
+
+export interface LocalAgentBackupSummary {
+  id: string
+  createdAt: string
+  origin: 'system-baseline' | 'before-switch'
+  label: string
+  authMode: LocalAgentAuthMode
+  providerName: string | null
+  model: string | null
+  files: string[]
+  configHome: string
+  pinned?: boolean
+}
+
+export interface LocalAgentProbeOutcome {
+  id: LocalAgentId
+  name: string
+  description: string
+  npmPackage: string
+  available: boolean
+  source: LocalAgentSource
+  binPath: string | null
+  version: string | null
+  managedInstalled: boolean
+  managedBinPath: string | null
+  managedVersion: string | null
+  systemCandidatesChecked: LocalAgentCandidateProbe[]
+  capabilities: LocalAgentCapabilities
+  modelConfig: LocalAgentModelConfig
+  auth: LocalAgentAuthInfo
+  backups?: LocalAgentBackupSummary[]
+  envBindings: LocalAgentEnvBinding[]
+  env: Record<string, string | null>
+  latestVersion: string | null
+  hasUpdate: boolean
+  updateError: string | null
+  checkedAt: string
+  error: string | null
+}
+
+export interface LocalAgentsResponse {
+  agents: LocalAgentProbeOutcome[]
+  availableProviders: ProviderConfig[]
+  checkedAt: string
+}
+
+export interface ExecutionHubNode {
+  nodeId: string
+  createdAt: string
+  executorClientId?: string
+  nodeConnected: boolean
+  controllerConnected: boolean
+  nodeSeenAt: string | null
+  controllerSeenAt: string | null
+  node: { nodeIncarnation?: string; hostname?: string; platform?: string; arch?: string; agentHostVersion?: string; stateDir?: string; providers?: unknown[]; activeAttemptCount?: number } | null
+}
+
+export interface ExecutionHubClient {
+  id: string
+  name: string
+  type: 'executor' | 'superagent'
+  token: string
+  createdAt: string
+  revokedAt?: string
+  connected: boolean
+  nodeIds?: string[]
+}
+
+export interface ExecutionHubResponse {
+  clients: ExecutionHubClient[]
+  nodes: ExecutionHubNode[]
+  connectionAddresses: ExecutionHubConnectionAddress[]
+}
+
+export interface ExecutionHubConnectionAddress {
+  interfaceName: string
+  address: string
+  url: string
+}
+
+export interface ExecutionHubClientInput {
+  name: string
+  type: 'executor' | 'superagent'
+  token?: string
+}
+
+export interface ManagerServerSettings {
+  host: string
+  port: number
+}
+
+export interface ManagerServerSettingsResponse {
+  active: ManagerServerSettings
+  saved: ManagerServerSettings | null
+  pendingRestart: boolean
+  overrides: string[]
+  startCommand: string
+  warning?: string
+}
+
+export interface LocalAgentConfigInput {
+  authMode: LocalAgentAuthMode
+  providerName?: string | null
+  model?: string | null
+  catalogModels?: string[] | null
+  restartIdle?: boolean
+}
+
+export interface LocalAgentPreviewFile {
+  filename: string
+  path: string
+  language: 'toml' | 'json' | 'text'
+  content: string
+  note?: string
+}
+
+export interface LocalAgentConfigPreview {
+  agentId: LocalAgentId
+  providerName: string | null
+  providerDisplayName: string | null
+  defaultModel: string | null
+  models: string[]
+  configHome: string
+  files: LocalAgentPreviewFile[]
+  compatibilityNote?: string | null
+}
+
+export interface LocalAgentActionResult {
+  ok: boolean
+  action: 'probe' | 'install' | 'upgrade' | 'uninstall' | 'configure' | 'restore'
+  agent: LocalAgentProbeOutcome
+  restartedProfiles: string[]
+  skippedProfiles: Array<{ name: string; reason: string }>
+  pendingRestartProfiles: string[]
+  message: string
 }

@@ -193,6 +193,7 @@ describe('skill-env.json manifest & path resolution', () => {
       posix.join(projectDir, 'project.json'),
       JSON.stringify({
         skills: ['service-manager'],
+        claudeHome: '/isolated/claude-home',
         sharedEnv: [{ key: 'SM_MCP_TOKEN', label: 'Token', type: 'secret', value: 'real-secret-token' }],
         skillEnv: { 'service-manager': { SERVICE_MANAGER_API_BASE_URL: 'https://sm.example.com/api' } },
         skillEnvRefs: { 'service-manager': { SERVICE_MANAGER_MCP_TOKEN: 'SM_MCP_TOKEN' } },
@@ -285,6 +286,9 @@ describe('skill-env.json manifest & path resolution', () => {
     expect(() => writeProfileRuntimeEnv(profile)).toThrow(/绝对路径/)
     expect(rtReadText(posix.join(projectDir, 'skills.env'))).toContain(
       "export SERVICE_MANAGER_MCP_TOKEN='real-secret-token'",
+    )
+    expect(rtReadText(posix.join(projectDir, 'skills.env'))).toContain(
+      "export DSH_SUPERAGENT_CLAUDE_HOME='/isolated/claude-home'",
     )
   })
 })

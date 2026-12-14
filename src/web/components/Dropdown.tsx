@@ -10,10 +10,17 @@ interface DropdownProps {
   value: string
   options: DropdownOption[]
   placeholder?: string
+  disabled?: boolean
   onChange: (value: string) => void
 }
 
-export function Dropdown({ value, options, placeholder = '（未选择）', onChange }: DropdownProps) {
+export function Dropdown({
+  value,
+  options,
+  placeholder = '（未选择）',
+  disabled = false,
+  onChange,
+}: DropdownProps) {
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
   const current = options.find((o) => o.value === value)
@@ -36,7 +43,12 @@ export function Dropdown({ value, options, placeholder = '（未选择）', onCh
 
   return (
     <div ref={ref} className={`dd${open ? ' open' : ''}`}>
-      <button type="button" className="dd-btn" onClick={() => setOpen((v) => !v)}>
+      <button
+        type="button"
+        className="dd-btn"
+        disabled={disabled}
+        onClick={() => !disabled && setOpen((v) => !v)}
+      >
         <span className="dd-value">{current?.label ?? placeholder}</span>
         <svg
           className="dd-caret"

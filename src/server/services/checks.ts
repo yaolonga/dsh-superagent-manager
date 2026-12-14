@@ -5,6 +5,11 @@ import { layout } from '../infra/config.js'
 import { listDir, management, readJson } from '../infra/dsh-client.js'
 import { listeningPorts, proxyEnv, run } from '../infra/exec.js'
 import { RUNTIME_HOME, rtExists, rtReadBuffer, rtReadText } from '../infra/runtime.js'
+import { ALL_SOURCE_STRATEGIES } from './sources/registry.js'
+import { readRepositoryRef } from './repositories/profile.js'
+import { repositoryKey } from './repositories/normalize.js'
+import { checkRepositoryAccess } from './identity.js'
+import { listLocalAgents } from './local-agents/index.js'
 
 const du = async (path: string, env: Record<string, string | undefined>): Promise<string> => {
   const result = await run('du', ['-sh', path], 30_000, env)
@@ -64,6 +69,20 @@ async function collect(runtime: string, options: { perProfile: boolean; only?: s
   const logs = posix.join(paths.root, 'bundles', 'dsh-superagent', '.artifacts')
   const profilesDir = posix.join(paths.dshHome, 'profiles')
   const projectsDir = paths.projects
+  const usesGithub = listDir(projectsDir)
+    .filter(entry => entry.isDirectory())
+    .some(entry => {
+      const project = readJson<any>(posix.join(projectsDir, entry.name, 'project.json')) ?? {}
+      return (project.repository?.provider ?? 'github') === 'github'
+    })
+  const usedExecutors = new Set(
+    listDir(projectsDir)
+      .filter(entry => entry.isDirectory())
+      .map(entry => {
+        const project = readJson<any>(posix.join(projectsDir, entry.name, 'project.json')) ?? {}
+        return typeof project.executorType === 'string' ? project.executorType : 'dsh'
+      }),
+  )
   const checks: CheckItem[] = []
   const add = (id: string, title: string, status: 'ok' | 'warn' | 'fail', detail: string, hint?: string) =>
     checks.push({ id, title, status, detail, hint })
@@ -81,7 +100,7 @@ async function collect(runtime: string, options: { perProfile: boolean; only?: s
         ? run(pnpmBin, ['--version'], 15_000, env)
         : Promise.resolve({ ok: false, code: 1, stdout: '', stderr: '' })
   const archiveDir = posix.join(paths.root, '_archive')
-  const [pyRes, tmuxRes, nodeRes, dshRes, pnpmRes, gitRes, ghRes, larkRes, authRes, archiveSizeRes, diskRes, listening] =
+  const [pyRes, tmuxRes, nodeRes, dshRes, pnpmRes, gitRes, ghRes, larkRes, authRes, archiveSizeRes, diskRes, listening, localAgentsRes] =
     await Promise.all([
       run('python3', ['--version'], 15_000, env),
       run('tmux', ['-V'], 15_000, env),
@@ -99,6 +118,7 @@ async function collect(runtime: string, options: { perProfile: boolean; only?: s
         : Promise.resolve({ ok: false, code: 1, stdout: '', stderr: '' }),
       run('df', ['-Pk', paths.root], 15_000, env),
       listeningPorts(env),
+      listLocalAgents({ checkUpdates: false }).catch(() => null),
     ])
 
   add('runtime-root', '运行根目录', rtExists(runtime) ? 'ok' : 'fail', runtime)
@@ -153,7 +173,12 @@ async function collect(runtime: string, options: { perProfile: boolean; only?: s
     '需要 ≥ 2.32 才能读取 DSH 写的凭据配置',
   )
   const ghVersion = ghRes.stdout.split('\n')[0]
-  add('runtime-gh', 'GitHub CLI', ghVersion ? 'ok' : 'fail', ghVersion || 'gh 不可用')
+  add(
+    'runtime-gh',
+    'GitHub CLI',
+    ghVersion ? 'ok' : usesGithub ? 'fail' : 'warn',
+    ghVersion || (usesGithub ? 'GitHub Profile 需要 gh' : '未安装（当前 Profile 不使用 GitHub）'),
+  )
   const larkVersion = larkRes.stdout.split('\n').pop() ?? ''
   add(
     'runtime-lark',
@@ -162,14 +187,39 @@ async function collect(runtime: string, options: { perProfile: boolean; only?: s
     larkVersion || '未安装（只在启用飞书来源时需要）',
     '缺省可用 npm --global --prefix <运行根>/toolchain/lark 安装 @larksuite/cli',
   )
+  for (const agent of localAgentsRes?.agents ?? []) {
+    const inUse = usedExecutors.has(agent.id)
+    const sourceLabel =
+      agent.source === 'system' ? '系统路径' : agent.source === 'managed' ? 'Manager 托管' : '未安装'
+    const status = !agent.available ? (inUse ? 'fail' : 'warn') : agent.auth.status === 'logged_in' ? 'ok' : 'warn'
+    const authText =
+      agent.auth.status === 'logged_in'
+        ? agent.modelConfig.authMode === 'provider'
+          ? `已复用 Provider（${agent.modelConfig.providerDisplayName || agent.modelConfig.providerName || ''}）`
+          : '已登录'
+        : agent.auth.status === 'logged_out'
+          ? agent.modelConfig.authMode === 'provider'
+            ? 'Provider 配置未就绪'
+            : '未登录'
+          : '未知'
+    const detail = agent.available
+      ? `${agent.version ?? ''}（${sourceLabel}：${agent.binPath}）· 认证：${authText}`
+      : `未检测到可用的 ${agent.name}（仅切换对应执行驱动时需要）`
+    const hint = !agent.available
+      ? `前往「环境 → 本机智能体」托管安装到 ${agent.capabilities.managedSubdir}`
+      : agent.auth.status !== 'logged_in'
+        ? agent.modelConfig.compatibilityNote || `前往「环境 → 本机智能体」完成登录或配置公共 Provider 复用`
+        : undefined
+    add(`runtime-agent-${agent.id}`, `${agent.name}（本机智能体）`, status, detail, hint)
+  }
 
   const loggedIn = /Logged in to \S+ account (\S+)/.exec(authRes.stdout + authRes.stderr)
   add(
     'gh-agent',
     '机器人 GitHub 身份',
-    loggedIn ? 'ok' : 'fail',
-    loggedIn ? `已登录：${loggedIn[1]}` : '未登录',
-    '登录：bin/gh-agent auth login --hostname github.com --git-protocol https --web',
+    loggedIn ? 'ok' : usesGithub ? 'fail' : 'warn',
+    loggedIn ? `已登录：${loggedIn[1]}` : usesGithub ? 'GitHub Profile 尚未登录' : '未配置 GitHub 身份（当前 Gitea Profile 不需要）',
+    usesGithub ? '登录：bin/gh-agent auth login --hostname github.com --git-protocol https --web' : undefined,
   )
 
   /* ---------- shared model layer ---------- */
@@ -263,10 +313,27 @@ async function collect(runtime: string, options: { perProfile: boolean; only?: s
 
   {
     const repos = new Map<string, string[]>()
-    const chats = new Map<string, string[]>()
-    const dingtalkChats = new Map<string, string[]>()
     const clones = new Map<string, string[]>()
     const portOwners = new Map<string, string[]>()
+    const sourceScopeBuckets = new Map<
+      string,
+      {
+        strategy: (typeof ALL_SOURCE_STRATEGIES)[number]
+        identityRef: string
+        chats: Map<string, string[]>
+        broad: string[]
+        direct: string[]
+      }
+    >()
+    const ensureBucket = (strategy: (typeof ALL_SOURCE_STRATEGIES)[number], identityRef: string) => {
+      const bucketKey = `${strategy.descriptor.id}:${identityRef}`
+      let bucket = sourceScopeBuckets.get(bucketKey)
+      if (!bucket) {
+        bucket = { strategy, identityRef, chats: new Map(), broad: [], direct: [] }
+        sourceScopeBuckets.set(bucketKey, bucket)
+      }
+      return bucket
+    }
     const push = (map: Map<string, string[]>, value: string | undefined | null, name: string) => {
       if (!value) return
       const arr = map.get(value) ?? []
@@ -275,30 +342,52 @@ async function collect(runtime: string, options: { perProfile: boolean; only?: s
     }
     for (const name of profiles) {
       const project = readJson<any>(posix.join(projectsDir, name, 'project.json')) ?? {}
-      push(repos, project.repo, name)
+      const repository = readRepositoryRef(project)
+      push(
+        repos,
+        repository ? repositoryKey(repository.provider, repository.baseUrl, repository.repo) : project.repo,
+        name,
+      )
       push(clones, project.clone, name)
-      push(chats, project.feishu?.chatId, name)
-      push(dingtalkChats, project.dingtalk?.chatId, name)
       const overlay = posix.join(projectsDir, name, 'machine.patch.yml')
-      if (rtExists(overlay)) {
-        const port = /port:\s*(\d+)/.exec(rtReadText(overlay))?.[1]
+      const overlayText = rtExists(overlay) ? rtReadText(overlay) : ''
+      if (overlayText) {
+        const port = /port:\s*(\d+)/.exec(overlayText)?.[1]
         push(portOwners, port, name)
+      }
+      for (const strategy of ALL_SOURCE_STRATEGIES) {
+        const escaped = strategy.descriptor.overlayId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+        const enabled = new RegExp(`- id:\\s*${escaped}\\s*\\n\\s*disabled:\\s*false`).test(overlayText)
+        if (!enabled && !project[strategy.descriptor.id]) continue
+        const scope = strategy.extractConflictScope(project)
+        const bucket = ensureBucket(strategy, scope.identityRef || 'default')
+        for (const chatId of scope.chatIds) {
+          push(bucket.chats, chatId, name)
+        }
+        if (scope.broad) bucket.broad.push(name)
+        if (scope.directMessages) bucket.direct.push(name)
       }
     }
     const dupes: string[] = []
     for (const [value, owners] of repos) if (owners.length > 1) dupes.push(`仓库 ${value}：${owners.join('、')}`)
-    for (const [value, owners] of chats) if (owners.length > 1) dupes.push(`飞书群 ${value}：${owners.join('、')}`)
-    for (const [value, owners] of dingtalkChats) if (owners.length > 1) dupes.push(`钉钉群 ${value}：${owners.join('、')}`)
+    for (const bucket of sourceScopeBuckets.values()) {
+      const { strategy, identityRef, chats, broad, direct } = bucket
+      const idSuffix = identityRef !== 'default' ? `（${identityRef}）` : ''
+      for (const [value, owners] of chats) {
+        if (owners.length > 1) dupes.push(`${strategy.descriptor.chatConflictLabel}${idSuffix} ${value}：${owners.join('、')}`)
+      }
+      if (broad.length > 1) dupes.push(`「${strategy.descriptor.broadConflictLabel}${idSuffix}」被多个 profile 同时开启：${broad.join('、')}`)
+      if (direct.length > 1) dupes.push(`「${strategy.descriptor.directConflictLabel}${idSuffix}」被多个 profile 同时开启：${direct.join('、')}`)
+      const chatOwners = [...new Set([...chats.values()].flat())]
+      if (broad.length && chatOwners.some(o => !broad.includes(o) || broad.length > 1)) {
+        const combined = [...new Set([...broad, ...chatOwners])]
+        if (combined.length > 1) {
+          dupes.push(`「${strategy.descriptor.broadConflictLabel}${idSuffix}」与指定群重叠：${combined.join('、')}`)
+        }
+      }
+    }
     for (const [value, owners] of clones) if (owners.length > 1) dupes.push(`clone ${value}：${owners.join('、')}`)
     for (const [value, owners] of portOwners) if (owners.length > 1) dupes.push(`端口 ${value}：${owners.join('、')}`)
-    const broad = profiles.filter(
-      name => (readJson<any>(posix.join(projectsDir, name, 'project.json')) ?? {}).feishu?.otherChats === 'mentions',
-    )
-    if (broad.length > 1) dupes.push(`「所有群 @」被多个 profile 同时开启：${broad.join('、')}`)
-    const dtBroad = profiles.filter(
-      name => (readJson<any>(posix.join(projectsDir, name, 'project.json')) ?? {}).dingtalk?.otherChats === 'mentions',
-    )
-    if (dtBroad.length > 1) dupes.push(`「钉钉所有群 @」被多个 profile 同时开启：${dtBroad.join('、')}`)
     add(
       'scope-conflicts',
       '来源作用域冲突',
@@ -325,8 +414,10 @@ async function collect(runtime: string, options: { perProfile: boolean; only?: s
     const stateDir = /^\s*stateDir:\s*(.+)$/m.exec(overlay)?.[1]?.trim()
     const sessionsDir = /session-persistence-jsonl[\s\S]*?root:\s*(.+)$/m.exec(overlay)?.[1]?.trim()
     const storagesDir = /storage-json[\s\S]*?root:\s*(.+)$/m.exec(overlay)?.[1]?.trim()
-    const feishuOn = /- id:\s*dsh-superagent-feishu\s*\n\s*disabled:\s*false/.test(overlay)
-    const dingtalkOn = /- id:\s*dsh-superagent-dingtalk\s*\n\s*disabled:\s*false/.test(overlay)
+    const enabledStrategies = ALL_SOURCE_STRATEGIES.filter(s => {
+      const escaped = s.descriptor.overlayId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      return new RegExp(`- id:\\s*${escaped}\\s*\\n\\s*disabled:\\s*false`).test(overlay)
+    })
 
     add(`p:${name}:port`, `${name} · 端口`, port ? 'ok' : 'fail', port ? String(port) : '覆盖层里没有端口')
     add(
@@ -350,19 +441,26 @@ async function collect(runtime: string, options: { perProfile: boolean; only?: s
 
     const workerBin = stateDir ? posix.join(stateDir, 'worker-bin') : undefined
     const shims = workerBin ? listDir(workerBin).filter(e => e.isFile()).map(e => e.name) : []
+    const project = readJson<any>(posix.join(projectDir, 'project.json')) ?? {}
+    const repository = readRepositoryRef(project)
+    const expectedHelper = repository?.provider === 'gitea' ? 'gitea-api' : 'gh'
     add(
       `p:${name}:shims`,
       `${name} · 命令垫片`,
-      shims.includes('gh') ? 'ok' : 'warn',
-      shims.length ? shims.join(', ') : '没有 worker-bin（首次启动后生成）',
+      shims.includes(expectedHelper) ? 'ok' : 'warn',
+      shims.length ? `${shims.join(', ')}（预期 ${expectedHelper}）` : '没有 worker-bin（首次启动后生成）',
     )
 
-    const project = readJson<any>(posix.join(projectDir, 'project.json'))
     const [diskUsed, client, access] = await Promise.all([
       stateDir ? du(stateDir, env) : Promise.resolve('?'),
       port ? management(port, logs).catch(() => undefined) : Promise.resolve(undefined),
-      project?.repo && loggedIn
-        ? run(posix.join(paths.bin, 'gh-agent'), ['api', `repos/${project.repo}`, '--jq', '.permissions.push'], 20_000, env)
+      repository
+        ? checkRepositoryAccess({
+            provider: repository.provider,
+            baseUrl: repository.baseUrl,
+            repo: repository.repo,
+            identityRef: repository.identityRef,
+          }).catch(error => ({ ok: false, canPush: false, detail: String(error?.message ?? error) }))
         : Promise.resolve(null),
     ])
 
@@ -380,11 +478,14 @@ async function collect(runtime: string, options: { perProfile: boolean; only?: s
       )
     } else {
       const runtimeState = state.health?.runtime?.state
+      const sourceSummary = enabledStrategies
+        .map(s => ` · ${s.descriptor.id}=${state.health?.[s.descriptor.id]?.state ?? '—'}`)
+        .join('')
       add(
         `p:${name}:service`,
         `${name} · 服务`,
         runtimeState === 'ready' ? 'ok' : 'warn',
-        `runtime=${runtimeState} · setup=${state.setup?.problem?.code ?? 'ok'} · github=${state.health?.github?.state ?? '—'}${feishuOn ? ` · feishu=${state.health?.feishu?.state ?? '—'}` : ''}${dingtalkOn ? ` · dingtalk=${state.health?.dingtalk?.state ?? '—'}` : ''}`,
+        `runtime=${runtimeState} · setup=${state.setup?.problem?.code ?? 'ok'} · ${repository?.provider ?? 'github'}=${state.health?.github?.state ?? '—'}${sourceSummary}`,
       )
       const errors = Object.entries(state.errors ?? {})
       if (errors.length)
@@ -397,9 +498,9 @@ async function collect(runtime: string, options: { perProfile: boolean; only?: s
         add(
           `p:${name}:repo`,
           `${name} · 仓库写权限`,
-          access.stdout === 'true' ? 'ok' : 'fail',
-          `${project.repo} → push=${access.stdout || '?'}`,
-          '把机器人账号邀请为协作者并接受邀请',
+            access.canPush ? 'ok' : 'fail',
+            `${repository?.provider ?? 'github'} ${repository?.baseUrl ?? ''} ${repository?.repo ?? project.repo} → ${access.detail}`,
+            '检查平台身份与仓库写权限',
         )
       }
       const clone = project.clone
@@ -413,15 +514,8 @@ async function collect(runtime: string, options: { perProfile: boolean; only?: s
       }
     }
 
-    if (feishuOn) {
-      const botConfig = posix.join(RUNTIME_HOME, '.lark-cli-dsh-superagent', 'config.json')
-      add(
-        `p:${name}:feishu-bot`,
-        `${name} · 飞书 bot 配置`,
-        rtExists(botConfig) ? 'ok' : 'fail',
-        rtExists(botConfig) ? botConfig : '还没有 robot-only 配置',
-        'printf %s "$SECRET" | lark-cli config init --app-id cli_xxx --app-secret-stdin',
-      )
+    for (const strategy of enabledStrategies) {
+      strategy.extraDoctorCheck?.({ profile: name, runtimeHome: RUNTIME_HOME, add })
     }
 
     if (sessionsDir && rtExists(sessionsDir)) {

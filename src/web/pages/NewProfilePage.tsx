@@ -1,10 +1,30 @@
-import type { CatalogResponse, CreateJobState, IdentityResponse, OverviewResponse } from '@shared/types'
+import type { SourceId } from '@shared/sources'
+import type {
+  CatalogResponse,
+  CreateJobState,
+  ExecutorKind,
+  FeishuChat,
+  IdentityResponse,
+  McpSummary,
+  OverviewResponse,
+  SkillSummary,
+  WorkflowTemplate,
+} from '@shared/types'
 import { useEffect, useRef, useState } from 'react'
 import { client } from '../api/client'
 import { Dropdown } from '../components/Dropdown'
-import { NewProfileResources } from './new-profile/NewProfileResources'
-import { NewProfileTemplateSelect } from './new-profile/NewProfileTemplateSelect'
-import { useNewProfileResources } from './new-profile/use-new-profile-resources'
+import { ProfileMcpsPicker } from '../components/ProfileMcpsPicker'
+import {
+  ProfileSharedEnvEditor,
+  type ProfileSharedVarRow,
+  fromSharedVarRows,
+} from '../components/ProfileSharedEnvEditor'
+import { ProfileSkillsPicker } from '../components/ProfileSkillsPicker'
+import {
+  PROFILE_SOURCE_BY_ID,
+  PROFILE_SOURCE_STRATEGIES,
+  type ProfileSourceState,
+} from '../sources/strategies'
 
 interface NewProfilePageProps {
   overview: OverviewResponse | null
@@ -24,11 +44,13 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
     return ports.length ? Math.max(...ports) + 1 : 3082
   }
 
-  const resources = useNewProfileResources()
   const [name, setName] = useState('')
   const [alias, setAlias] = useState('')
   const [port, setPort] = useState(String(suggestPort()))
   const [repo, setRepo] = useState('')
+  const [repositoryProvider, setRepositoryProvider] = useState<'github' | 'gitea'>('github')
+  const [repositoryBaseUrl, setRepositoryBaseUrl] = useState('https://github.com')
+  const [repositoryIdentityRef, setRepositoryIdentityRef] = useState('')
   const [repoCheck, setRepoCheck] = useState('')
   const [checkingRepo, setCheckingRepo] = useState(false)
   const [branch, setBranch] = useState('')
@@ -39,11 +61,40 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
   const [modelMode, setModelMode] = useState<'inherit' | 'custom'>('inherit')
   const [provider, setProvider] = useState('')
   const [model, setModel] = useState('')
+  const [sourceId, setSourceId] = useState<'' | SourceId>('')
+  const [sourceState, setSourceState] = useState<ProfileSourceState>(() =>
+    PROFILE_SOURCE_STRATEGIES[0].defaultState(true),
+  )
+  const [sourceChats, setSourceChats] = useState<FeishuChat[] | null>(null)
+  const [sourceChatErr, setSourceChatErr] = useState<string | null>(null)
+  const [templates, setTemplates] = useState<WorkflowTemplate[]>([])
+  const [skillsCatalog, setSkillsCatalog] = useState<SkillSummary[]>([])
+  const [mcpsCatalog, setMcpsCatalog] = useState<McpSummary[]>([])
+  const [templateId, setTemplateId] = useState<string>('')
+  const selectedTemplate = templates.find((template) => template.id === templateId)
+  const templateBranch = selectedTemplate?.workflow.baseBranch.trim()
+  const reviewGate = selectedTemplate?.executorDefaults.reviewGate
+  const [executorType, setExecutorType] = useState<ExecutorKind>('dsh')
+  const [selectedSkills, setSelectedSkills] = useState<string[]>([])
+  const [skillEnv, setSkillEnv] = useState<Record<string, Record<string, string>>>({})
+  const [skillEnvRefs, setSkillEnvRefs] = useState<Record<string, Record<string, string>>>({})
+  const [skipConflictIds, setSkipConflictIds] = useState<string[]>([])
+  const [selectedMcps, setSelectedMcps] = useState<string[]>([])
+  const [mcpEnv, setMcpEnv] = useState<Record<string, Record<string, string>>>({})
+  const [mcpEnvRefs, setMcpEnvRefs] = useState<Record<string, Record<string, string>>>({})
+  const [sharedEnvRows, setSharedEnvRows] = useState<ProfileSharedVarRow[]>([])
   const [job, setJob] = useState<CreateJobState | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const timer = useRef<number | null>(null)
 
   useEffect(() => {
+    Promise.all([client.templates(), client.skills(), client.mcps().catch(() => ({ mcps: [] }))])
+      .then(([tplRes, skillRes, mcpRes]) => {
+        setTemplates(tplRes.templates)
+        setSkillsCatalog(skillRes.skills)
+        setMcpsCatalog(mcpRes.mcps)
+      })
+      .catch(() => {})
     return () => {
       if (timer.current) clearTimeout(timer.current)
     }
@@ -57,7 +108,12 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
     setCheckingRepo(true)
     setRepoCheck('检查中…')
     try {
-      const res = await client.checkGithubRepo(repo.trim())
+      const res = await client.checkRepository({
+        provider: repositoryProvider,
+        baseUrl: repositoryBaseUrl,
+        repo: repo.trim(),
+        identityRef: repositoryIdentityRef || undefined,
+      })
       setRepoCheck(`${res.ok ? '✓' : '✗'} ${res.detail}`)
     } catch (error: any) {
       setRepoCheck(`✗ ${error.message}`)
@@ -66,10 +122,53 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
     }
   }
 
+  const loadSourceChats = async (id: SourceId, identityRef?: string) => {
+    const strategy = PROFILE_SOURCE_BY_ID[id]
+    if (!strategy?.fetchChats) {
+      setSourceChats([])
+      setSourceChatErr(null)
+      return
+    }
+    setSourceChats(null)
+    setSourceChatErr(null)
+    try {
+      const res = await strategy.fetchChats(identityRef || 'default')
+      if (res.ok) setSourceChats(res.chats)
+      else {
+        setSourceChats([])
+        setSourceChatErr(res.error || '无法读取群列表')
+      }
+    } catch (error: any) {
+      setSourceChats([])
+      setSourceChatErr(error.message)
+    }
+  }
+
   const submit = async () => {
     if (modelMode === 'custom' && (!provider || !model.trim())) {
       onToast('单独指定模型时，provider 和 model 都要填', true)
       return
+    }
+    const activeSourceStrategy = sourceId ? PROFILE_SOURCE_BY_ID[sourceId] : null
+    let sourcePayload: Record<string, any> | undefined
+    if (activeSourceStrategy) {
+      const enabledState = { ...sourceState, enabled: true }
+      const err = activeSourceStrategy.validate(enabledState)
+      if (err) {
+        onToast(err, true)
+        return
+      }
+      const { extraPayload, config, meta } = activeSourceStrategy.buildSaveArgs(
+        enabledState,
+        overview?.runtime,
+      )
+      sourcePayload = {
+        id: sourceId,
+        enabledRow: true,
+        ...(extraPayload ?? {}),
+        value: { enabled: true, config },
+        meta: { [sourceId]: meta },
+      }
     }
     setSubmitting(true)
     try {
@@ -78,13 +177,29 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
         alias: alias.trim(),
         port: Number(port),
         repo: repo.trim(),
-        branch: branch.trim(),
+        repository: {
+          provider: repositoryProvider,
+          baseUrl: repositoryBaseUrl.trim(),
+          identityRef: repositoryIdentityRef || null,
+        },
+        branch: branch.trim() || templateBranch || '',
         allow: allow.trim(),
         clone: clone.trim(),
         plugins: [...picked],
         provider: modelMode === 'custom' ? provider : '',
         model: modelMode === 'custom' ? model.trim() : '',
-        ...resources.payload,
+        ...(templateId ? { templateId } : {}),
+        ...(reviewGate !== undefined ? { reviewGate } : {}),
+        executorType,
+        sharedEnv: fromSharedVarRows(sharedEnvRows),
+        skills: selectedSkills,
+        skillEnv,
+        skillEnvRefs,
+        mcps: selectedMcps,
+        mcpEnv,
+        mcpEnvRefs,
+        skipConflictIds,
+        ...(sourcePayload ? { source: sourcePayload } : {}),
       })
       const jobName = name.trim() || 'profile'
       setJob({ id: started.id, name: jobName, status: 'running', steps: [], log: '' })
@@ -135,7 +250,7 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
           {job.status === 'done'
             ? 'profile 已创建，下一步配置来源。'
             : job.status === 'failed'
-              ? '创建失败，已回滚（没有留下半个 profile）。'
+              ? '创建失败，请查看下方错误信息。'
               : '这一步通常需要 1–4 分钟：装插件、拉基线、首次启动、登记主会话。可以留在这个页面等。'}
         </p>
         <ol className="steps">
@@ -191,7 +306,18 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
     )
   }
 
-  const ghOk = identities?.github.loggedIn === true
+  const githubIdentities = identities?.githubList ?? []
+  const selectedGhIdentity = githubIdentities.find((g) => g.id === (repositoryIdentityRef || 'default'))
+  const ghOk = selectedGhIdentity ? selectedGhIdentity.loggedIn : identities?.github.loggedIn === true
+  const giteaIdentities = (identities?.repositories ?? []).filter(
+    (item) => item.provider === 'gitea' && item.configured,
+  )
+  const normalizedBaseUrl = repositoryBaseUrl.trim().replace(/\/+$/, '').toLowerCase()
+  const matchedGiteaIdentities = giteaIdentities.filter(
+    (item) => item.baseUrl.trim().replace(/\/+$/, '').toLowerCase() === normalizedBaseUrl,
+  )
+  const repositoryReady = repositoryProvider === 'github' ? ghOk : matchedGiteaIdentities.length > 0
+  const hasOtherGitea = repositoryProvider === 'gitea' && !repositoryReady && giteaIdentities.length > 0
   const modelOk = Boolean(shared?.provider && shared?.model)
   const selectedProvider = providers.find((p) => p.name === provider)
 
@@ -199,11 +325,13 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
     <>
       <div className="banner info">
         <span>前置检查：</span>
-        <span className={`tag ${identities ? (ghOk ? 'ok' : 'fail') : ''}`}>
-          GitHub 机器人{' '}
-          {identities ? (ghOk ? `已登录 ${identities.github.login ?? ''}` : '未登录') : '检查中'}
+        <span
+          className={`tag ${identities ? (repositoryReady ? 'ok' : hasOtherGitea ? 'warn' : 'fail') : ''}`}
+        >
+          {repositoryProvider === 'github' ? 'GitHub 机器人' : 'Gitea 身份'}{' '}
+          {identities ? (repositoryReady ? '已配置' : hasOtherGitea ? '站点未匹配' : '未配置') : '检查中'}
         </span>
-        {identities && !ghOk ? (
+        {identities && !repositoryReady ? (
           <a className="btn sm" href="#/g/identity">
             去登录
           </a>
@@ -235,9 +363,124 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
             <label>端口</label>
             <input value={port} onChange={(e) => setPort(e.target.value)} inputMode="numeric" />
           </div>
-          <NewProfileTemplateSelect state={resources} onBranchChange={setBranch} />
           <div className="field span-2">
-            <label>GitHub 仓库（owner/name）</label>
+            <label>工作流模板（可选，自动装配分支规则、Review Gate、提示词与推荐技能）</label>
+            <select
+              value={templateId}
+              onChange={(e) => {
+                const nextId = e.target.value
+                setTemplateId(nextId)
+                const tpl = templates.find((t) => t.id === nextId)
+                if (tpl) {
+                  setSelectedSkills((prev) => [...new Set([...prev, ...tpl.skills])])
+                  if (tpl.mcps?.length) {
+                    setSelectedMcps((prev) => [...new Set([...prev, ...(tpl.mcps ?? [])])])
+                  }
+                }
+              }}
+            >
+              <option value="">不使用模板（默认标准配置）</option>
+              {templates.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name} ({t.workflow.baseBranch || '默认分支'} / {t.workflow.branchPrefix}
+                  {t.executorDefaults.reviewGate ? ' · 含 Review Gate' : ''})
+                </option>
+              ))}
+            </select>
+            {selectedTemplate && (
+              <div className="hint">
+                {selectedTemplate.description}
+                {selectedTemplate.promptOverrides.delivery ? ` · 含交付提示词约束` : ''}
+                {selectedTemplate.releaseWorkflow?.enabled ? ' · 自动继承发布流程（可在创建后覆盖）' : ' · 发布流程未启用'}
+              </div>
+            )}
+          </div>
+          <div className="field span-2">
+            <label>代码库平台</label>
+            <div className="seg">
+              <button
+                type="button"
+                className={repositoryProvider === 'github' ? 'active' : ''}
+                onClick={() => {
+                  setRepositoryProvider('github')
+                  setRepositoryBaseUrl('https://github.com')
+                }}
+              >
+                GitHub
+              </button>
+              <button
+                type="button"
+                className={repositoryProvider === 'gitea' ? 'active' : ''}
+                onClick={() => {
+                  setRepositoryProvider('gitea')
+                  const first = giteaIdentities[0]
+                  if (first) {
+                    const current = giteaIdentities.find((i) => i.id === repositoryIdentityRef)
+                    const target = current ?? first
+                    setRepositoryIdentityRef(target.id)
+                    setRepositoryBaseUrl(target.baseUrl)
+                  } else {
+                    setRepositoryIdentityRef('')
+                    setRepositoryBaseUrl('https://gitea.com')
+                  }
+                }}
+              >
+                Gitea
+              </button>
+            </div>
+          </div>
+          {repositoryProvider === 'github' && githubIdentities.length > 0 ? (
+            <div className="field span-2">
+              <label>GitHub 机器人身份</label>
+              <select
+                value={repositoryIdentityRef || 'default'}
+                onChange={(e) => setRepositoryIdentityRef(e.target.value)}
+              >
+                {githubIdentities.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.label}
+                    {item.login ? ` (@${item.login})` : item.loggedIn ? '' : ' [未登录]'}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : null}
+          {repositoryProvider === 'gitea' ? (
+            <div className="field span-2">
+              <label>Gitea 身份</label>
+              {giteaIdentities.length > 0 ? (
+                <select
+                  value={
+                    giteaIdentities.find((i) => i.id === repositoryIdentityRef)?.id ??
+                    matchedGiteaIdentities[0]?.id ??
+                    ''
+                  }
+                  onChange={(e) => {
+                    const picked = giteaIdentities.find((i) => i.id === e.target.value)
+                    setRepositoryIdentityRef(e.target.value)
+                    if (picked) setRepositoryBaseUrl(picked.baseUrl)
+                  }}
+                >
+                  {!giteaIdentities.some((i) => i.id === repositoryIdentityRef) &&
+                  !matchedGiteaIdentities.length ? (
+                    <option value="">请选择已配置的 Gitea 身份</option>
+                  ) : null}
+                  {giteaIdentities.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.baseUrl}
+                      {item.login ? ` (@${item.login})` : ''}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <div className="hint" style={{ marginTop: 4 }}>
+                  尚未配置 Gitea 身份，请先前往「机器人身份 → Gitea 身份」添加站点与 PAT。
+                </div>
+              )}
+            </div>
+          ) : null}
+          <div className="field span-2">
+            <label>{repositoryProvider === 'github' ? 'GitHub' : 'Gitea'} 仓库（owner/name）</label>
             <div className="row" style={{ gap: 8, flexWrap: 'nowrap' }}>
               <input
                 value={repo}
@@ -252,19 +495,20 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
             {repoCheck ? <div className="hint">{repoCheck}</div> : null}
           </div>
           <div className="field">
-            <label>允许名单（GitHub 账号）</label>
+            <label>允许名单（账号）</label>
             <input
               value={allow}
               onChange={(e) => setAllow(e.target.value)}
-              placeholder="留空默认取仓库 owner"
+              placeholder="明确填写账号，不自动使用仓库 owner"
             />
+            <div className="hint">允许名单是账号，不是组织名；创建前请明确确认具体账号。</div>
           </div>
           <div className="field">
             <label>基线分支</label>
             <input
               value={branch}
               onChange={(e) => setBranch(e.target.value)}
-              placeholder="留空用仓库默认分支"
+              placeholder={templateBranch ? `留空用模板分支 ${templateBranch}` : '留空用仓库默认分支'}
             />
           </div>
           <div className="field span-2">
@@ -402,9 +646,241 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
             </div>
           </div>
         ) : null}
-
       </div>
-      <NewProfileResources state={resources} clone={clone} submitting={submitting} onSubmit={() => void submit()} />
+
+      <div className="card">
+        <div className="card-head">
+          <h2>4 · 消息来源（可选）</h2>
+        </div>
+        <div className="row" style={{ marginBottom: 14 }}>
+          <div className="seg">
+            <button type="button" className={sourceId === '' ? 'active' : ''} onClick={() => setSourceId('')}>
+              暂不配置
+            </button>
+            {PROFILE_SOURCE_STRATEGIES.map((s) => (
+              <button
+                key={s.descriptor.id}
+                type="button"
+                className={sourceId === s.descriptor.id ? 'active' : ''}
+                onClick={() => {
+                  const nextId = s.descriptor.id
+                  setSourceId(nextId)
+                  const nextState = s.defaultState(true)
+                  setSourceState(nextState)
+                  if (s.supportsChatPicker) void loadSourceChats(nextId, nextState.identityRef)
+                }}
+              >
+                {s.descriptor.label}
+              </button>
+            ))}
+          </div>
+          <span className="muted">
+            {sourceId ? '创建完成后将自动写入并启用该消息来源' : '也可以创建后再到配置页按需开启'}
+          </span>
+        </div>
+
+        {sourceId
+          ? (() => {
+              const strategy = PROFILE_SOURCE_BY_ID[sourceId]
+              const identityOptions =
+                sourceId === 'feishu' ? (identities?.feishuList ?? []) : (identities?.dingtalkList ?? [])
+              return (
+                <>
+                  <div className="form-2col">
+                    <div className="field">
+                      <label>{strategy.descriptor.label}机器人身份</label>
+                      <select
+                        value={sourceState.identityRef || 'default'}
+                        onChange={(e) => {
+                          const nextRef = e.target.value
+                          setSourceState((prev) => ({ ...prev, identityRef: nextRef }))
+                          if (strategy.supportsChatPicker) void loadSourceChats(sourceId, nextRef)
+                        }}
+                      >
+                        {identityOptions.length > 0 ? (
+                          identityOptions.map((item) => (
+                            <option key={item.id} value={item.id}>
+                              {item.label}
+                              {'appId' in item && item.appId
+                                ? ` (${item.appId})`
+                                : 'clientId' in item && item.clientId
+                                  ? ` (${item.clientId})`
+                                  : ''}
+                            </option>
+                          ))
+                        ) : (
+                          <option value={sourceState.identityRef || 'default'}>
+                            默认{strategy.descriptor.label}机器人
+                          </option>
+                        )}
+                      </select>
+                    </div>
+                    <div className="field">
+                      <label>接收方式</label>
+                      <Dropdown
+                        value={sourceState.listen}
+                        options={[
+                          { value: 'mentions', label: '仅 @' },
+                          { value: 'all', label: '全部消息' },
+                        ]}
+                        onChange={(v) => setSourceState((prev) => ({ ...prev, listen: v }))}
+                      />
+                    </div>
+                    <div className="field">
+                      <label>{strategy.chatIdLabel}</label>
+                      {strategy.supportsChatPicker ? (
+                        <div className="row" style={{ gap: 6 }}>
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            {sourceChats === null ? (
+                              <input value={sourceState.chatId} disabled placeholder="正在读取群列表…" />
+                            ) : sourceChats.length > 0 ? (
+                              <Dropdown
+                                value={sourceState.chatId}
+                                options={[
+                                  { value: '', label: '不指定群' },
+                                  ...sourceChats.map((c) => ({
+                                    value: c.chatId,
+                                    label: c.name || c.chatId,
+                                  })),
+                                ]}
+                                placeholder="选择群"
+                                onChange={(v) => setSourceState((prev) => ({ ...prev, chatId: v }))}
+                              />
+                            ) : (
+                              <input
+                                value={sourceState.chatId}
+                                onChange={(e) =>
+                                  setSourceState((prev) => ({ ...prev, chatId: e.target.value }))
+                                }
+                                placeholder={sourceChatErr || strategy.chatIdPlaceholder}
+                              />
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            title="刷新群列表"
+                            onClick={() => void loadSourceChats(sourceId, sourceState.identityRef)}
+                          >
+                            ↻
+                          </button>
+                        </div>
+                      ) : (
+                        <input
+                          value={sourceState.chatId}
+                          onChange={(e) => setSourceState((prev) => ({ ...prev, chatId: e.target.value }))}
+                          placeholder={strategy.chatIdPlaceholder}
+                        />
+                      )}
+                    </div>
+                    <div className="field">
+                      <label>群名称（可选）</label>
+                      <input
+                        value={sourceState.chatName}
+                        onChange={(e) => setSourceState((prev) => ({ ...prev, chatName: e.target.value }))}
+                        placeholder="项目研发群"
+                      />
+                    </div>
+                  </div>
+                  {strategy.supportsDirectMessages ? (
+                    <label
+                      style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 12.5, marginTop: 12 }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={sourceState.directMessages}
+                        onChange={(e) =>
+                          setSourceState((prev) => ({ ...prev, directMessages: e.target.checked }))
+                        }
+                        style={{ width: 'auto' }}
+                      />
+                      <span>接收机器人私聊消息</span>
+                    </label>
+                  ) : null}
+                  <label
+                    style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 12.5, marginTop: 8 }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={sourceState.allGroups}
+                      onChange={(e) => setSourceState((prev) => ({ ...prev, allGroups: e.target.checked }))}
+                      style={{ width: 'auto' }}
+                    />
+                    <span>接收所有群的 @（不填群 ID 时用这个）</span>
+                  </label>
+                </>
+              )
+            })()
+          : null}
+
+        <div className="row" style={{ marginTop: 12 }}>
+          <span className="muted">也可在下方直接配置技能与环境变量后一并创建。</span>
+        </div>
+      </div>
+
+      <div className="card">
+        <div className="card-head">
+          <h2>5 · 技能、MCP 与环境变量（可选）</h2>
+        </div>
+        <p className="muted" style={{ margin: '0 0 12px' }}>
+          勾选统一技能库与 MCP 服务后，创建时将自动挂载到 worktree / 执行器配置并隔离写入{' '}
+          <code>skills.env</code>。
+        </p>
+        <ProfileSharedEnvEditor
+          vars={sharedEnvRows}
+          onChange={setSharedEnvRows}
+          referencedKeys={
+            new Set([
+              ...selectedSkills.flatMap((id) => Object.values(skillEnvRefs[id] ?? {})),
+              ...selectedMcps.flatMap((id) => Object.values(mcpEnvRefs[id] ?? {})),
+            ])
+          }
+        />
+
+        <ProfileSkillsPicker
+          cloneDir={clone.trim() || undefined}
+          availableSkills={skillsCatalog}
+          selectedSkills={selectedSkills}
+          onChangeSkills={setSelectedSkills}
+          skillEnv={skillEnv}
+          onChangeSkillEnv={setSkillEnv}
+          skillEnvRefs={skillEnvRefs}
+          onChangeSkillEnvRefs={setSkillEnvRefs}
+          sharedVars={sharedEnvRows}
+          skipConflictIds={skipConflictIds}
+          onChangeSkipConflictIds={setSkipConflictIds}
+          executorType={executorType}
+          onChangeExecutorType={setExecutorType}
+        />
+
+        <div
+          style={{
+            marginTop: 16,
+            paddingTop: 14,
+            borderTop: '1px solid var(--dsw-alias-border-l2)',
+          }}
+        >
+          <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8 }}>绑定 MCP 服务</div>
+          <ProfileMcpsPicker
+            availableMcps={mcpsCatalog}
+            selectedMcps={selectedMcps}
+            onChangeMcps={setSelectedMcps}
+            mcpEnv={mcpEnv}
+            onChangeMcpEnv={setMcpEnv}
+            mcpEnvRefs={mcpEnvRefs}
+            onChangeMcpEnvRefs={setMcpEnvRefs}
+            sharedVars={sharedEnvRows}
+            executorType={executorType}
+          />
+        </div>
+
+        <div className="row" style={{ marginTop: 16 }}>
+          <button type="button" className="primary" disabled={submitting} onClick={submit}>
+            {submitting ? '提交中…' : '创建 profile'}
+          </button>
+          <span className="muted">约 1–3 分钟；期间不要重复提交</span>
+        </div>
+      </div>
     </>
   )
 }

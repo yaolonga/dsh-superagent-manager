@@ -1,58 +1,86 @@
+import type { SourceId } from '@shared/sources'
 import type {
   CatalogResponse,
   DoctorResponse,
   FeishuChat,
+  IdentityResponse,
   OverviewResponse,
   ProfileDetailResponse,
+  ProfileSourceSaveResponse,
   ProfileSummary,
 } from '@shared/types'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { client } from '../api/client'
 import { Dropdown } from '../components/Dropdown'
 import { ProfileEnvironmentSettings } from '../components/profile-config/ProfileEnvironmentSettings'
-import { mergeDingTalkConfig, resolveDingTalkSourceEntry } from '../sources/dingtalk-config'
+import { RepositoryMigrationPanel } from '../components/RepositoryMigrationPanel'
+import { ProfileReleaseWorkflow } from '../components/release/ProfileReleaseWorkflow'
+import {
+  PROFILE_SOURCE_BY_ID,
+  PROFILE_SOURCE_STRATEGIES,
+  type ProfileSourceState,
+} from '../sources/strategies'
 
 interface ProfileConfigPageProps {
   profile: ProfileSummary
   overview: OverviewResponse | null
   catalog: CatalogResponse | null
+  identities: IdentityResponse | null
   openPolicyByDefault?: boolean
   onToast: (msg: string, err?: boolean) => void
   onReload: () => Promise<void>
   onSetBusy: (name: string, label: string | null) => void
   onMarkPendingRestart: (names: string[], reason: string) => void
+  onRestarted: (name: string) => void
+  readyRevision: number
 }
 
 export function ProfileConfigPage({
   profile,
   overview,
   catalog,
+  identities,
   openPolicyByDefault = false,
   onToast,
   onReload,
   onSetBusy,
   onMarkPendingRestart,
+  onRestarted,
+  readyRevision,
 }: ProfileConfigPageProps) {
   const [alias, setAlias] = useState(profile.alias ?? '')
   const [repo, setRepo] = useState(profile.repo ?? '')
+  const [repositoryProvider, setRepositoryProvider] = useState<'github' | 'gitea'>(
+    profile.repository?.provider ?? 'github',
+  )
+  const [repositoryBaseUrl, setRepositoryBaseUrl] = useState(
+    profile.repository?.baseUrl ?? 'https://github.com',
+  )
+  const [repositoryIdentityRef, setRepositoryIdentityRef] = useState(
+    profile.repository?.identityRef || 'default',
+  )
   const [allow, setAllow] = useState(profile.allow ?? '')
-  const [feishuOn, setFeishuOn] = useState(profile.feishu)
-  const [chatId, setChatId] = useState('')
-  const [chatName, setChatName] = useState('')
-  const [listen, setListen] = useState('mentions')
-  const [syncChat, setSyncChat] = useState('')
-  const [allGroups, setAllGroups] = useState(false)
+  const [sourceTab, setSourceTab] = useState<SourceId>(PROFILE_SOURCE_STRATEGIES[0].descriptor.id)
+  const [sourceStates, setSourceStates] = useState<Record<string, ProfileSourceState>>(() =>
+    Object.fromEntries(
+      PROFILE_SOURCE_STRATEGIES.map((s) => [
+        s.descriptor.id,
+        s.defaultState(Boolean(profile.enabledSources?.[s.descriptor.id] ?? profile[s.descriptor.id])),
+      ]),
+    ),
+  )
 
-  const [dingtalkOn, setDingtalkOn] = useState(profile.dingtalk)
-  const [dtChatId, setDtChatId] = useState('')
-  const [dtChatName, setDtChatName] = useState('')
-  const [dtListen, setDtListen] = useState('mentions')
-  const [dtDirectMessages, setDtDirectMessages] = useState(true)
-  const [dtAllGroups, setDtAllGroups] = useState(false)
-
-  const [chats, setChats] = useState<FeishuChat[] | null>(null)
-  const [chatErr, setChatErr] = useState<string | null>(null)
+  const [chatsBySource, setChatsBySource] = useState<Record<string, FeishuChat[] | null>>({})
+  const [chatErrBySource, setChatErrBySource] = useState<Record<string, string | null>>({})
+  const [allowedUsersBySource, setAllowedUsersBySource] = useState<
+    Record<string, { id: string; name: string }[]>
+  >({})
+  const [selectedAllowedBySource, setSelectedAllowedBySource] = useState<Record<string, string[]>>({})
   const [detail, setDetail] = useState<ProfileDetailResponse | null>(null)
+  const [giteaCapability, setGiteaCapability] = useState<any>(null)
+  const [sourceRevisions, setSourceRevisions] = useState<Record<string, number>>({})
+  const pendingSourceRefresh = useRef<string | null>(null)
+  const [policyRevision, setPolicyRevision] = useState<number | undefined>(undefined)
   const [profileDoctor, setProfileDoctor] = useState<DoctorResponse | null>(null)
 
   const [modelMode, setModelMode] = useState<'inherit' | 'custom'>(
@@ -62,62 +90,132 @@ export function ProfileConfigPage({
   const [modelName, setModelName] = useState(profile.model?.model ?? '')
   const [busyBtn, setBusyBtn] = useState<string | null>(null)
   const [syncPicker, setSyncPicker] = useState<{ all: boolean; selected: Set<string> } | null>(null)
+  const [releaseRefreshKey, setReleaseRefreshKey] = useState(0)
 
   const providers = catalog?.providers?.providers ?? []
   const shared = catalog?.providers?.default ?? overview?.models
   const selectedProvider = providers.find((p) => p.name === modelProvider)
-
-  const loadData = async () => {
+  const initialRepository = profile.repository ?? {
+    provider: 'github' as const,
+    baseUrl: 'https://github.com',
+    repo: profile.repo ?? '',
+    branch: profile.branch ?? 'HEAD',
+  }
+  const normalizeSite = (value: string) => value.trim().replace(/\/+$/, '').toLowerCase()
+  const repositoryHasSubpath = (() => {
     try {
-      const [src, det] = await Promise.all([
+      return new URL(repositoryBaseUrl).pathname !== '/'
+    } catch {
+      return false
+    }
+  })()
+  const repositoryChanged = Boolean(
+    initialRepository.repo &&
+      (initialRepository.provider !== repositoryProvider ||
+        normalizeSite(initialRepository.baseUrl) !== normalizeSite(repositoryBaseUrl) ||
+        initialRepository.repo.toLowerCase() !== repo.trim().toLowerCase()),
+  )
+
+  const loadData = async (savedSource?: { id: SourceId; enabled: boolean }) => {
+    try {
+      const [src, det, capability] = await Promise.all([
         client.profileSource(profile.name),
         client.profileDetail(profile.name).catch(() => null),
+        client.profileRepositoryCapabilities(profile.name, 'gitea').catch(() => null),
       ])
       if (det) setDetail(det)
+      setGiteaCapability(capability)
       const proj = src.project ?? {}
       setAlias(proj.alias ?? profile.alias ?? '')
-      setRepo(proj.repo ?? '')
+      setRepo(proj.repository?.repo ?? proj.repo ?? '')
+      setRepositoryProvider(proj.repository?.provider ?? profile.repository?.provider ?? 'github')
+      setRepositoryBaseUrl(proj.repository?.baseUrl ?? profile.repository?.baseUrl ?? 'https://github.com')
+      setRepositoryIdentityRef(proj.repository?.identityRef ?? profile.repository?.identityRef ?? 'default')
       setAllow(proj.allow ?? '')
-      const fs = proj.feishu ?? null
-      setFeishuOn(Boolean(fs) || profile.feishu)
-      if (fs) {
-        setChatId(fs.chatId ?? '')
-        setChatName(fs.name ?? '')
-        setListen(fs.listen ?? 'mentions')
-        setSyncChat(fs.syncChat ?? '')
-        setAllGroups(fs.otherChats === 'mentions')
+      const nextStates: Record<string, ProfileSourceState> = {}
+      for (const strategy of PROFILE_SOURCE_STRATEGIES) {
+        const id = strategy.descriptor.id
+        const enabledOnProfile = savedSource?.id === id
+          ? savedSource.enabled
+          : Boolean(profile.enabledSources?.[id] ?? profile[id])
+        nextStates[id] = strategy.fromSourceData(proj, det, enabledOnProfile)
       }
-      const dt = proj.dingtalk ?? null
-      const dtEntry = (det?.settings?.sources ?? []).find((s: any) => s.id === 'dingtalk')
-      const dtCfg = dtEntry?.value?.config
-      setDingtalkOn(Boolean(dt) || profile.dingtalk)
-      if (dt || dtCfg) {
-        setDtChatId(dt?.chatId ?? dtCfg?.chats?.[0]?.chatId ?? '')
-        setDtChatName(dt?.name ?? dtCfg?.chats?.[0]?.name ?? '')
-        setDtListen(dt?.listen ?? dtCfg?.chats?.[0]?.listen ?? 'mentions')
-        setDtDirectMessages(dt?.directMessages ?? dtCfg?.directMessages ?? true)
-        setDtAllGroups((dt?.otherChats ?? dtCfg?.otherChats) === 'mentions')
+      setSourceStates(nextStates)
+      const nextSelected: Record<string, string[]> = {}
+      const policySources = det?.settings?.blocks?.policy?.value?.sources ?? {}
+      for (const strategy of PROFILE_SOURCE_STRATEGIES) {
+        if (!strategy.supportsAllowedPicker) continue
+        const id = strategy.descriptor.id
+        const list = Array.isArray(policySources[id]?.allowed) ? policySources[id].allowed : []
+        nextSelected[id] = list.map((u: any) => String(u.id ?? '')).filter(Boolean)
       }
+      setSelectedAllowedBySource(nextSelected)
+      const entries = Array.isArray((det as any)?.settings?.sources) ? (det as any).settings.sources : []
+      setSourceRevisions(Object.fromEntries(entries.map((entry: any) => [entry.id, Number(entry.revision)])))
+      setPolicyRevision(
+        Number.isInteger(Number(det?.settings?.blocks?.policy?.revision))
+          ? Number(det?.settings?.blocks?.policy?.revision)
+          : undefined,
+      )
     } catch {
       /* ignore when stopped */
     }
   }
 
-  const loadChats = async () => {
+  const loadChatsFor = async (
+    sourceId: SourceId,
+    fetcher: (identityRef?: string) => Promise<{ ok: boolean; chats: FeishuChat[]; error?: string }>,
+    identityRef?: string,
+  ) => {
     try {
-      const res = await client.feishuChats()
-      setChats(res.ok ? res.chats : [])
-      setChatErr(res.ok ? null : res.error || '读取群列表失败')
+      const res = await fetcher(identityRef)
+      setChatsBySource((prev) => ({ ...prev, [sourceId]: res.ok ? res.chats : [] }))
+      setChatErrBySource((prev) => ({
+        ...prev,
+        [sourceId]: res.ok ? res.error || null : res.error || '读取群列表失败',
+      }))
     } catch (error: any) {
-      setChats([])
-      setChatErr(error.message)
+      setChatsBySource((prev) => ({ ...prev, [sourceId]: [] }))
+      setChatErrBySource((prev) => ({ ...prev, [sourceId]: error.message }))
+    }
+  }
+
+  const loadAllowedFor = async (
+    sourceId: SourceId,
+    fetcher: () => Promise<{ ok: boolean; users: { id: string; name: string }[] }>,
+  ) => {
+    try {
+      const res = await fetcher()
+      if (res.ok) setAllowedUsersBySource((prev) => ({ ...prev, [sourceId]: res.users }))
+    } catch {
+      /* optional */
+    }
+  }
+
+  const loadAllChats = () => {
+    for (const s of PROFILE_SOURCE_STRATEGIES) {
+      if (s.supportsChatPicker && s.fetchChats) {
+        const ref = sourceStates[s.descriptor.id]?.identityRef || 'default'
+        loadChatsFor(s.descriptor.id, s.fetchChats, ref)
+      }
+      if (s.supportsAllowedPicker && s.fetchAllowedUsers) {
+        loadAllowedFor(s.descriptor.id, s.fetchAllowedUsers)
+      }
     }
   }
 
   useEffect(() => {
+    pendingSourceRefresh.current = null
     loadData()
-    loadChats()
+    loadAllChats()
   }, [profile.name])
+
+  useEffect(() => {
+    // 只在来源保存后单独重试服务成功时重读配置和版本，普通服务操作不重置编辑中的表单。
+    if (pendingSourceRefresh.current !== profile.name) return
+    pendingSourceRefresh.current = null
+    loadData()
+  }, [readyRevision])
 
   const saveAlias = async () => {
     setBusyBtn('alias')
@@ -132,34 +230,82 @@ export function ProfileConfigPage({
     }
   }
 
-  const saveGithub = async () => {
+  const finishSourceSave = async (
+    label: string,
+    result: ProfileSourceSaveResponse,
+    savedSource?: { id: SourceId; enabled: boolean },
+  ) => {
+    if (result.pendingRestart) {
+      pendingSourceRefresh.current = profile.name
+      const message = `${label}来源配置已保存，${result.warning || '需重启服务'}`
+      onMarkPendingRestart([profile.name], message)
+      onToast(`${message}，可点击上方的“重启 ${profile.name}”重试`, true)
+    } else {
+      pendingSourceRefresh.current = null
+      if (result.restarted) onRestarted(profile.name)
+      const action = result.disabled ? '已关闭' : '已保存'
+      onToast(`${label}来源${action}${result.restarted ? '，服务已重启' : ''}`)
+      await loadData(savedSource)
+    }
+    await onReload()
+  }
+
+  const saveRepository = async () => {
     if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo.trim())) {
       onToast('仓库要写成 owner/name', true)
       return
     }
-    setBusyBtn('gh')
+    if (
+      repositoryProvider === 'gitea' &&
+      (!giteaCapability?.supported || (repositoryHasSubpath && !giteaCapability.subpathSupported))
+    ) {
+      onToast(giteaCapability?.detail ?? '正在检查插件能力，请稍后重试', true)
+      return
+    }
+    if (repositoryChanged) {
+      onToast(
+        '仓库平台、站点或仓库发生变化。请通过新建 Profile 建立独立实例，避免迁移旧工作区与会话历史。',
+        true,
+      )
+      return
+    }
+    setBusyBtn('repository')
     onSetBusy(profile.name, '保存并重启中…')
     try {
-      await client.saveProfileSource(profile.name, {
+      const currentEntry = (detail?.settings?.sources ?? []).find((source: any) => source.id === 'github')
+      const currentConfig = currentEntry?.value?.config ?? {}
+      const activeGhIdentityRef = repositoryIdentityRef || 'default'
+      const ghIdentity = (identities?.githubList ?? []).find((item) => item.id === activeGhIdentityRef)
+      const nextConfig = {
+        ...currentConfig,
+        repository: repo.trim(),
+        provider: repositoryProvider,
+        baseUrl: repositoryBaseUrl.trim(),
+        cli:
+          repositoryProvider === 'github'
+            ? ghIdentity?.cliPath || currentConfig.cli || `${overview?.runtime ?? ''}/bin/gh-agent`
+            : '',
+      }
+      const result = await client.saveProfileSource(profile.name, {
         id: 'github',
+        revision: sourceRevisions.github,
         value: {
           enabled: true,
-          config: {
-            repository: repo.trim(),
-            cli: `${overview?.runtime ?? ''}/bin/gh-agent`,
-            pollSeconds: 60,
-            failuresBeforeError: 3,
-            observeIssues: false,
-            observePulls: false,
-            observeComments: false,
-            observeCi: false,
+          config: nextConfig,
+        },
+        meta: {
+          repo: repo.trim(),
+          allow: allow.trim(),
+          repository: {
+            provider: repositoryProvider,
+            baseUrl: repositoryBaseUrl.trim(),
+            repo: repo.trim(),
+            identityRef: repositoryIdentityRef || null,
+            branch: profile.repository?.branch ?? profile.branch ?? 'HEAD',
           },
         },
-        meta: { repo: repo.trim(), allow: allow.trim() },
       })
-      onToast('GitHub 来源已保存，服务已重启')
-      await loadData()
-      await onReload()
+      await finishSourceSave(repositoryProvider === 'github' ? 'GitHub' : 'Gitea', result)
     } catch (error: any) {
       onToast(error.message, true)
     } finally {
@@ -168,99 +314,65 @@ export function ProfileConfigPage({
     }
   }
 
-  const saveFeishu = async () => {
-    if (feishuOn && !chatId.trim() && !allGroups) {
-      onToast('请先选择群，或勾选「接收所有群的 @」', true)
-      return
-    }
-    if (feishuOn && chatId.trim() && !/^oc_[A-Za-z0-9]+$/.test(chatId.trim())) {
-      onToast('群 chat id 要以 oc_ 开头', true)
-      return
-    }
-    if (syncChat.trim() && !/^oc_[A-Za-z0-9]+$/.test(syncChat.trim())) {
-      onToast('名单同步群要以 oc_ 开头', true)
-      return
-    }
-    setBusyBtn('fs')
-    onSetBusy(profile.name, feishuOn ? '保存并重启中…' : '关闭飞书中…')
-    try {
-      await client.saveProfileSource(profile.name, {
-        id: 'feishu',
-        feishuRow: feishuOn,
-        ...(feishuOn ? { syncChat: syncChat.trim() } : {}),
-        value: {
-          enabled: true,
-          config: {
-            cli: `${overview?.runtime ?? ''}/bin/lark-bot`,
-            chats:
-              feishuOn && chatId.trim() ? [{ chatId: chatId.trim(), name: chatName.trim(), listen }] : [],
-            directMessages: false,
-            otherChats: feishuOn && allGroups ? 'mentions' : 'none',
-          },
-        },
-        meta: {
-          feishu: feishuOn
-            ? {
-                chatId: chatId.trim() || null,
-                name: chatName.trim(),
-                listen,
-                syncChat: syncChat.trim() || null,
-                otherChats: allGroups ? 'mentions' : 'none',
-              }
-            : null,
-        },
-      })
-      onToast(feishuOn ? '飞书来源已保存，服务已重启' : '飞书来源已关闭')
-      await loadData()
-      await onReload()
-    } catch (error: any) {
-      onToast(error.message, true)
-    } finally {
-      onSetBusy(profile.name, null)
-      setBusyBtn(null)
-    }
+  const activeStrategy = PROFILE_SOURCE_BY_ID[sourceTab] ?? PROFILE_SOURCE_STRATEGIES[0]
+  const activeSourceState = sourceStates[activeStrategy.descriptor.id] ?? activeStrategy.defaultState(false)
+
+  const patchActiveSource = (patch: Partial<ProfileSourceState>) => {
+    const id = activeStrategy.descriptor.id
+    setSourceStates((prev) => ({
+      ...prev,
+      [id]: (() => {
+        const current = prev[id] ?? activeStrategy.defaultState(false)
+        const next = { ...current, ...patch }
+        if (patch.chats) return next
+        const activeId = String(patch.chatId ?? current.chatId).trim()
+        const chats = [...current.chats]
+        const currentIndex = chats.findIndex((chat) => chat.chatId === current.chatId.trim())
+        if (!activeId) {
+          if (currentIndex >= 0) chats.splice(currentIndex, 1)
+          next.chats = chats
+          next.chatId = ''
+          next.chatName = ''
+          return next
+        }
+        const activeChat = {
+          ...(currentIndex >= 0 ? chats[currentIndex] : {}),
+          chatId: activeId,
+          name: String(patch.chatName ?? current.chatName).trim(),
+          listen: String(patch.listen ?? current.listen),
+        }
+        if (currentIndex >= 0) chats[currentIndex] = activeChat
+        else if (!chats.some((chat) => chat.chatId === activeId)) chats.push(activeChat)
+        next.chats = chats
+        return next
+      })(),
+    }))
   }
 
-  const saveDingtalk = async () => {
-    if (dingtalkOn && !dtDirectMessages && !dtChatId.trim() && !dtAllGroups) {
-      onToast('钉钉来源至少要开启私聊、指定群或所有群的 @ 中的一项', true)
+  const saveActiveSource = async () => {
+    const strategy = activeStrategy
+    const state = activeSourceState
+    const err = strategy.validate(state)
+    if (err) {
+      onToast(err, true)
       return
     }
-    setBusyBtn('dt')
-    onSetBusy(profile.name, dingtalkOn ? '保存并重启中…' : '关闭钉钉中…')
+    const { extraPayload, config, meta } = strategy.buildSaveArgs(state, overview?.runtime)
+    const id = strategy.descriptor.id
+    const label = strategy.descriptor.label
+    setBusyBtn(`src:${id}`)
+    onSetBusy(profile.name, state.enabled ? '保存并重启中…' : `关闭${label}中…`)
     try {
-      const fresh = await client.profileDetail(profile.name).catch(() => null)
-      const hadEntry = (detail?.settings?.sources ?? []).some((s: any) => s.id === 'dingtalk')
-      const entry = resolveDingTalkSourceEntry(fresh, dingtalkOn && (profile.dingtalk || hadEntry))
-      const config = mergeDingTalkConfig(dingtalkOn ? entry : undefined, {
-        chats: dingtalkOn && dtChatId.trim()
-          ? [{ chatId: dtChatId.trim(), name: dtChatName.trim(), listen: dtListen }]
-          : [],
-        directMessages: dingtalkOn && dtDirectMessages,
-        otherChats: dingtalkOn && dtAllGroups ? 'mentions' : 'none',
+      const result = await client.saveProfileSource(profile.name, {
+        id,
+        revision: sourceRevisions[id],
+        ...(strategy.supportsSyncChat ? { policyRevision } : {}),
+        enabledRow: state.enabled,
+        ...(extraPayload ?? {}),
+        value: { enabled: true, config },
+        meta: { [id]: state.enabled ? meta : null },
       })
-      await client.saveProfileSource(profile.name, {
-        id: 'dingtalk',
-        dingtalkRow: dingtalkOn,
-        value: {
-          enabled: true,
-          config,
-        },
-        meta: {
-          dingtalk: dingtalkOn
-            ? {
-                chatId: dtChatId.trim() || null,
-                name: dtChatName.trim(),
-                listen: dtListen,
-                directMessages: dtDirectMessages,
-                otherChats: dtAllGroups ? 'mentions' : 'none',
-              }
-            : null,
-        },
-      })
-      onToast(dingtalkOn ? '钉钉来源已保存，服务已重启' : '钉钉来源已关闭')
-      await loadData()
-      await onReload()
+      await finishSourceSave(label, result, { id, enabled: state.enabled })
     } catch (error: any) {
       onToast(error.message, true)
     } finally {
@@ -337,9 +449,17 @@ export function ProfileConfigPage({
     }
   }
 
-  const renderChatControl = (value: string, onChange: (v: string) => void, allowEmpty: boolean) => {
-    if (chats && chats.length) {
-      const options = chats.map((c) => ({
+  const renderChatControl = (
+    sourceId: SourceId,
+    emptyHint: string | undefined,
+    value: string,
+    onChange: (v: string) => void,
+    allowEmpty: boolean,
+  ) => {
+    const list = chatsBySource[sourceId]
+    const err = chatErrBySource[sourceId]
+    if (list && list.length) {
+      const options = list.map((c) => ({
         value: c.chatId,
         label: c.name || c.chatId,
         sub: c.chatId.slice(0, 14),
@@ -350,7 +470,15 @@ export function ProfileConfigPage({
           value={value}
           options={options}
           placeholder={allowEmpty ? '不同步' : '选择机器人已加入的群'}
-          onChange={onChange}
+          onChange={(nextId) => {
+            onChange(nextId)
+            if (!allowEmpty) {
+              const matched = list.find((c) => c.chatId === nextId)
+              if (matched) {
+                patchActiveSource({ chatId: nextId, chatName: matched.name })
+              }
+            }
+          }}
         />
       )
     }
@@ -359,9 +487,9 @@ export function ProfileConfigPage({
         <input
           value={value}
           onChange={(e) => onChange(e.target.value)}
-          placeholder={chatErr ? '读不到群列表，可手动填 oc_…' : '正在读取群列表…'}
+          placeholder={err ? emptyHint || '读不到群列表，可手动填写' : '正在读取群列表…'}
         />
-        {chatErr ? <div className="hint">{chatErr}</div> : null}
+        {err ? <div className="hint">{err}</div> : null}
       </>
     )
   }
@@ -389,204 +517,568 @@ export function ProfileConfigPage({
           </button>
         </div>
       </div>
+      {repositoryChanged ? (
+        <RepositoryMigrationPanel
+          profile={profile}
+          provider={repositoryProvider}
+          baseUrl={repositoryBaseUrl.trim()}
+          repo={repo.trim()}
+          branch={profile.repository?.branch ?? profile.branch ?? 'HEAD'}
+          identities={identities}
+          onToast={onToast}
+          onReload={onReload}
+          onSetBusy={onSetBusy}
+        />
+      ) : null}
 
       <div className="card">
-        <h2>GitHub 来源</h2>
+        <h2>代码库来源</h2>
+        {profile.repository?.repo && (
+          <div className="hint" style={{ marginBottom: 10 }}>
+            更换平台、站点或仓库时，请新建 Profile。该实例的仓库身份保持为 {profile.repository.provider} ·{' '}
+            {profile.repository.baseUrl} · {profile.repository.repo}。
+          </div>
+        )}
         <p className="muted" style={{ margin: '0 0 14px' }}>
           仓库没配置好时，这个 profile 不会工作——服务会停在 setup 阶段，工单不会产生。
         </p>
-        <div className="form-grid">
+        <div className="form-2col">
+          <div className="field">
+            <label>平台</label>
+            <div className="seg">
+              <button
+                type="button"
+                className={repositoryProvider === 'github' ? 'active' : ''}
+                onClick={() => {
+                  setRepositoryProvider('github')
+                  setRepositoryBaseUrl('https://github.com')
+                }}
+              >
+                GitHub
+              </button>
+              <button
+                type="button"
+                className={repositoryProvider === 'gitea' ? 'active' : ''}
+                disabled={giteaCapability?.supported !== true}
+                title={giteaCapability?.detail ?? '正在检查插件能力'}
+                onClick={() => {
+                  setRepositoryProvider('gitea')
+                  const giteaList = (identities?.repositories ?? []).filter(
+                    (item) => item.provider === 'gitea' && item.configured,
+                  )
+                  const matched =
+                    giteaList.find(
+                      (item) => normalizeSite(item.baseUrl) === normalizeSite(repositoryBaseUrl),
+                    ) ?? giteaList[0]
+                  if (matched) {
+                    setRepositoryBaseUrl(matched.baseUrl)
+                    setRepositoryIdentityRef(matched.id)
+                  } else if (repositoryBaseUrl === 'https://github.com') {
+                    setRepositoryBaseUrl('https://gitea.com')
+                  }
+                }}
+              >
+                Gitea
+              </button>
+            </div>
+          </div>
           <div className="field">
             <label>仓库 owner/name</label>
             <input value={repo} onChange={(e) => setRepo(e.target.value)} placeholder="owner/repo" />
           </div>
           <div className="field">
-            <label>允许名单（GitHub 账号）</label>
+            <label>允许名单（账号）</label>
             <input value={allow} onChange={(e) => setAllow(e.target.value)} placeholder="github-username" />
           </div>
           <div className="field">
-            <label>智能体 CLI</label>
-            <input value="bin/gh-agent（机器人身份，固定）" disabled />
-          </div>
-        </div>
-        <div className="row" style={{ marginTop: 14 }}>
-          <button type="button" className="primary" disabled={busyBtn === 'gh'} onClick={saveGithub}>
-            {busyBtn === 'gh' ? '处理中…' : '保存并重启'}
-          </button>
-        </div>
-      </div>
-
-      <div className="card">
-        <h2>飞书来源（可选）</h2>
-        <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 13, marginBottom: 12 }}>
-          <input
-            type="checkbox"
-            checked={feishuOn}
-            onChange={(e) => setFeishuOn(e.target.checked)}
-            style={{ width: 'auto' }}
-          />
-          启用飞书来源
-          <span className="muted" style={{ fontSize: 11.5 }}>
-            会在 machine 覆盖层加上 dsh-superagent-feishu 行
-          </span>
-        </label>
-        <div className="form-grid">
-          <div className="field">
-            <label>群（必选）</label>
-            <div className="row" style={{ gap: 6 }}>
-              <div style={{ flex: 1, minWidth: 0 }}>{renderChatControl(chatId, setChatId, false)}</div>
-              <button
-                type="button"
-                className="icon-btn"
-                title="读取机器人已加入的群"
-                onClick={async () => {
-                  setChats(null)
-                  setChatErr(null)
-                  await loadChats()
-                }}
+            <label>{repositoryProvider === 'github' ? 'GitHub 机器人身份' : 'Gitea 身份'}</label>
+            {repositoryProvider === 'github' ? (
+              <select
+                value={repositoryIdentityRef}
+                onChange={(e) => setRepositoryIdentityRef(e.target.value)}
               >
-                ↻
-              </button>
-            </div>
-          </div>
-          <div className="field">
-            <label>群名称（可选）</label>
-            <input value={chatName} onChange={(e) => setChatName(e.target.value)} placeholder="项目研发群" />
-          </div>
-          <div className="field">
-            <label>接收方式</label>
-            <Dropdown
-              value={listen}
-              options={[
-                { value: 'mentions', label: '仅 @' },
-                { value: 'all', label: '全部消息' },
-              ]}
-              onChange={setListen}
-            />
-          </div>
-          <div className="field">
-            <label>名单从群同步（可选）</label>
-            {renderChatControl(syncChat, setSyncChat, true)}
-            <div className="hint">设了就用该群成员作为“能发起工作的账号”，不用再手填名单。</div>
+                {(identities?.githubList?.length ?? 0) > 0 ? (
+                  (identities?.githubList ?? []).map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.label}
+                      {item.login ? ` (@${item.login})` : item.loggedIn ? ' (已登录)' : ' [未登录]'}
+                    </option>
+                  ))
+                ) : (
+                  <option value={repositoryIdentityRef}>
+                    {repositoryIdentityRef === 'default' ? '默认 GitHub 机器人' : repositoryIdentityRef}
+                  </option>
+                )}
+              </select>
+            ) : (
+              (() => {
+                const giteaList = (identities?.repositories ?? []).filter(
+                  (item) => item.provider === 'gitea' && item.configured,
+                )
+                const matched =
+                  giteaList.find((item) => item.id === repositoryIdentityRef) ??
+                  giteaList.find((item) => normalizeSite(item.baseUrl) === normalizeSite(repositoryBaseUrl))
+                return (
+                  <select
+                    value={matched?.id ?? repositoryBaseUrl}
+                    onChange={(e) => {
+                      const picked = giteaList.find((item) => item.id === e.target.value)
+                      if (picked) {
+                        setRepositoryBaseUrl(picked.baseUrl)
+                        setRepositoryIdentityRef(picked.id)
+                      }
+                    }}
+                  >
+                    {!matched && repositoryBaseUrl ? (
+                      <option value={repositoryBaseUrl}>{repositoryBaseUrl}（当前未匹配到已配置凭据）</option>
+                    ) : null}
+                    {giteaList.map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {item.baseUrl}
+                        {item.login ? ` (@${item.login})` : ''}
+                      </option>
+                    ))}
+                    {!giteaList.length && !repositoryBaseUrl ? (
+                      <option value="">请先在「机器人身份」页配置 Gitea</option>
+                    ) : null}
+                  </select>
+                )
+              })()
+            )}
           </div>
         </div>
-        <label
-          style={{
-            display: 'flex',
-            gap: 8,
-            alignItems: 'flex-start',
-            fontSize: 12.5,
-            marginTop: 12,
-            color: 'var(--dsw-alias-label-secondary)',
-          }}
-        >
-          <input
-            type="checkbox"
-            checked={allGroups}
-            onChange={(e) => setAllGroups(e.target.checked)}
-            style={{ width: 'auto', marginTop: 2 }}
-          />
-          <span>
-            接收<b>所有群</b>的 @（不选群时用这个）——同一条 @ 会同时进入所有开着的 profile。
-          </span>
-        </label>
+        {repositoryProvider === 'gitea' && giteaCapability && !giteaCapability.supported ? (
+          <div className="banner warn" style={{ marginTop: 10 }}>
+            {giteaCapability.detail}
+          </div>
+        ) : null}
+        {repositoryProvider === 'gitea' &&
+        giteaCapability?.supported &&
+        repositoryHasSubpath &&
+        !giteaCapability.subpathSupported ? (
+          <div className="banner warn" style={{ marginTop: 10 }}>
+            {giteaCapability.detail}
+          </div>
+        ) : null}
         <div className="row" style={{ marginTop: 14 }}>
-          <button type="button" className="primary" disabled={busyBtn === 'fs'} onClick={saveFeishu}>
-            {busyBtn === 'fs' ? '处理中…' : '保存飞书配置'}
+          <button
+            type="button"
+            className="primary"
+            disabled={
+              busyBtn === 'repository' ||
+              (repositoryProvider === 'gitea' &&
+                (!giteaCapability?.supported || (repositoryHasSubpath && !giteaCapability.subpathSupported)))
+            }
+            onClick={saveRepository}
+          >
+            {busyBtn === 'repository' ? '处理中…' : '保存并重启'}
           </button>
         </div>
       </div>
 
       <div className="card">
-        <h2>钉钉来源（可选）</h2>
+        <h2>消息来源（可选）</h2>
+        <div className="tabs">
+          {PROFILE_SOURCE_STRATEGIES.map((s) => {
+            const id = s.descriptor.id
+            const enabled = sourceStates[id]?.enabled ?? false
+            return (
+              <button
+                key={id}
+                type="button"
+                className={sourceTab === id ? 'active' : ''}
+                onClick={() => setSourceTab(id)}
+              >
+                {s.descriptor.label}
+                <span className={`tag ${enabled ? 'ok' : ''}`} style={{ marginLeft: 6 }}>
+                  {enabled ? '已开启' : '未开启'}
+                </span>
+              </button>
+            )
+          })}
+        </div>
+
         <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 13, marginBottom: 12 }}>
           <input
             type="checkbox"
-            checked={dingtalkOn}
-            onChange={(e) => setDingtalkOn(e.target.checked)}
+            checked={activeSourceState.enabled}
+            onChange={(e) => patchActiveSource({ enabled: e.target.checked })}
             style={{ width: 'auto' }}
           />
-          启用钉钉来源
+          启用{activeStrategy.descriptor.label}来源
           <span className="muted" style={{ fontSize: 11.5 }}>
-            会在 machine 覆盖层加上 dsh-superagent-dingtalk 行（Stream 长连接模式）
+            {activeStrategy.overlayHint}
           </span>
         </label>
-        <div className="form-grid">
-          <div className="field">
-            <label>群 openConversationId（可选）</label>
-            <input
-              value={dtChatId}
-              onChange={(e) => setDtChatId(e.target.value)}
-              placeholder="cidxxxxxxxxxxxxxxxx=="
-            />
+
+        {!activeSourceState.enabled ? (
+          <div className="hint" style={{ marginBottom: 10 }}>
+            当前未勾选「启用{activeStrategy.descriptor.label}
+            来源」；勾选后才可配置并保存生效（未勾选时点保存会关闭该来源）。
           </div>
-          <div className="field">
-            <label>群名称（可选）</label>
-            <input
-              value={dtChatName}
-              onChange={(e) => setDtChatName(e.target.value)}
-              placeholder="项目研发群"
-            />
-          </div>
-          <div className="field">
-            <label>指定群接收方式</label>
-            <Dropdown
-              value={dtListen}
-              options={[
-                { value: 'mentions', label: '仅 @' },
-                { value: 'all', label: '全部消息' },
-              ]}
-              onChange={setDtListen}
-            />
-          </div>
-        </div>
-        <div className="hint" style={{ marginTop: 8 }}>
-          钉钉应用的 Client ID / Secret 在左侧「机器人身份」页全局配置一次即可。
-        </div>
-        <label
+        ) : null}
+
+        <fieldset
+          disabled={!activeSourceState.enabled}
           style={{
-            display: 'flex',
-            gap: 8,
-            alignItems: 'center',
-            fontSize: 12.5,
-            marginTop: 12,
-            color: 'var(--dsw-alias-label-secondary)',
+            border: 0,
+            padding: 0,
+            margin: 0,
+            minWidth: 0,
+            opacity: activeSourceState.enabled ? 1 : 0.55,
           }}
         >
-          <input
-            type="checkbox"
-            checked={dtDirectMessages}
-            onChange={(e) => setDtDirectMessages(e.target.checked)}
-            style={{ width: 'auto' }}
-          />
-          <span>接收机器人私聊消息</span>
-        </label>
-        <label
-          style={{
-            display: 'flex',
-            gap: 8,
-            alignItems: 'flex-start',
-            fontSize: 12.5,
-            marginTop: 8,
-            color: 'var(--dsw-alias-label-secondary)',
-          }}
-        >
-          <input
-            type="checkbox"
-            checked={dtAllGroups}
-            onChange={(e) => setDtAllGroups(e.target.checked)}
-            style={{ width: 'auto', marginTop: 2 }}
-          />
-          <span>
-            接收<b>所有群</b>的 @（不填群 ID 时用这个）——同一条 @ 会同时进入所有开着的 profile。
-          </span>
-        </label>
+          <div className="form-2col">
+            {activeStrategy.descriptor.id === 'feishu' || activeStrategy.descriptor.id === 'dingtalk' ? (
+              <div className="field">
+                <label>{activeStrategy.descriptor.label}机器人身份</label>
+                <select
+                  value={activeSourceState.identityRef || 'default'}
+                  onChange={(e) => {
+                    const nextRef = e.target.value
+                    patchActiveSource({ identityRef: nextRef })
+                    const id = activeStrategy.descriptor.id
+                    if (activeStrategy.supportsChatPicker && activeStrategy.fetchChats) {
+                      setChatsBySource((prev) => ({ ...prev, [id]: null }))
+                      loadChatsFor(id, activeStrategy.fetchChats, nextRef)
+                    }
+                  }}
+                >
+                  {activeStrategy.descriptor.id === 'feishu' ? (
+                    (identities?.feishuList?.length ?? 0) > 0 ? (
+                      (identities?.feishuList ?? []).map((item) => (
+                        <option key={item.id} value={item.id}>
+                          {item.label}
+                          {item.appId ? ` (${item.appId})` : ' [未配置]'}
+                        </option>
+                      ))
+                    ) : (
+                      <option value={activeSourceState.identityRef || 'default'}>
+                        {activeSourceState.identityRef && activeSourceState.identityRef !== 'default'
+                          ? activeSourceState.identityRef
+                          : '默认飞书机器人'}
+                      </option>
+                    )
+                  ) : (identities?.dingtalkList?.length ?? 0) > 0 ? (
+                    (identities?.dingtalkList ?? []).map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {item.label}
+                        {item.clientId ? ` (${item.clientId})` : ''}
+                      </option>
+                    ))
+                  ) : (
+                    <option value={activeSourceState.identityRef || 'default'}>
+                      {activeSourceState.identityRef && activeSourceState.identityRef !== 'default'
+                        ? activeSourceState.identityRef
+                        : '默认钉钉机器人'}
+                    </option>
+                  )}
+                </select>
+              </div>
+            ) : null}
+            <div className="field">
+              <label>接收方式</label>
+              <Dropdown
+                value={activeSourceState.listen}
+                options={[
+                  { value: 'mentions', label: '仅 @' },
+                  { value: 'all', label: '全部消息' },
+                ]}
+                onChange={(v) => patchActiveSource({ listen: v })}
+              />
+            </div>
+            <div className="field">
+              <label>{activeStrategy.chatIdLabel}</label>
+              {activeStrategy.supportsChatPicker ? (
+                <div className="row" style={{ gap: 6 }}>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    {renderChatControl(
+                      activeStrategy.descriptor.id,
+                      activeStrategy.chatEmptyHint,
+                      activeSourceState.chatId,
+                      (v) => patchActiveSource({ chatId: v }),
+                      false,
+                    )}
+                  </div>
+                  {activeStrategy.discoverChat ? (
+                    <button
+                      type="button"
+                      className="sm"
+                      disabled={busyBtn === `discover:${activeStrategy.descriptor.id}`}
+                      title="临时监听 45 秒，在钉钉群里 @机器人 即可自动获取群（不触发工单）"
+                      onClick={async () => {
+                        const id = activeStrategy.descriptor.id
+                        setBusyBtn(`discover:${id}`)
+                        onToast('请在钉钉目标群里 @机器人 发一条消息（最多等待 45 秒）…')
+                        try {
+                          const res = await activeStrategy.discoverChat!(
+                            activeSourceState.identityRef || 'default',
+                          )
+                          if (res.ok && res.chat) {
+                            patchActiveSource({
+                              chatId: res.chat.chatId,
+                              ...(activeSourceState.chatName.trim() ? {} : { chatName: res.chat.name }),
+                            })
+                            if (activeStrategy.fetchChats) {
+                              await loadChatsFor(
+                                id,
+                                activeStrategy.fetchChats,
+                                activeSourceState.identityRef || 'default',
+                              )
+                            }
+                            if (activeStrategy.fetchAllowedUsers) {
+                              await loadAllowedFor(id, activeStrategy.fetchAllowedUsers)
+                            }
+                            if (res.user?.id) {
+                              setSelectedAllowedBySource((prev) => {
+                                const cur = prev[id] ?? []
+                                return cur.includes(res.user!.id)
+                                  ? prev
+                                  : { ...prev, [id]: [...cur, res.user!.id] }
+                              })
+                            }
+                            onToast(
+                              res.user
+                                ? `已捕获群「${res.chat.name}」及成员「${res.user.name}」，请记得点下方保存`
+                                : `已捕获群「${res.chat.name}」，请记得点下方保存`,
+                            )
+                          } else {
+                            onToast(res.error || '未收到群 @ 消息', true)
+                          }
+                        } catch (error: any) {
+                          onToast(error.message, true)
+                        } finally {
+                          setBusyBtn(null)
+                        }
+                      }}
+                    >
+                      {busyBtn === `discover:${activeStrategy.descriptor.id}` ? '监听中…' : '监听 @'}
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    title="刷新群列表"
+                    onClick={async () => {
+                      const id = activeStrategy.descriptor.id
+                      setChatsBySource((prev) => ({ ...prev, [id]: null }))
+                      setChatErrBySource((prev) => ({ ...prev, [id]: null }))
+                      if (activeStrategy.fetchChats) {
+                        await loadChatsFor(
+                          id,
+                          activeStrategy.fetchChats,
+                          activeSourceState.identityRef || 'default',
+                        )
+                      }
+                    }}
+                  >
+                    ↻
+                  </button>
+                </div>
+              ) : (
+                <input
+                  value={activeSourceState.chatId}
+                  onChange={(e) => patchActiveSource({ chatId: e.target.value })}
+                  placeholder={activeStrategy.chatIdPlaceholder}
+                />
+              )}
+            </div>
+            <div className="field">
+              <label>群名称（可选）</label>
+              <input
+                value={activeSourceState.chatName}
+                onChange={(e) => patchActiveSource({ chatName: e.target.value })}
+                placeholder="项目研发群"
+              />
+            </div>
+            {activeSourceState.chats.length ? (
+              <div className="field span-2">
+                <label>已选群</label>
+                <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>
+                  {activeSourceState.chats.map((chat) => (
+                    <span className="tag" key={chat.chatId}>
+                      <span title={chat.name || chat.chatId}>{chat.name || chat.chatId}</span>
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        title={`移除 ${chat.name || chat.chatId}`}
+                        aria-label={`移除 ${chat.name || chat.chatId}`}
+                        onClick={() => {
+                          const chats = activeSourceState.chats.filter((item) => item.chatId !== chat.chatId)
+                          const active = chats[0]
+                          patchActiveSource({
+                            chats,
+                            chatId: active?.chatId ?? '',
+                            chatName: active?.name ?? '',
+                            listen: active?.listen ?? 'mentions',
+                          })
+                        }}
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+            {activeStrategy.supportsSyncChat ? (
+              <div className="field span-2">
+                <label>名单从群同步（可选）</label>
+                {renderChatControl(
+                  activeStrategy.descriptor.id,
+                  activeStrategy.chatEmptyHint,
+                  activeSourceState.syncChat,
+                  (v) => patchActiveSource({ syncChat: v }),
+                  true,
+                )}
+                <div className="hint">设了就用该群成员作为“能发起工作的账号”，不用再手填名单。</div>
+              </div>
+            ) : null}
+          </div>
+
+          {activeStrategy.credentialHint ? (
+            <div className="hint" style={{ marginTop: 8 }}>
+              {activeStrategy.credentialHint}
+            </div>
+          ) : null}
+
+          {activeStrategy.supportsAllowedPicker ? (
+            <div style={{ marginTop: 16, paddingTop: 14, borderTop: '1px solid var(--dsw-alias-border-l2)' }}>
+              <div className="row" style={{ marginBottom: 8, justifyContent: 'space-between' }}>
+                <span style={{ fontSize: 12.5, fontWeight: 500 }}>
+                  允许发起工作的成员（通过监听 @ 自动收集，可选）
+                </span>
+                <span className="spacer" />
+                <button
+                  type="button"
+                  className="sm"
+                  disabled={busyBtn === `allowed:${activeStrategy.descriptor.id}`}
+                  onClick={async () => {
+                    const id = activeStrategy.descriptor.id
+                    const selectedIds = selectedAllowedBySource[id] ?? []
+                    const known = allowedUsersBySource[id] ?? []
+                    const payload = selectedIds.map((uid) => {
+                      const found = known.find((u) => u.id === uid)
+                      return found ? { id: found.id, name: found.name } : { id: uid }
+                    })
+                    setBusyBtn(`allowed:${id}`)
+                    try {
+                      await client.saveSourceAllowed(profile.name, id, payload, policyRevision)
+                      onToast(`已保存 ${payload.length} 位允许成员`)
+                      await loadData()
+                    } catch (error: any) {
+                      onToast(error.message, true)
+                    } finally {
+                      setBusyBtn(null)
+                    }
+                  }}
+                >
+                  {busyBtn === `allowed:${activeStrategy.descriptor.id}` ? '保存中…' : '保存允许名单'}
+                </button>
+              </div>
+              {(allowedUsersBySource[activeStrategy.descriptor.id] ?? []).length ? (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px 14px' }}>
+                  {(allowedUsersBySource[activeStrategy.descriptor.id] ?? []).map((u) => {
+                    const id = activeStrategy.descriptor.id
+                    const checked = (selectedAllowedBySource[id] ?? []).includes(u.id)
+                    return (
+                      <label
+                        key={u.id}
+                        style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 12.5 }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          style={{ width: 'auto' }}
+                          onChange={(e) => {
+                            setSelectedAllowedBySource((prev) => {
+                              const cur = prev[id] ?? []
+                              const next = e.target.checked
+                                ? [...new Set([...cur, u.id])]
+                                : cur.filter((x) => x !== u.id)
+                              return { ...prev, [id]: next }
+                            })
+                          }}
+                        />
+                        <span>{u.name}</span>
+                        <span className="muted mono" style={{ fontSize: 11 }}>
+                          {u.id.slice(0, 12)}
+                        </span>
+                      </label>
+                    )
+                  })}
+                </div>
+              ) : (
+                <div className="hint">
+                  暂无已记录成员；点上方「监听 @」并在群里 @机器人 后会自动收集发消息人。不填时群里 @
+                  机器人均可直接触发。
+                </div>
+              )}
+            </div>
+          ) : null}
+
+          {activeStrategy.supportsDirectMessages ? (
+            <label
+              style={{
+                display: 'flex',
+                gap: 8,
+                alignItems: 'center',
+                fontSize: 12.5,
+                marginTop: 12,
+                color: 'var(--dsw-alias-label-secondary)',
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={activeSourceState.directMessages}
+                onChange={(e) => patchActiveSource({ directMessages: e.target.checked })}
+                style={{ width: 'auto' }}
+              />
+              <span>接收机器人私聊消息</span>
+            </label>
+          ) : null}
+
+          <label
+            style={{
+              display: 'flex',
+              gap: 8,
+              alignItems: 'flex-start',
+              fontSize: 12.5,
+              marginTop: activeStrategy.supportsDirectMessages ? 8 : 12,
+              color: 'var(--dsw-alias-label-secondary)',
+            }}
+          >
+            <input
+              type="checkbox"
+              checked={activeSourceState.allGroups}
+              onChange={(e) => patchActiveSource({ allGroups: e.target.checked })}
+              style={{ width: 'auto', marginTop: 2 }}
+            />
+            <span>{activeStrategy.allGroupsHint}</span>
+          </label>
+        </fieldset>
+
         <div className="row" style={{ marginTop: 14 }}>
-          <button type="button" className="primary" disabled={busyBtn === 'dt'} onClick={saveDingtalk}>
-            {busyBtn === 'dt' ? '处理中…' : '保存钉钉配置'}
+          <button
+            type="button"
+            className="primary"
+            disabled={busyBtn === `src:${activeStrategy.descriptor.id}`}
+            onClick={saveActiveSource}
+          >
+            {busyBtn === `src:${activeStrategy.descriptor.id}`
+              ? '处理中…'
+              : `保存${activeStrategy.descriptor.label}配置`}
           </button>
         </div>
       </div>
+
+      <ProfileReleaseWorkflow
+        key={profile.name}
+        profileName={profile.name}
+        developmentBranch={profile.repository?.branch || profile.branch}
+        refreshKey={releaseRefreshKey}
+        onToast={onToast}
+      />
 
       <ProfileEnvironmentSettings
         key={`environment:${profile.name}`}
@@ -596,7 +1088,7 @@ export function ProfileConfigPage({
         onReload={onReload}
         onSetBusy={onSetBusy}
         onMarkPendingRestart={onMarkPendingRestart}
-        onTemplateApplied={() => void loadData()}
+        onTemplateApplied={() => setReleaseRefreshKey((value) => value + 1)}
       />
 
       <div className="card">
@@ -686,6 +1178,15 @@ export function ProfileConfigPage({
               <span className="muted" style={{ fontSize: 11.5 }}>
                 已选 <b>{syncPicker.all ? providers.length : syncPicker.selected.size}</b> 个
               </span>
+              <button
+                type="button"
+                className="icon-btn"
+                title="关闭"
+                aria-label="关闭"
+                onClick={() => setSyncPicker(null)}
+              >
+                ✕
+              </button>
             </div>
             <div className="modal-body">
               <label className={`plugin-row${syncPicker.all ? ' picked' : ''}`}>
@@ -745,7 +1246,7 @@ export function ProfileConfigPage({
           <dl className="kv">
             {states.map((s) => (
               <div key={s.id} style={{ display: 'contents' }}>
-                <dt>{s.id}</dt>
+                <dt>{s.id === 'github' ? repositoryProvider : s.id}</dt>
                 <dd>{s.state ?? '—'}</dd>
               </div>
             ))}

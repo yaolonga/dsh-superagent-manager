@@ -1,23 +1,17 @@
-import { routeResourceLibraries } from './routes/resource-libraries.js'
-import { routeProfileResources } from './routes/profile-resources.js'
-import { routeManagerUpdates } from './routes/manager-updates.js'
-import { configureManagerUpdateGuard, managerUpdateInProgress } from './services/updates/manager/service.js'
-import { readManagerContext } from './services/updates/manager/context.js'
 import { timingSafeEqual } from 'node:crypto'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { type IncomingMessage, type ServerResponse, createServer } from 'node:http'
 import { networkInterfaces } from 'node:os'
 import { dirname, extname, join, posix, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { formatServerAddress, localServerUrl } from '../shared/server-address.js'
 import { listDir, readOverlay, readProfilePackage, readProject } from './infra/dsh-client.js'
-import { parsePanelRoute, proxyPanelHttp, proxyPanelUpgrade } from './infra/panel-proxy.js'
 import {
   HOST,
   LOGS,
   PATHS,
   PORT,
   PROFILES,
-  PROJECTS,
   RUNTIME,
   TOKEN,
   getPanelProxyEnabled,
@@ -29,7 +23,15 @@ import {
   setPanelProxyEnabled,
   testProxyConnection,
 } from './infra/exec.js'
-import { rtReadText, rtStat, rtWriteText } from './infra/runtime.js'
+import { parsePanelRoute, proxyPanelHttp, proxyPanelUpgrade } from './infra/panel-proxy.js'
+import { rtReadText, rtStat } from './infra/runtime.js'
+import { routeLocalAgents } from './routes/local-agents.js'
+import { ExecutionHub, routeExecutionHub } from './services/execution-hub/hub.js'
+import { syncLocalAgentsFromProviders } from './services/local-agents/index.js'
+import { routeManagerUpdates } from './routes/manager-updates.js'
+import { routeProfileResources } from './routes/profile-resources.js'
+import { routeResourceLibraries } from './routes/resource-libraries.js'
+import { latestBootstrapJob, readBootstrapJob, startBootstrapJob } from './services/bootstrap.js'
 import {
   DEFAULT_MARKET_INDEX,
   catalogPath,
@@ -50,25 +52,26 @@ import {
   validateSpec,
 } from './services/catalog.js'
 import { runChecks, runProfileChecks } from './services/checks.js'
-import { latestBootstrapJob, readBootstrapJob, startBootstrapJob } from './services/bootstrap.js'
-import {
-  applySuperagentSourceUpdate,
-  applySuperagentUpdate,
-  checkUpdates,
-  rollbackSuperagent,
-  saveUpdateConfig,
-  isSuperagentUpdateRunning,
-} from './services/updates.js'
 import {
   cancelGithubDeviceFlow,
   checkGithubRepo,
+  checkRepositoryAccess,
+  deleteDingtalkIdentity,
+  deleteFeishuIdentity,
+  deleteGithubIdentity,
+  discoverDingtalkChat,
   feishuDeviceStatus,
   githubDeviceStatus,
   identity,
+  identitySummary,
+  listDingtalkChats,
+  listDingtalkUsers,
   listFeishuChats,
+  probeDingtalk,
   probeFeishu,
   saveDingtalkApp,
   saveFeishuApp,
+  saveGiteaIdentity,
   saveGithubToken,
   startFeishuDeviceFlow,
   startGithubDeviceFlow,
@@ -76,10 +79,23 @@ import {
   hasPendingDeviceLogin,
 } from './services/identity.js'
 import {
+  batchDeleteMcps,
+  deleteMcp,
+  getMcp,
+  getProfileMcpsState,
+  importMcpsJson,
+  listMcps,
+  saveMcp,
+  testMcpConnection,
+} from './services/mcps.js'
+import {
+  applyWorkflowTemplateToProfile,
   createProfile,
   detail,
   fetchProviderModels,
+  listAffectedRunningProfiles,
   overview,
+  getProfileSharedEnvState,
   platformInfo,
   profileSource,
   pruneArchive,
@@ -87,23 +103,55 @@ import {
   readCreateJob,
   refreshProfileProviders,
   removeProfile,
+  repositoryMigrationPreview,
   restartIdleProfiles,
   restoreRunningProfiles,
   saveFeishuSyncChat,
   saveProfileAlias,
+  saveProfileMcpsConfig,
   saveProfileModel,
   saveProfileProviders,
+  saveProfileSharedEnv,
+  saveProfileSkillsConfig,
+  saveSourceAllowed,
   serviceAction,
-  setDingtalkRow,
-  setFeishuRow,
   sourceConflicts,
   startCreateProfile,
   syncPlugins,
   uploadPlugin,
-  waitReady,
   hasRunningProfileCreation,
   writeDefaultModel,
 } from './services/profile.js'
+import { saveProfileSource } from './services/profile/source-save.js'
+import { detectRepositoryCapabilities } from './services/repositories/capabilities.js'
+import { describeServerSettings, readServerSettings, saveServerSettings } from './services/server-settings.js'
+import { ReleaseWorkflowConflict, getProfileReleaseWorkflow, saveProfileReleaseWorkflow } from './services/release/service.js'
+import {
+  batchDeleteSkills,
+  checkSkillConflicts,
+  createSkillDir,
+  createSkillScaffold,
+  createSkillWithFiles,
+  deleteSkill,
+  deleteSkillEntry,
+  getProfileSkillsState,
+  getSkillDetail,
+  importSkillArchive,
+  listSkills,
+  readSkillFile,
+  saveSkillFile,
+} from './services/skills.js'
+import { batchDeleteTemplates, deleteTemplate, listTemplates, saveTemplate } from './services/templates.js'
+import {
+  applySuperagentSourceUpdate,
+  applySuperagentUpdate,
+  checkUpdates,
+  isSuperagentUpdateRunning,
+  rollbackSuperagent,
+  saveUpdateConfig,
+} from './services/updates.js'
+import { managerCommand, readManagerContext } from './services/updates/manager/context.js'
+import { configureManagerUpdateGuard, managerUpdateInProgress } from './services/updates/manager/service.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 // In built layout: dist/server/index.mjs -> ../web ; in deployed <root>/web/server/index.mjs -> ../public
@@ -203,9 +251,7 @@ function serveStatic(pathname: string, res: ServerResponse): boolean {
 }
 
 function renderLoginPage(invalidToken: boolean): string {
-  const errHtml = invalidToken
-    ? '<div class="err">Token 不正确，请检查后重试。</div>'
-    : ''
+  const errHtml = invalidToken ? '<div class="err">Token 不正确，请检查后重试。</div>' : ''
   const tokenPath = PATHS.tokenFile.replace(/&/g, '&amp;').replace(/</g, '&lt;')
   return `<!doctype html>
 <html lang="zh-CN">
@@ -270,7 +316,11 @@ const server = createServer(async (req, res) => {
   try {
     if (url.pathname === '/') {
       const provided = url.searchParams.get('token')
-      if (provided && Buffer.byteLength(provided) === TOKEN_BUF.length && timingSafeEqual(Buffer.from(provided), TOKEN_BUF)) {
+      if (
+        provided &&
+        Buffer.byteLength(provided) === TOKEN_BUF.length &&
+        timingSafeEqual(Buffer.from(provided), TOKEN_BUF)
+      ) {
         res.writeHead(303, {
           location: '/',
           'set-cookie': `pm-token=${TOKEN}; Path=/; HttpOnly; SameSite=Strict`,
@@ -334,6 +384,11 @@ const server = createServer(async (req, res) => {
       return
     }
 
+    // Hub discovery is authenticated by its controller-role bearer token, not Manager UI credentials.
+    if (url.pathname === '/api/execution-hub/nodes' && req.method === 'GET') {
+      if (await routeExecutionHub(req, res, url, executionHub, { json, readBody })) return
+    }
+
     if (!authed(req)) {
       json(res, 401, { error: 'unauthorized' })
       return
@@ -349,10 +404,23 @@ const server = createServer(async (req, res) => {
       ownsMutation = true
     }
     if (await routeManagerUpdates(req, res, url, { json, readBody })) return
+    if (await routeExecutionHub(req, res, url, executionHub, { json, readBody })) return
+    if (await routeLocalAgents(req, res, url, { json, readBody })) return
 
     /* ---------- System & Overview ---------- */
     if (req.method === 'GET' && url.pathname === '/api/overview') {
       json(res, 200, await overview(requestHostname(req)))
+      return
+    }
+    if (url.pathname === '/api/server-settings' && (req.method === 'GET' || req.method === 'PUT')) {
+      const context = readManagerContext({ runtimeRoot: RUNTIME })
+      const startCommand = managerCommand(context, undefined, { useSavedListener: true })
+      const settings = req.method === 'PUT'
+        ? saveServerSettings(PATHS.configDir, await readBody(req))
+        : readServerSettings(PATHS.configDir)
+      json(res, 200, describeServerSettings(
+        { host: HOST, port: PORT }, settings, startCommand, process.env.DSH_SAM_LISTEN_OVERRIDES,
+      ))
       return
     }
     if (req.method === 'POST' && url.pathname === '/api/panel-proxy') {
@@ -439,18 +507,38 @@ const server = createServer(async (req, res) => {
       json(res, 200, await identity({ fresh: url.searchParams.get('fresh') === '1' }))
       return
     }
+    if (req.method === 'GET' && url.pathname === '/api/identity/summary') {
+      json(res, 200, identitySummary())
+      return
+    }
     if (req.method === 'POST' && url.pathname === '/api/identity/github') {
       const input = await readBody(req)
-      json(res, 200, await saveGithubToken(input.token))
+      json(res, 200, await saveGithubToken(input.token, input.identityRef, input.label))
+      return
+    }
+    if (req.method === 'DELETE' && url.pathname === '/api/identity/github') {
+      const id = url.searchParams.get('id') || ''
+      json(res, 200, await deleteGithubIdentity(id))
       return
     }
     if (req.method === 'POST' && url.pathname === '/api/github/check-repo') {
       const input = await readBody(req)
-      json(res, 200, await checkGithubRepo(input.repo))
+      json(res, 200, await checkGithubRepo(input.repo, input.identityRef))
+      return
+    }
+    if (req.method === 'POST' && url.pathname === '/api/repository/check') {
+      const input = await readBody(req)
+      json(res, 200, await checkRepositoryAccess(input))
+      return
+    }
+    if (req.method === 'POST' && url.pathname === '/api/identity/gitea') {
+      const input = await readBody(req)
+      json(res, 200, await saveGiteaIdentity(input))
       return
     }
     if (req.method === 'POST' && url.pathname === '/api/identity/github/device') {
-      json(res, 200, await startGithubDeviceFlow())
+      const input = await readBody(req).catch(() => ({}))
+      json(res, 200, await startGithubDeviceFlow(input.identityRef, input.label))
       return
     }
     const ghDevice = /^\/api\/identity\/github\/device\/([a-f0-9]+)$/.exec(url.pathname)
@@ -464,16 +552,35 @@ const server = createServer(async (req, res) => {
     }
     if (req.method === 'POST' && url.pathname === '/api/identity/feishu') {
       const input = await readBody(req)
-      json(res, 200, await saveFeishuApp(input.appId, input.appSecret, input.brand))
+      json(
+        res,
+        200,
+        await saveFeishuApp(input.appId, input.appSecret, input.brand, input.identityRef, input.label),
+      )
+      return
+    }
+    if (req.method === 'DELETE' && url.pathname === '/api/identity/feishu') {
+      const id = url.searchParams.get('id') || ''
+      json(res, 200, await deleteFeishuIdentity(id))
       return
     }
     if (req.method === 'POST' && url.pathname === '/api/identity/dingtalk') {
       const input = await readBody(req)
-      json(res, 200, await saveDingtalkApp(input.clientId, input.clientSecret))
+      json(
+        res,
+        200,
+        await saveDingtalkApp(input.clientId, input.clientSecret, input.identityRef, input.label),
+      )
+      return
+    }
+    if (req.method === 'DELETE' && url.pathname === '/api/identity/dingtalk') {
+      const id = url.searchParams.get('id') || ''
+      json(res, 200, await deleteDingtalkIdentity(id))
       return
     }
     if (req.method === 'POST' && url.pathname === '/api/identity/feishu/device') {
-      json(res, 200, await startFeishuDeviceFlow())
+      const input = await readBody(req).catch(() => ({}))
+      json(res, 200, await startFeishuDeviceFlow(input.identityRef, input.label))
       return
     }
     const fsDevice = /^\/api\/identity\/feishu\/device\/([a-f0-9]+)$/.exec(url.pathname)
@@ -486,11 +593,28 @@ const server = createServer(async (req, res) => {
       return
     }
     if (req.method === 'GET' && url.pathname === '/api/feishu/probe') {
-      json(res, 200, await probeFeishu())
+      json(res, 200, await probeFeishu(url.searchParams.get('id')))
+      return
+    }
+    if (req.method === 'GET' && url.pathname === '/api/dingtalk/probe') {
+      json(res, 200, await probeDingtalk(url.searchParams.get('id')))
       return
     }
     if (req.method === 'GET' && url.pathname === '/api/feishu/chats') {
-      json(res, 200, await listFeishuChats())
+      json(res, 200, await listFeishuChats(url.searchParams.get('id')))
+      return
+    }
+    if (req.method === 'GET' && url.pathname === '/api/dingtalk/chats') {
+      json(res, 200, await listDingtalkChats())
+      return
+    }
+    if (req.method === 'GET' && url.pathname === '/api/dingtalk/users') {
+      json(res, 200, await listDingtalkUsers())
+      return
+    }
+    if (req.method === 'POST' && url.pathname === '/api/dingtalk/discover') {
+      const input = await readBody(req).catch(() => ({}))
+      json(res, 200, await discoverDingtalkChat(45_000, input.identityRef))
       return
     }
 
@@ -590,9 +714,144 @@ const server = createServer(async (req, res) => {
       json(res, 200, { market: setMarketIndexes(RUNTIME, Array.isArray(input.indexes) ? input.indexes : []) })
       return
     }
-    const resourceContext = { req, res, url, readBody, readRawBody, json, assertProfileName }
-    if (await routeResourceLibraries(resourceContext)) return
 
+    /* ---------- Unified Skills Library & Workflow Templates ---------- */
+    if (req.method === 'GET' && url.pathname === '/api/skills') {
+      json(res, 200, { skills: listSkills() })
+      return
+    }
+    if (req.method === 'POST' && url.pathname === '/api/skills/scaffold') {
+      const input = await readBody(req)
+      json(res, 200, { skill: createSkillScaffold(input) })
+      return
+    }
+    if (req.method === 'POST' && url.pathname === '/api/skills/create') {
+      const input = await readBody(req)
+      json(res, 200, { skill: createSkillWithFiles(input) })
+      return
+    }
+    if (req.method === 'POST' && url.pathname === '/api/skills/batch-delete') {
+      const input = await readBody(req)
+      json(res, 200, await batchDeleteSkills(Array.isArray(input.ids) ? input.ids.map(String) : []))
+      return
+    }
+    if (req.method === 'POST' && url.pathname === '/api/skills/upload') {
+      const buffer = await readRawBody(req)
+      const filename = url.searchParams.get('filename') ?? 'skill.zip'
+      const conflictPolicy = (url.searchParams.get('conflictPolicy') || 'error') as
+        | 'error'
+        | 'overwrite'
+        | 'rename'
+      const newId = url.searchParams.get('newId') || undefined
+      json(res, 200, await importSkillArchive(buffer, filename, { conflictPolicy, newId }))
+      return
+    }
+    if (req.method === 'POST' && url.pathname === '/api/skills/check-conflicts') {
+      const input = await readBody(req)
+      json(res, 200, {
+        conflicts: checkSkillConflicts(
+          input.profileName ? assertProfileName(String(input.profileName)) : null,
+          Array.isArray(input.skills) ? input.skills.map(String) : [],
+          input.cloneDir ? String(input.cloneDir) : null,
+        ),
+      })
+      return
+    }
+    const skillMkdirMatch = /^\/api\/skills\/([^/]+)\/mkdir$/.exec(url.pathname)
+    if (skillMkdirMatch && req.method === 'POST') {
+      const skillId = decodeURIComponent(skillMkdirMatch[1])
+      const input = await readBody(req)
+      json(res, 200, createSkillDir(skillId, String(input.path ?? '')))
+      return
+    }
+    const skillFileMatch = /^\/api\/skills\/([^/]+)\/file$/.exec(url.pathname)
+    if (skillFileMatch) {
+      const skillId = decodeURIComponent(skillFileMatch[1])
+      if (req.method === 'GET') {
+        json(res, 200, readSkillFile(skillId, url.searchParams.get('path') ?? ''))
+        return
+      }
+      if (req.method === 'PUT' || req.method === 'POST') {
+        const input = await readBody(req)
+        json(res, 200, saveSkillFile(skillId, String(input.path ?? ''), String(input.content ?? '')))
+        return
+      }
+      if (req.method === 'DELETE') {
+        json(res, 200, await deleteSkillEntry(skillId, url.searchParams.get('path') ?? ''))
+        return
+      }
+    }
+    const skillItemMatch = /^\/api\/skills\/([^/]+)$/.exec(url.pathname)
+    if (skillItemMatch) {
+      const skillId = decodeURIComponent(skillItemMatch[1])
+      if (req.method === 'GET') {
+        json(res, 200, { skill: getSkillDetail(skillId) })
+        return
+      }
+      if (req.method === 'DELETE') {
+        json(res, 200, await deleteSkill(skillId))
+        return
+      }
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/mcps') {
+      json(res, 200, { mcps: listMcps() })
+      return
+    }
+    if (req.method === 'POST' && url.pathname === '/api/mcps/save') {
+      const input = await readBody(req)
+      json(res, 200, await saveMcp(input))
+      return
+    }
+    if (req.method === 'POST' && url.pathname === '/api/mcps/import') {
+      const input = await readBody(req)
+      json(res, 200, await importMcpsJson(input.raw ?? input))
+      return
+    }
+    if (req.method === 'POST' && url.pathname === '/api/mcps/batch-delete') {
+      const input = await readBody(req)
+      json(res, 200, await batchDeleteMcps(Array.isArray(input.ids) ? input.ids.map(String) : []))
+      return
+    }
+    if (req.method === 'POST' && url.pathname === '/api/mcps/test') {
+      const input = await readBody(req)
+      json(res, 200, await testMcpConnection(input))
+      return
+    }
+    const mcpItemMatch = /^\/api\/mcps\/([^/]+)$/.exec(url.pathname)
+    if (mcpItemMatch) {
+      const mcpId = decodeURIComponent(mcpItemMatch[1])
+      if (req.method === 'GET') {
+        json(res, 200, { mcp: getMcp(mcpId) })
+        return
+      }
+      if (req.method === 'DELETE') {
+        json(res, 200, await deleteMcp(mcpId))
+        return
+      }
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/templates') {
+      json(res, 200, { templates: listTemplates() })
+      return
+    }
+    if (req.method === 'POST' && url.pathname === '/api/templates') {
+      const input = await readBody(req)
+      const knownSkillIds = listSkills().map((s) => s.id)
+      const knownMcpIds = listMcps().map((m) => m.id)
+      json(res, 200, { template: saveTemplate(input, { knownSkillIds, knownMcpIds }) })
+      return
+    }
+    if (req.method === 'POST' && url.pathname === '/api/templates/batch-delete') {
+      const input = await readBody(req)
+      json(res, 200, batchDeleteTemplates(Array.isArray(input.ids) ? input.ids.map(String) : []))
+      return
+    }
+    const templateItemMatch = /^\/api\/templates\/([^/]+)$/.exec(url.pathname)
+    if (templateItemMatch && req.method === 'DELETE') {
+      json(res, 200, deleteTemplate(decodeURIComponent(templateItemMatch[1])))
+      return
+    }
     if (req.method === 'POST' && url.pathname === '/api/provider') {
       const input = await readBody(req)
       const provider = { ...(input.provider ?? {}) }
@@ -605,18 +864,33 @@ const server = createServer(async (req, res) => {
       if (input.key && provider.apiKeyEnv) setProviderKey(RUNTIME, provider.apiKeyEnv, String(input.key))
       const providers = saveProvider(RUNTIME, provider)
       refreshProfileProviders()
-      const restarted =
-        input.restart === false ? { restarted: [], skipped: [] } : await restartIdleProfiles()
-      json(res, 200, { providers, ...restarted })
+      const agentSync = await syncLocalAgentsFromProviders().catch(() => ({ changed: false }))
+      const autoRestart = input.restart === true
+      const restarted = autoRestart ? await restartIdleProfiles() : { restarted: [], skipped: [] }
+      const pendingRestartProfiles = autoRestart
+        ? []
+        : listAffectedRunningProfiles({
+            affected: provider.name ? [String(provider.name)] : undefined,
+            includeAllRunning: agentSync.changed,
+          })
+      json(res, 200, { providers, ...restarted, pendingRestartProfiles })
       return
     }
     if (req.method === 'POST' && url.pathname === '/api/provider/remove') {
       const input = await readBody(req)
-      const providers = removeProvider(RUNTIME, String(input.name ?? ''))
+      const removedName = String(input.name ?? '')
+      const providers = removeProvider(RUNTIME, removedName)
       refreshProfileProviders()
-      const restarted =
-        input.restart === false ? { restarted: [], skipped: [] } : await restartIdleProfiles()
-      json(res, 200, { providers, ...restarted })
+      const agentSync = await syncLocalAgentsFromProviders().catch(() => ({ changed: false }))
+      const autoRestart = input.restart === true
+      const restarted = autoRestart ? await restartIdleProfiles() : { restarted: [], skipped: [] }
+      const pendingRestartProfiles = autoRestart
+        ? []
+        : listAffectedRunningProfiles({
+            affected: removedName ? [removedName] : undefined,
+            includeAllRunning: agentSync.changed,
+          })
+      json(res, 200, { providers, ...restarted, pendingRestartProfiles })
       return
     }
     if (req.method === 'POST' && url.pathname === '/api/provider/models') {
@@ -640,18 +914,22 @@ const server = createServer(async (req, res) => {
       if (!provider || !model) throw new Error('provider 和 model 都要填')
       writeDefaultModel(provider, model)
       refreshProfileProviders()
-      const restarted =
-        input.restart === false
-          ? { restarted: [], skipped: [] }
-          : await restartIdleProfiles({ onlyInheritingDefault: true })
-      json(res, 200, { saved: true, provider, model, ...restarted })
+      const autoRestart = input.restart === true
+      const restarted = autoRestart
+        ? await restartIdleProfiles({ onlyInheritingDefault: true })
+        : { restarted: [], skipped: [] }
+      const pendingRestartProfiles = autoRestart
+        ? []
+        : listAffectedRunningProfiles({ onlyInheritingDefault: true })
+      json(res, 200, { saved: true, provider, model, ...restarted, pendingRestartProfiles })
       return
     }
     if (req.method === 'POST' && url.pathname === '/api/models/sync') {
       const input = await readBody(req)
       if (input.profile) {
         const name = assertProfileName(String(input.profile))
-        const synced = 'providers' in input ? saveProfileProviders(name, input.providers).providers : undefined
+        const synced =
+          'providers' in input ? saveProfileProviders(name, input.providers).providers : undefined
         const result = await serviceAction(name, 'restart')
         if (!result.ok) throw new Error(result.error || '重启失败')
         json(res, 200, {
@@ -671,6 +949,13 @@ const server = createServer(async (req, res) => {
       json(res, 200, await createProfile(await readBody(req)))
       return
     }
+    const migrationPreview = /^\/api\/profile\/([^/]+)\/repository-migration-preview$/.exec(url.pathname)
+    if (req.method === 'POST' && migrationPreview) {
+      const sourceName = assertProfileName(migrationPreview[1])
+      const input = await readBody(req)
+      json(res, 200, repositoryMigrationPreview(sourceName, input))
+      return
+    }
     if (req.method === 'POST' && url.pathname === '/api/profile/jobs') {
       json(res, 200, startCreateProfile(await readBody(req)))
       return
@@ -685,11 +970,44 @@ const server = createServer(async (req, res) => {
       const name = assertProfileName(syncChat[1])
       const input = await readBody(req)
       const overlay = readOverlay(name)
-      json(res, 200, await saveFeishuSyncChat(name, overlay.port, input.syncChat))
+      json(res, 200, await saveFeishuSyncChat(name, overlay.port, input.syncChat, Number(input.revision)))
+      return
+    }
+    const sourceAllowed = /^\/api\/profile\/([^/]+)\/source-allowed$/.exec(url.pathname)
+    if (sourceAllowed && req.method === 'POST') {
+      const name = assertProfileName(sourceAllowed[1])
+      const input = await readBody(req)
+      const overlay = readOverlay(name)
+      const sourceId = String(input.sourceId ?? '')
+      if (!sourceId) throw new Error('缺少 sourceId')
+      json(
+        res,
+        200,
+        await saveSourceAllowed(
+          name,
+          overlay.port,
+          sourceId,
+          Array.isArray(input.allowed) ? input.allowed : [],
+          Number(input.revision),
+        ),
+      )
+      return
+    }
+    const releaseWorkflow = /^\/api\/profile\/([^/]+)\/release-workflow$/.exec(url.pathname)
+    if (releaseWorkflow && (req.method === 'GET' || req.method === 'PUT')) {
+      const name = assertProfileName(releaseWorkflow[1])
+      try {
+        json(res, 200, req.method === 'GET'
+          ? await getProfileReleaseWorkflow(name)
+          : await saveProfileReleaseWorkflow(name, await readBody(req)))
+      } catch (error) {
+        if (!(error instanceof ReleaseWorkflowConflict)) throw error
+        json(res, 409, { error: error.message })
+      }
       return
     }
     const action =
-      /^\/api\/profile\/([^/]+)\/(service|plugins|remove|logs|detail|source|doctor|model|alias|skills|mcps|shared-env|apply-template)$/.exec(
+      /^\/api\/profile\/([^/]+)\/(service|plugins|remove|logs|detail|repository-capabilities|source|doctor|model|alias|skills|mcps|shared-env|apply-template)$/.exec(
         url.pathname,
       )
     if (action) {
@@ -697,6 +1015,24 @@ const server = createServer(async (req, res) => {
       const input = req.method === 'POST' ? await readBody(req) : {}
       if (action[2] === 'detail') {
         json(res, 200, await detail(name, requestHostname(req)))
+        return
+      }
+      if (action[2] === 'repository-capabilities' && req.method === 'GET') {
+        const project = readProject(name)
+        const requestedProvider = url.searchParams.get('provider')
+        const provider =
+          requestedProvider === 'gitea'
+            ? 'gitea'
+            : requestedProvider === 'github'
+              ? 'github'
+              : (project.repository?.provider ?? 'github')
+        const overlay = readOverlay(name)
+        const settings = overlay.port
+          ? await detail(name)
+              .then((result) => result.settings)
+              .catch(() => null)
+          : null
+        json(res, 200, detectRepositoryCapabilities(settings, provider))
         return
       }
       if (action[2] === 'doctor') {
@@ -714,56 +1050,45 @@ const server = createServer(async (req, res) => {
         json(res, 200, saveProfileAlias(name, input.alias))
         return
       }
-      if (await routeProfileResources(resourceContext, name, action[2], input)) return
+      if (action[2] === 'skills') {
+        if (req.method === 'GET') {
+          json(res, 200, getProfileSkillsState(name))
+          return
+        }
+        if (req.method === 'POST') {
+          json(res, 200, await saveProfileSkillsConfig(name, input))
+          return
+        }
+      }
+      if (action[2] === 'mcps') {
+        if (req.method === 'GET') {
+          json(res, 200, getProfileMcpsState(name))
+          return
+        }
+        if (req.method === 'POST') {
+          json(res, 200, await saveProfileMcpsConfig(name, input))
+          return
+        }
+      }
+      if (action[2] === 'shared-env') {
+        if (req.method === 'GET') {
+          json(res, 200, getProfileSharedEnvState(name))
+          return
+        }
+        if (req.method === 'POST' || req.method === 'PUT') {
+          const bodyInput = req.method === 'PUT' ? await readBody(req) : input
+          json(res, 200, await saveProfileSharedEnv(name, bodyInput))
+          return
+        }
+      }
+      if (action[2] === 'apply-template' && req.method === 'POST') {
+        json(res, 200, await applyWorkflowTemplateToProfile(name, input))
+        return
+      }
       if (action[2] === 'source') {
-        const overlay = readOverlay(name)
-        const overlayToggle =
-          req.method === 'POST' && typeof input.feishuRow === 'boolean'
-            ? { key: 'feishu' as const, on: input.feishuRow, setter: setFeishuRow }
-            : req.method === 'POST' && typeof input.dingtalkRow === 'boolean'
-              ? { key: 'dingtalk' as const, on: input.dingtalkRow, setter: setDingtalkRow }
-              : null
-        if (overlayToggle) {
-          const { enabled, changed } = overlayToggle.setter(name, overlayToggle.on)
-          if (!enabled) {
-            if (changed && overlay.port && isPortListening(overlay.port)) {
-              const svc = await serviceAction(name, 'restart')
-              if (!svc.ok || svc.skipped) throw new Error(svc.error || svc.output || '重启服务失败')
-              await waitReady(name, 30_000)
-            }
-            const meta = readProject(name)
-            rtWriteText(
-              posix.join(PROJECTS, name, 'project.json'),
-              `${JSON.stringify({ ...meta, [overlayToggle.key]: null }, null, 2)}\n`,
-            )
-            json(res, 200, {
-              disabled: true,
-              restarted: changed,
-              sources: overlay.port && isPortListening(overlay.port) ? (await profileSource(name, overlay.port))?.sources ?? [] : [],
-            })
-            return
-          }
-          if (changed) {
-            const svc = await serviceAction(name, overlay.port && isPortListening(overlay.port) ? 'restart' : 'start')
-            if (!svc.ok || svc.skipped) throw new Error(svc.error || svc.output || '启动服务失败')
-            await waitReady(name, 30_000)
-          }
-        }
-        if (req.method === 'POST' && overlay.port && !isPortListening(overlay.port)) {
-          const started = await serviceAction(name, 'start')
-          if (!started.ok || started.skipped) throw new Error(started.error || started.output || '服务未运行且自动启动失败')
-          await waitReady(name, 30_000)
-        }
-        const result = await profileSource(name, overlay.port, req.method === 'POST' ? input : undefined)
-        if (req.method === 'POST' && typeof input.syncChat === 'string') {
-          await saveFeishuSyncChat(name, overlay.port, input.syncChat)
-        }
-        if (req.method === 'POST' && input.restart !== false) {
-          const svc = await serviceAction(name, 'restart')
-          if (!svc.ok || svc.skipped) throw new Error(svc.error || svc.output || '保存成功，但重启服务失败')
-          await waitReady(name, 30_000)
-          result.restarted = true
-        }
+        const result = req.method === 'POST'
+          ? await saveProfileSource(name, input)
+          : await profileSource(name, readOverlay(name).port)
         json(res, 200, result)
         return
       }
@@ -803,7 +1128,10 @@ const server = createServer(async (req, res) => {
   }
 })
 
+const executionHub = new ExecutionHub(server)
+
 server.on('upgrade', (req, socket, head) => {
+  if (req.url?.startsWith('/ws/execution-hub/')) return
   if (!authed(req)) {
     socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n')
     socket.destroy()
@@ -842,6 +1170,7 @@ const stopManager = () => {
   if (shuttingDown) return
   shuttingDown = true
   profileRecovery.abort()
+  executionHub.close()
   const forced = setTimeout(() => { server.closeAllConnections(); process.exit(0) }, 3_000)
   forced.unref()
   server.close(() => { clearTimeout(forced); process.exit(0) })
@@ -850,19 +1179,28 @@ const stopManager = () => {
 process.once('SIGINT', stopManager)
 process.once('SIGTERM', stopManager)
 
+const listener = { host: HOST, port: PORT }
+const listenError = (error: Error) => {
+  console.error(`Manager 无法监听 ${formatServerAddress(listener)}，${error.message}`)
+  process.exit(1)
+}
+server.once('error', listenError)
 server.listen(PORT, HOST, () => {
-  const localHost = HOST === '0.0.0.0' || HOST === '::' ? '127.0.0.1' : HOST
-  console.log(`dsh-superagent-manager: http://${localHost}:${PORT}/?token=${TOKEN}`)
+  server.off('error', listenError)
+  const encodedToken = encodeURIComponent(TOKEN)
+  console.log(`dsh-superagent-manager: ${localServerUrl(listener)}/?token=${encodedToken}`)
   if (HOST === '0.0.0.0' || HOST === '::') {
     const lanAddrs = Object.values(networkInterfaces())
       .flat()
-      .filter((item): item is NonNullable<typeof item> => Boolean(item && item.family === 'IPv4' && !item.internal))
+      .filter((item): item is NonNullable<typeof item> =>
+        Boolean(item && item.family === 'IPv4' && !item.internal),
+      )
       .map((item) => item.address)
     for (const ip of [...new Set(lanAddrs)]) {
-      console.log(`network: http://${ip}:${PORT}/?token=${TOKEN}`)
+      console.log(`network: http://${ip}:${PORT}/?token=${encodedToken}`)
     }
   }
-  console.log(`listen: ${HOST}:${PORT}`)
+  console.log(`listen: ${formatServerAddress(listener)}`)
   console.log(`runtime: ${RUNTIME}`)
   console.log(`web: ${WEB_DIR}`)
   // 集成测试使用独立运行根；测试启动不清理宿主机日志或认证进程。

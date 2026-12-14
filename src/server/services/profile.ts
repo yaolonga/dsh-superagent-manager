@@ -1,3 +1,4 @@
+import * as profileEnvironment from './profile/environment.js'
 import { randomBytes } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, posix, resolve } from 'node:path'
@@ -6,40 +7,44 @@ import type {
   CreateJobState,
   CreateJobStep,
   ExecutorKind,
-  ProfileSharedVar,
   OverviewResponse,
   PlatformInfoResponse,
   ProfileDetailResponse,
+  ProfileSharedVar,
   ScopeConflict,
   SharedModelsInfo,
 } from '../../shared/types.js'
+import { isProfileUp } from '../../shared/types.js'
 import {
   health,
   keyFromEnv,
   listDir,
   management,
   panelToken,
+  readLiveSkillEnvFile,
   readOverlay,
   readProfilePackage,
   readProject,
+  removePersistedPanelToken,
 } from '../infra/dsh-client.js'
-import { readDingtalkIdentity } from './identity.js'
 import {
-  getPanelProxyEnabled,
-  isPortListening,
   LOGS,
   MODELS,
-  proxyEnv,
   PATHS,
   PORT,
   PROFILES,
   PROJECTS,
   RUNTIME,
+  getPanelProxyEnabled,
+  isPortListening,
+  proxyEnv,
   run,
   runStreaming,
 } from '../infra/exec.js'
 import {
   IS_WIN_HOST,
+  USES_WSL,
+  WSL_INFO,
   rtExists,
   rtMkdir,
   rtReadText,
@@ -48,8 +53,6 @@ import {
   rtStat,
   rtWriteText,
   toHostPath,
-  USES_WSL,
-  WSL_INFO,
 } from '../infra/runtime.js'
 import { extractArchive } from './archive.js'
 import {
@@ -60,21 +63,42 @@ import {
   writeProfileModel,
   writeProfileProviders,
 } from './catalog.js'
-
-import { listMcps, syncProfileMcpsAndEnv } from './mcps.js'
-import { ensureProfileServiceLoadsSkillsEnv, listSkills, syncProfileSkillsAndEnv } from './skills.js'
-import { assertSafeClonePath, getTemplate } from './templates.js'
-import { syncExecutorPrepareRuntime } from './workflow-apply.js'
-import * as profileEnvironment from './profile/environment.js'
 import {
-  isProfileCreationPending,
-  profileLifecycleController,
-  recoverRuntimeProfiles,
-  rememberCreatedProfile,
+  checkRepositoryAccess,
+  getRepositoryIdentityToken,
+  resolveGithubCli,
+  resolveRepositoryIdentity,
+} from './identity.js'
+import { listMcps, syncProfileMcpsAndEnv } from './mcps.js'
+import { resolveProfileAgentRuntimeEnv } from './local-agents/index.js'
+import {
+  mergeSharedEnv,
+  redactSharedEnv,
+  validateAndNormalizeEnvValue,
+  writeProfileRuntimeEnv,
+} from './profile-env.js'
+import { detectRepositoryCapabilities } from './repositories/capabilities.js'
+import {
+  type RepositoryMigrationInput,
+  applyRepositoryMigration,
+  previewRepositoryMigration,
+} from './repositories/migration.js'
+import { repositoryKey } from './repositories/normalize.js'
+import { readRepositoryRef, redactRepositorySecrets } from './repositories/profile.js'
+import { normalizeRepositoryRef, requireRepositoryStrategy } from './repositories/registry.js'
+import { ensureProfileServiceLoadsSkillsEnv, listSkills, syncProfileSkillsAndEnv } from './skills.js'
+import { ALL_SOURCE_STRATEGIES, getSourceStrategy } from './sources/registry.js'
+import { assertSafeClonePath, getTemplate } from './templates.js'
+import { applyWorkflowTemplateTransactional, syncExecutorPrepareRuntime } from './workflow-apply.js'
+import { withProfileWorkflowMutation } from './release/service.js'
+import {
+  isProfileCreationPending, profileLifecycleController, recoverRuntimeProfiles, rememberCreatedProfile,
   withProfileCreation,
 } from './profile/lifecycle/runtime.js'
 import type { ProfileServiceOptions } from './profile/lifecycle/controller.js'
 import type { ProfileServiceResult } from './profile/lifecycle/types.js'
+import { ensureProfileId } from './profile/machine-overlay.js'
+import { editSourcePolicy, normalizeSyncChat, putSetting, saveFeishuSettings } from './profile/source-settings.js'
 
 export function readModels(): SharedModelsInfo {
   if (!rtExists(MODELS)) return { provider: null, model: null, providers: [] }
@@ -82,7 +106,7 @@ export function readModels(): SharedModelsInfo {
   const block = /- id:\s*agent-default-model[\s\S]*?(?=\n- id: |\n# |$)/.exec(text)?.[0] ?? ''
   const provider = /^\s*provider:\s*(.+)$/m.exec(block)?.[1]?.trim() ?? null
   const model = /^\s*model:\s*(.+)$/m.exec(block)?.[1]?.trim() ?? null
-  const providers = [...text.matchAll(/^ {6}([a-z0-9-]+):$/gm)].map(m => m[1])
+  const providers = [...text.matchAll(/^ {6}([a-z0-9-]+):$/gm)].map((m) => m[1])
   return { provider, model, providers: [...new Set(providers)] }
 }
 
@@ -90,13 +114,17 @@ export function writeDefaultModel(provider: string, model: string): void {
   const text = rtReadText(MODELS)
   const pattern = /(- id:\s*agent-default-model[\s\S]*?config:\s*\n)([\s\S]*?)(?=\n- id: |\n# |$)/
   if (!pattern.test(text)) throw new Error('agent-default-model block not found in models.patch.yml')
-  const next = text.replace(pattern, (_match, head) => `${head}    provider: ${provider}\n    model: ${model}\n`)
+  const next = text.replace(
+    pattern,
+    (_match, head) => `${head}    provider: ${provider}\n    model: ${model}\n`,
+  )
   rtWriteText(MODELS, next)
 }
 
 export async function detail(name: string, _panelHost = '127.0.0.1'): Promise<ProfileDetailResponse> {
   const overlay = readOverlay(name)
   const project = readProject(name)
+  const repository = readRepositoryRef(project)
   const pkg = readProfilePackage(name)
   const client = overlay.port ? await management(overlay.port).catch(() => undefined) : undefined
   const result: ProfileDetailResponse = {
@@ -108,6 +136,7 @@ export async function detail(name: string, _panelHost = '127.0.0.1'): Promise<Pr
     panelUrl: client ? `/panel/${encodeURIComponent(name)}/?token=${client.token}` : null,
     directPanelUrl: client && overlay.port ? `http://127.0.0.1:${overlay.port}/?token=${client.token}` : null,
     repo: project.repo ?? null,
+    repository,
     branch: project.branch ?? null,
     allow: project.allow ?? null,
     clone: project.clone ?? null,
@@ -129,12 +158,12 @@ export async function detail(name: string, _panelHost = '127.0.0.1'): Promise<Pr
     result.error = String(error?.message ?? error)
   }
   try {
-    result.settings = await client.get('settings')
+    result.settings = redactRepositorySecrets(await client.get('settings'))
   } catch {
     /* optional */
   }
   try {
-    result.sources = await client.get('sources')
+    result.sources = redactRepositorySecrets(await client.get('sources'))
   } catch {
     /* optional */
   }
@@ -272,14 +301,17 @@ export async function platformInfo(): Promise<PlatformInfoResponse> {
 }
 
 export async function uploadPlugin(filename: string, buffer: Buffer) {
-  const safe = String(filename ?? '').replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 80) || 'plugin.tar.gz'
+  const safe =
+    String(filename ?? '')
+      .replace(/[^A-Za-z0-9._-]/g, '_')
+      .slice(0, 80) || 'plugin.tar.gz'
   const destRuntime = posix.join(PATHS.pluginStore, 'vendor', safe.replace(/\.(zip|tar\.gz|tgz)$/i, ''))
   await rtRemoveTree(destRuntime)
   const extracted = extractArchive(buffer, safe, toHostPath(destRuntime))
 
   const findManifest = (dir: string): string | undefined => {
     if (rtExists(posix.join(dir, 'package.json'))) return dir
-    for (const entry of listDir(dir).filter(item => item.isDirectory())) {
+    for (const entry of listDir(dir).filter((item) => item.isDirectory())) {
       const nested = posix.join(dir, entry.name)
       if (rtExists(posix.join(nested, 'package.json'))) return nested
     }
@@ -319,45 +351,120 @@ function setOverlayRow(name: string, id: string, on: boolean): { enabled: boolea
   return { enabled: on, changed }
 }
 
-export function setFeishuRow(name: string, on: boolean): { enabled: boolean; changed: boolean } {
-  return setOverlayRow(name, 'dsh-superagent-feishu', on)
+export function setSourceOverlayRow(
+  name: string,
+  sourceId: string,
+  on: boolean,
+): { enabled: boolean; changed: boolean } {
+  const strategy = getSourceStrategy(sourceId)
+  if (!strategy) throw new Error(`未知来源 ${sourceId}`)
+  return setOverlayRow(name, strategy.descriptor.overlayId, on)
 }
 
-export function setDingtalkRow(name: string, on: boolean): { enabled: boolean; changed: boolean } {
-  return setOverlayRow(name, 'dsh-superagent-dingtalk', on)
-}
-
-export async function saveFeishuSyncChat(_name: string, port: number | undefined, syncChat: string) {
+async function updateSourcePolicy(
+  port: number | undefined,
+  sourceId: string,
+  expectedRevision: number | undefined,
+  mutate: (section: Record<string, any>) => void,
+): Promise<void> {
   const client = port ? await management(port) : undefined
   if (!client) throw new Error('这个 profile 的管理 API 不可用，先启动服务')
-  const value = String(syncChat ?? '').trim()
-  if (value && !/^oc_[A-Za-z0-9]+$/.test(value)) throw new Error('同步群要以 oc_ 开头')
 
   const view = await client.get('settings')
-  const policy = (view.blocks ?? {}).policy
-  if (!policy) throw new Error('读不到 policy 配置块')
-  const next = JSON.parse(JSON.stringify(policy.value ?? {}))
-  next.sources ??= {}
-  next.sources.feishu = { ...(next.sources.feishu ?? {}), syncChat: value }
-  if (!Array.isArray(next.sources.feishu.allowed)) next.sources.feishu.allowed = []
+  const change = editSourcePolicy(view.blocks?.policy, sourceId, expectedRevision, mutate)
+  await putSetting(client, 'policy', change)
+}
 
-  const response = await fetch(`${client.base}/orchestrator/api/settings/policy`, {
-    method: 'PUT',
-    headers: {
-      'x-orchestrator-request': '1',
-      origin: client.base,
-      cookie: client.cookie,
-      'content-type': 'application/json',
-    },
-    body: JSON.stringify({ value: next, revision: policy.revision }),
-    signal: AbortSignal.timeout(15_000),
+export async function saveFeishuSyncChat(
+  _name: string,
+  port: number | undefined,
+  syncChat: string,
+  revision?: number,
+) {
+  const value = normalizeSyncChat(syncChat)
+  await updateSourcePolicy(port, 'feishu', revision, (section) => {
+    section.syncChat = value
   })
-  const body = (await response.json().catch(() => ({}))) as any
-  if (!response.ok) throw new Error(body.error ?? `HTTP ${response.status}`)
   return { syncChat: value, saved: true }
 }
 
-export async function profileSource(name: string, port: number | undefined, payload?: any) {
+export async function saveSourceAllowed(
+  _name: string,
+  port: number | undefined,
+  sourceId: string,
+  allowed: { id: string; name?: string }[],
+  revision?: number,
+) {
+  const clean = allowed
+    .map((u) => ({ id: String(u.id ?? '').trim(), ...(u.name ? { name: String(u.name).trim() } : {}) }))
+    .filter((u) => u.id)
+  if (clean.some((user) => !/^[A-Za-z0-9._-]+$/.test(user.id)))
+    throw new Error('允许名单仅支持字母、数字、点、下划线和横线')
+  await updateSourcePolicy(port, sourceId, revision, (section) => {
+    section.allowed = clean
+  })
+  return { allowed: clean, saved: true }
+}
+
+export function assertNoSourceScopeConflict(
+  profileName: string,
+  sourceId: string,
+  incoming: { identityRef?: string; chatIds: string[]; directMessages: boolean; broad: boolean },
+): void {
+  const strategy = getSourceStrategy(sourceId)
+  if (!strategy) return
+  const label = strategy.descriptor.label
+  const incomingIdentity = incoming.identityRef || 'default'
+  const others = listDir(PROJECTS)
+    .filter((e) => e.isDirectory() && e.name !== profileName)
+    .map((e) => e.name)
+
+  for (const other of others) {
+    const overlay = readOverlay(other)
+    const project = readProject(other)
+    const isEnabled = overlay.sources?.[sourceId] ?? Boolean((project as any)[sourceId])
+    if (!isEnabled) continue
+    const otherScope = strategy.extractConflictScope(project)
+    if ((otherScope.identityRef || 'default') !== incomingIdentity) continue
+    for (const chatId of incoming.chatIds) {
+      if (otherScope.chatIds.includes(chatId)) {
+        throw new Error(`${label}群 ${chatId} 已被 ${other} 使用；同一个群只能配置给一个 profile`)
+      }
+    }
+    if (incoming.directMessages && otherScope.directMessages) {
+      throw new Error(`${label}私聊已被 ${other} 开启；同一个机器人私聊只能配置给一个 profile`)
+    }
+    if (incoming.broad && otherScope.broad) {
+      throw new Error(
+        `「${strategy.descriptor.broadConflictLabel}」已被 ${other} 开启，不能在多个 profile 同时开启`,
+      )
+    }
+    if (incoming.broad && otherScope.chatIds.length) {
+      throw new Error(
+        `「${strategy.descriptor.broadConflictLabel}」会与 ${other} 指定的群（${otherScope.chatIds.join('、')}）重叠`,
+      )
+    }
+    if (incoming.chatIds.length && otherScope.broad) {
+      throw new Error(`「${strategy.descriptor.broadConflictLabel}」已在 ${other} 开启，会与当前指定群重叠`)
+    }
+  }
+}
+
+export function validateSourcePayload(name: string, payload: any): void {
+  const id = String(payload?.id ?? '')
+  if (!id) throw new Error('缺少来源 id')
+  if (payload?.value?.enabled === false) return
+  if (id === 'feishu' && typeof payload.syncChat === 'string') normalizeSyncChat(payload.syncChat)
+  const strategy = getSourceStrategy(id)
+  if (strategy && payload?.value?.config) {
+    const draft = JSON.parse(JSON.stringify(payload.value.config))
+    const scope = strategy.extractConfigScope(draft)
+    strategy.prepareConfig(draft, { runtime: RUNTIME })
+    assertNoSourceScopeConflict(name, id, scope)
+  }
+}
+
+export async function profileSource(name: string, port: number | undefined, payload?: any, creating = false) {
   const client = port ? await management(port) : undefined
   if (!client) throw new Error('这个 profile 的管理 API 不可用，先启动服务')
   const project = readProject(name)
@@ -369,64 +476,137 @@ export async function profileSource(name: string, port: number | undefined, payl
       enabled: source.enabled,
       revision: source.revision,
     }))
-    return { sources, project, reachable: Boolean(view) }
+    return { sources, project, reachable: Boolean(view), settings: redactRepositorySecrets(view) }
   }
 
   const id = String(payload.id ?? '')
   if (!id) throw new Error('缺少来源 id')
-  if (id === 'feishu' && payload.value?.config) {
-    const config = payload.value.config
-    if (!(config.chats ?? []).length && config.otherChats !== 'mentions') {
-      throw new Error('飞书来源至少要选一个群；要接收所有群的 @ 请显式开启该选项')
-    }
+  const strategy = getSourceStrategy(id)
+  if (strategy && payload.value?.enabled !== false && payload.value?.config) {
+    const scope = strategy.extractConfigScope(payload.value.config)
+    strategy.prepareConfig(payload.value.config, { runtime: RUNTIME })
+    assertNoSourceScopeConflict(name, id, scope)
   }
   const view = await client.get('settings')
   const entry = (view.sources ?? []).find((source: any) => source.id === id)
   if (!entry) throw new Error(`这个 profile 里没有 ${id} 来源（插件未安装或已停用）`)
-
-  if (id === 'dingtalk' && payload.value?.enabled && payload.value?.config) {
-    const config = payload.value.config
-    const dt = readDingtalkIdentity()
-    if (!dt?.clientId || !dt?.clientSecret) {
-      throw new Error('请先在「机器人身份」页配置钉钉应用的 Client ID 和 Client Secret')
-    }
-    config.clientId = dt.clientId
-    config.clientSecret = dt.clientSecret
-    if (!(config.chats ?? []).length && config.otherChats !== 'mentions' && config.directMessages !== true) {
-      throw new Error('钉钉来源至少要开启私聊、指定群或所有群的 @ 中的一项')
+  if (payload.revision !== undefined && Number(payload.revision) !== Number(entry.revision)) {
+    throw new Error('来源配置已被其他页面修改，请重新加载后再保存（revision conflict）')
+  }
+  const existingValue = entry.value ?? {}
+  const incomingValue = payload.value ?? {}
+  const existingConfig = existingValue.config ?? {}
+  const incomingConfig = incomingValue.config ?? {}
+  const mergedConfig = { ...existingConfig, ...incomingConfig }
+  for (const key of ['token', 'clientSecret', 'appSecret', 'password']) {
+    const incoming = incomingConfig[key]
+    if (incoming === undefined || incoming === null || incoming === '' || incoming === '••••••') {
+      if (existingConfig[key] !== undefined) mergedConfig[key] = existingConfig[key]
     }
   }
+  const value = { ...existingValue, ...incomingValue, config: mergedConfig }
+  if (id === 'github') {
+    const currentRepository = readRepositoryRef(project)
+    const nextRepository = normalizeRepositoryRef({
+      provider: value.config?.provider ?? 'github',
+      baseUrl: value.config?.baseUrl,
+      repo: value.config?.repository ?? project.repo ?? '',
+      branch: project.repository?.branch ?? project.branch,
+      identityRef: project.repository?.identityRef,
+    })
+    if (
+      currentRepository &&
+      repositoryKey(currentRepository.provider, currentRepository.baseUrl, currentRepository.repo) !==
+        repositoryKey(nextRepository.provider, nextRepository.baseUrl, nextRepository.repo)
+    ) {
+      throw new Error(
+        '已有 Profile 的代码库身份不能直接修改。请新建独立 Profile 并选择要复制的配置，原实例与历史会保留。',
+      )
+    }
+  }
+  if (id === 'github' && value.enabled !== false && value.config?.provider === 'gitea') {
+    const capabilities = detectRepositoryCapabilities(view, 'gitea')
+    if (!capabilities.installed || !capabilities.supported) throw new Error(capabilities.detail)
+    const baseUrl = new URL(String(value.config.baseUrl ?? '')).pathname
+    if (baseUrl !== '/' && !capabilities.subpathSupported) throw new Error(capabilities.detail)
+  }
 
-  const response = await fetch(`${client.base}/orchestrator/api/settings/source:${id}`, {
-    method: 'PUT',
-    headers: {
-      'x-orchestrator-request': '1',
-      origin: client.base,
-      cookie: client.cookie,
-      'content-type': 'application/json',
-    },
-    body: JSON.stringify({ value: payload.value, revision: entry.revision }),
-    signal: AbortSignal.timeout(15_000),
-  })
-  const body = (await response.json().catch(() => ({}))) as any
-  if (!response.ok) throw new Error(body.error ?? `HTTP ${response.status}`)
+  const commitMetadata = () => {
+    const next = { ...readProject(name) }
+    if (strategy && payload.meta) {
+      const meta = Object.hasOwn(payload.meta, id) ? payload.meta[id] : payload.meta
+      Object.assign(next, { [id]: meta })
+    } else if (payload.meta) Object.assign(next, payload.meta)
+    rtWriteText(posix.join(PROJECTS, name, 'project.json'), `${JSON.stringify(next, null, 2)}\n`)
+  }
+  if (id === 'feishu' && typeof payload.syncChat === 'string') {
+    const result = await saveFeishuSettings(client, entry, value, view.blocks?.policy, {
+      creating, syncChat: payload.syncChat, policyRevision: payload.policyRevision,
+    }, commitMetadata)
+    return redactRepositorySecrets(result)
+  }
+  const body = await putSetting(client, `source:${id}`, { value, revision: entry.revision })
+  commitMetadata()
+  return redactRepositorySecrets(body)
+}
 
-  const next = { ...project }
-  if (payload.meta) Object.assign(next, payload.meta)
-  rtWriteText(posix.join(PROJECTS, name, 'project.json'), `${JSON.stringify(next, null, 2)}\n`)
-  return body
+/**
+ * Lists currently listening profiles affected by a shared model/provider change so callers can
+ * prompt the user to restart them manually instead of restarting automatically.
+ */
+export function listAffectedRunningProfiles(
+  affectedOrOpts?:
+    | string[]
+    | { affected?: string[]; onlyInheritingDefault?: boolean; includeAllRunning?: boolean },
+): string[] {
+  const names = listDir(PROFILES)
+    .filter((e) => e.isDirectory())
+    .map((e) => e.name)
+    .sort()
+  const shared = readModels()
+  const opts = Array.isArray(affectedOrOpts) ? { affected: affectedOrOpts } : (affectedOrOpts ?? {})
+  const changed = Array.isArray(opts.affected) && opts.affected.length ? opts.affected : null
+  const onlyInheriting = Boolean(opts.onlyInheritingDefault)
+  const includeAllRunning = Boolean(opts.includeAllRunning)
+  const pending: string[] = []
+
+  for (const name of names) {
+    try {
+      const overlay = readOverlay(name)
+      if (!overlay.port || !isPortListening(overlay.port)) continue
+      if (includeAllRunning) {
+        pending.push(name)
+        continue
+      }
+      const project = readProject(name)
+      const customProvider = project.model?.provider
+      if (onlyInheriting && customProvider) continue
+      if (changed) {
+        const synced = project.providers
+        const inheritsAllProviders = synced === null || synced === undefined
+        const usesDefaultProvider = customProvider ?? shared?.provider ?? null
+        const usesChanged =
+          inheritsAllProviders ||
+          (Array.isArray(synced) && changed.some((item) => synced.includes(item))) ||
+          Boolean(usesDefaultProvider && changed.includes(usesDefaultProvider))
+        if (!usesChanged) continue
+      }
+      pending.push(name)
+    } catch {
+      /* ignore broken profile metadata when computing pending restart notice */
+    }
+  }
+  return pending
 }
 
 export async function restartIdleProfiles(
   affectedOrOpts?: string[] | { affected?: string[]; onlyInheritingDefault?: boolean },
 ) {
   const names = listDir(PROFILES)
-    .filter(e => e.isDirectory())
-    .map(e => e.name)
+    .filter((e) => e.isDirectory())
+    .map((e) => e.name)
   const shared = readModels()
-  const opts = Array.isArray(affectedOrOpts)
-    ? { affected: affectedOrOpts }
-    : (affectedOrOpts ?? {})
+  const opts = Array.isArray(affectedOrOpts) ? { affected: affectedOrOpts } : (affectedOrOpts ?? {})
   const changed = Array.isArray(opts.affected) && opts.affected.length ? opts.affected : null
   const onlyInheriting = Boolean(opts.onlyInheritingDefault)
   const restarted: string[] = []
@@ -454,7 +634,11 @@ export async function restartIdleProfiles(
         continue
       }
       const state = await client.get('state').catch(() => undefined)
-      const running = state?.load?.running ?? 0
+      const running = state?.load?.running
+      if (typeof running !== 'number') {
+        skipped.push({ name, reason: '状态未知（跳过自动重启）' })
+        continue
+      }
       if (running > 0) {
         skipped.push({ name, reason: `有 ${running} 个任务在跑` })
         continue
@@ -478,59 +662,121 @@ export async function waitReady(name: string, timeoutMs = 90_000): Promise<boole
     } catch {
       /* booting */
     }
-    await new Promise(resolve => setTimeout(resolve, 2000))
+    await new Promise((resolve) => setTimeout(resolve, 2000))
   }
   return false
 }
 
 export async function sourceConflicts(): Promise<ScopeConflict[]> {
   const names = listDir(PROJECTS)
-    .filter(e => e.isDirectory())
-    .map(e => e.name)
-  const buckets: Record<'repo' | 'clone' | 'feishu-chat' | 'dingtalk-chat' | 'port', Map<string | number, string[]>> = {
-    repo: new Map(),
-    clone: new Map(),
-    'feishu-chat': new Map(),
-    'dingtalk-chat': new Map(),
-    port: new Map(),
-  }
-  const push = (map: Map<string | number, string[]>, value: string | number | undefined | null, name: string) => {
+    .filter((e) => e.isDirectory())
+    .map((e) => e.name)
+  const buckets = new Map<ScopeConflict['kind'], Map<string | number, string[]>>([
+    ['repo', new Map()],
+    ['clone', new Map()],
+    ['port', new Map()],
+    ...ALL_SOURCE_STRATEGIES.map((s) => [s.descriptor.chatConflictKind, new Map()] as const),
+  ])
+  const broadOwners = new Map<string, { kind: ScopeConflict['kind']; label: string; owners: string[] }>()
+  const directOwners = new Map<string, { kind: ScopeConflict['kind']; label: string; owners: string[] }>()
+  const chatOwnersByIdentity = new Map<
+    string,
+    { kind: ScopeConflict['kind']; label: string; sourceKey: string; owners: string[] }
+  >()
+  const push = (kind: ScopeConflict['kind'], value: string | number | undefined | null, name: string) => {
     if (!value) return
+    const map = buckets.get(kind)
+    if (!map) return
     const list = map.get(value) ?? []
     list.push(name)
     map.set(value, list)
   }
   for (const name of names) {
     const project = readProject(name)
-    push(buckets.repo, project.repo, name)
-    push(buckets.clone, project.clone, name)
-    push(buckets['feishu-chat'], project.feishu?.chatId, name)
-    push(buckets['dingtalk-chat'], project.dingtalk?.chatId, name)
-    push(buckets.port, readOverlay(name).port, name)
+    const overlay = readOverlay(name)
+    const repository = readRepositoryRef(project)
+    push(
+      'repo',
+      repository ? repositoryKey(repository.provider, repository.baseUrl, repository.repo) : project.repo,
+      name,
+    )
+    push('clone', project.clone, name)
+    push('port', overlay.port, name)
+    for (const strategy of ALL_SOURCE_STRATEGIES) {
+      const id = strategy.descriptor.id
+      if (!(overlay.sources?.[id] ?? Boolean((project as any)[id]))) continue
+      const scope = strategy.extractConflictScope(project)
+      const identityKey = `${id}:${scope.identityRef || 'default'}`
+      for (const chatId of scope.chatIds) {
+        push(strategy.descriptor.chatConflictKind, `${chatId} (${scope.identityRef})`, name)
+        const chatEntry = chatOwnersByIdentity.get(identityKey) ?? {
+          kind: strategy.descriptor.broadConflictKind,
+          label: strategy.descriptor.broadConflictLabel,
+          sourceKey: identityKey,
+          owners: [],
+        }
+        chatEntry.owners.push(name)
+        chatOwnersByIdentity.set(identityKey, chatEntry)
+      }
+      if (scope.broad) {
+        const key = `${strategy.descriptor.broadConflictKind}:${scope.identityRef || 'default'}`
+        const entry = broadOwners.get(key) ?? {
+          kind: strategy.descriptor.broadConflictKind,
+          label: strategy.descriptor.broadConflictLabel,
+          owners: [],
+        }
+        entry.owners.push(name)
+        broadOwners.set(key, entry)
+      }
+      if (scope.directMessages) {
+        const key = `${strategy.descriptor.directConflictKind}:${scope.identityRef || 'default'}`
+        const entry = directOwners.get(key) ?? {
+          kind: strategy.descriptor.directConflictKind,
+          label: strategy.descriptor.directConflictLabel,
+          owners: [],
+        }
+        entry.owners.push(name)
+        directOwners.set(key, entry)
+      }
+    }
   }
   const out: ScopeConflict[] = []
-  for (const [kind, map] of Object.entries(buckets) as [
-    'repo' | 'clone' | 'feishu-chat' | 'dingtalk-chat' | 'port',
-    Map<string | number, string[]>,
-  ][]) {
+  for (const [kind, map] of buckets) {
     for (const [value, owners] of map) {
       if (owners.length > 1) out.push({ kind, value, profiles: owners })
     }
   }
-  const broad = names.filter(name => readProject(name).feishu?.otherChats === 'mentions')
-  if (broad.length > 1) out.push({ kind: 'feishu-broad', value: '所有群 @', profiles: broad })
-  const dtBroad = names.filter(name => readProject(name).dingtalk?.otherChats === 'mentions')
-  if (dtBroad.length > 1) out.push({ kind: 'dingtalk-broad', value: '钉钉所有群 @', profiles: dtBroad })
+  for (const { kind, label, owners } of broadOwners.values()) {
+    if (owners.length > 1) out.push({ kind, value: label, profiles: owners })
+  }
+  for (const { kind, label, owners } of directOwners.values()) {
+    if (owners.length > 1) out.push({ kind, value: label, profiles: owners })
+  }
+  for (const [key, entry] of broadOwners) {
+    const [, identityRef = 'default'] = key.split(':')
+    const sourceId = entry.kind.replace(/-broad$/, '')
+    const chats = chatOwnersByIdentity.get(`${sourceId}:${identityRef}`)?.owners ?? []
+    if (entry.owners.length && chats.length) {
+      const combined = [...new Set([...entry.owners, ...chats])]
+      if (combined.length > 1) {
+        out.push({
+          kind: entry.kind,
+          value: `${entry.label} 与指定群重叠`,
+          profiles: combined,
+        })
+      }
+    }
+  }
   return out
 }
 
 export async function overview(_panelHost = '127.0.0.1'): Promise<OverviewResponse> {
   const names = listDir(PROFILES)
-    .filter(entry => entry.isDirectory())
-    .map(entry => entry.name)
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
     .sort()
   const profiles = await Promise.all(
-    names.map(async name => {
+    names.map(async (name) => {
       const overlay = readOverlay(name)
       const project = readProject(name)
       const pkg = readProfilePackage(name)
@@ -542,10 +788,13 @@ export async function overview(_panelHost = '127.0.0.1'): Promise<OverviewRespon
         orphan,
         port: overlay.port,
         panelUrl: found ? `/panel/${encodeURIComponent(name)}/?token=${found.token}` : null,
-        directPanelUrl: found && overlay.port ? `http://127.0.0.1:${overlay.port}/?token=${found.token}` : null,
+        directPanelUrl:
+          found && overlay.port ? `http://127.0.0.1:${overlay.port}/?token=${found.token}` : null,
         feishu: overlay.feishu === true,
         dingtalk: overlay.dingtalk === true,
+        enabledSources: overlay.sources,
         repo: project.repo ?? null,
+        repository: readRepositoryRef(project),
         branch: project.branch ?? null,
         allow: project.allow ?? null,
         baseClone: project.clone ?? null,
@@ -588,7 +837,7 @@ export const hasRunningProfileCreation = () => [...createJobs.values()].some((jo
 
 function reportStep(job: InternalCreateJob | undefined, key: string, title: string) {
   if (!job) return
-  const active = job.steps.find(step => step.status === 'active')
+  const active = job.steps.find((step) => step.status === 'active')
   if (active) active.status = 'done'
   job.steps.push({ key, title, status: 'active' })
 }
@@ -617,7 +866,7 @@ export function startCreateProfile(body: any): { id: string } {
     } catch (error: any) {
       job.status = 'failed'
       job.error = error?.message ?? String(error)
-      const active = job.steps.find(step => step.status === 'active')
+      const active = job.steps.find((step) => step.status === 'active')
       if (active) active.status = 'failed'
     } finally {
       job.finishedAt = new Date().toISOString()
@@ -633,13 +882,19 @@ export function readCreateJob(id: string): CreateJobState {
     id: job.id,
     name: job.name,
     status: job.status,
-    steps: job.steps.map(step => ({ key: step.key, title: step.title, status: step.status })),
+    steps: job.steps.map((step) => ({ key: step.key, title: step.title, status: step.status })),
     log: job.log.slice(-6000),
     error: job.error,
     result: job.result,
     startedAt: job.startedAt,
     finishedAt: job.finishedAt ?? null,
   }
+}
+
+const activeCreateLocks = {
+  names: new Set<string>(),
+  repos: new Set<string>(),
+  ports: new Set<number>(),
 }
 
 function syncTemplateScripts(names: string[]): void {
@@ -717,164 +972,331 @@ async function createProfileImpl(body: any, job?: InternalCreateJob) {
       throw new Error(`选中的 MCP 服务不存在：${missingMcps.join('、')}`)
     }
   }
-  const alias = String(body.alias ?? '').trim().slice(0, 60) || null
+  const migrationSource = body.migration?.from ? readProject(String(body.migration.from)) : {}
+  const aliasValue = body.migration?.copyAlias ? migrationSource.alias : body.alias
+  const alias =
+    String(aliasValue ?? '')
+      .trim()
+      .slice(0, 60) || null
   const port = Number(body.port)
   const repo = String(body.repo ?? '').trim()
-  const branch = String(body.branch ?? '').trim() || selectedTemplate?.workflow.baseBranch || 'HEAD'
-  if (!/^[A-Za-z0-9._/-]+$/.test(branch) || branch.includes('..')) throw new Error('基准分支格式不合法')
-  const allow = String(body.allow ?? '').trim() || repo.split('/')[0] || ''
-  // dsh-superagent requires loopback (127.0.0.1); remote access is handled by manager's panel-proxy
-  const bindHost = '127.0.0.1'
-  const coreNames = new Set(listDownloaded(RUNTIME).filter(item => item.core).map(item => item.name))
-  const plugins: string[] = (Array.isArray(body.plugins) ? body.plugins.map(String) : []).filter(
-    (spec: string) => !coreNames.has(specName(spec)),
+  const rawBranch = String(body.branch ?? '').trim() || selectedTemplate?.workflow.baseBranch || ''
+  if (rawBranch && (!/^[A-Za-z0-9._/-]+$/.test(rawBranch) || rawBranch.includes('..'))) throw new Error('基准分支格式不合法')
+  const repository = normalizeRepositoryRef({
+    provider: String(
+      body.repository?.provider ?? body.repositoryProvider ?? body.providerRepository ?? 'github',
+    ),
+    baseUrl: body.repository?.baseUrl ?? body.baseUrl,
+    repo,
+    identityRef: body.repository?.identityRef ?? body.identityRef,
+    branch: rawBranch,
+  })
+  const repositoryIdentity = resolveRepositoryIdentity(
+    repository.provider,
+    repository.baseUrl,
+    repository.identityRef,
   )
+  if (repository.provider === 'gitea' && !repositoryIdentity?.token) {
+    throw new Error(`未找到 ${repository.baseUrl} 的 Gitea 身份，请先在「机器人身份」页配置 PAT`)
+  }
+  if (repositoryIdentity && repository.identityRef !== repositoryIdentity.id) {
+    repository.identityRef = repositoryIdentity.id
+  }
+  if (repository.provider === 'gitea') {
+    const access = await checkRepositoryAccess({
+      provider: repository.provider,
+      baseUrl: repository.baseUrl,
+      repo: repository.repo,
+      identityRef: repository.identityRef,
+    })
+    if (!access.ok || access.canPush !== true) throw new Error(`Gitea 仓库权限校验失败：${access.detail}`)
+  }
   const provider = body.provider ? String(body.provider) : ''
   const model = body.model ? String(body.model) : ''
-  if (!/^[a-z][a-z0-9-]*$/.test(name)) throw new Error('profile 名只能是「小写字母开头 + 小写字母/数字/横线」')
-  if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('端口需要 1024-65535 之间的整数')
-  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) throw new Error('仓库要写成 owner/name')
-  if (rtExists(posix.join(PROFILES, name))) throw new Error(`profile ${name} 已存在`)
-  reportStep(job, 'validate', '校验参数与作用域')
-
-  const available = new Set(listDownloaded(RUNTIME).map(item => item.name))
-  const missing = plugins.filter(spec => !available.has(specName(spec)))
-  if (missing.length) throw new Error(`这些插件还没下载，请先在「插件 → 已下载」里添加：${missing.join('、')}`)
-
-  const existingNames = listDir(PROJECTS)
-    .filter(e => e.isDirectory())
-    .map(e => e.name)
-  const owners = existingNames.filter(other => readProject(other).repo === repo)
-  if (owners.length) {
-    throw new Error(`仓库 ${repo} 已被 ${owners.join('、')} 使用；一个仓库只能对应一个 profile`)
-  }
-
-  const customClone = String(body.clone ?? '').trim()
-  let cloneDir = posix.join(PROJECTS, name, 'repo')
-  if (customClone) {
-    cloneDir = assertSafeClonePath(customClone)
-  }
-
-  const portOwners = existingNames.filter(other => readOverlay(other).port === port)
-  if (portOwners.length) throw new Error(`端口 ${port} 已被 ${portOwners.join('、')} 使用，请换一个`)
-  if (isPortListening(port)) throw new Error(`端口 ${port} 已被别的进程占用`)
-
-  syncTemplateScripts(['dsh', 'new-project', 'configure-project.py', 'prepare-profile-workspace'])
-  reportStep(job, 'new-project', 'new-project 开始执行')
-  const result = await runStreaming(
-    posix.join(PATHS.bin, 'new-project'),
-    [name, String(port), repo, branch],
-    15 * 60_000,
-    { ...proxyEnv(), PLUGINS: plugins.join(' '), CLONE_DIR: cloneDir, ALLOW: allow, BIND_HOST: bindHost },
-    chunk => {
-      if (!job) return
-      job.log = (job.log + chunk).slice(-40000)
-      const section = /^==\s*(\d+)\.\s*(.+?)\s*==\s*$/gm
-      let match: RegExpExecArray | null
-      while ((match = section.exec(chunk)) !== null) {
-        reportStep(job, `s${match[1]}`, `${match[1]}. ${match[2]}`)
+  const branch = repository.branch
+  const allowValue = body.migration?.copyAllow ? migrationSource.allow : body.allow
+  const allow = String(allowValue ?? '').trim()
+  // dsh-superagent requires loopback (127.0.0.1); remote access is handled by manager's panel-proxy
+  const bindHost = '127.0.0.1'
+  const coreNames = new Set(
+    listDownloaded(RUNTIME)
+      .filter((item) => item.core)
+      .map((item) => item.name),
+  )
+  const pluginSelection = body.migration?.copyPlugins ? migrationSource.plugins : body.plugins
+  const plugins: string[] = (Array.isArray(pluginSelection) ? pluginSelection.map(String) : []).filter(
+    (spec: string) => !coreNames.has(specName(spec)),
+  )
+  const initialSource = body.source && typeof body.source === 'object' && body.source.id ? body.source : null
+  if (initialSource) {
+    const sourceStrategy = getSourceStrategy(String(initialSource.id))
+    if (sourceStrategy) {
+      const downloaded = listDownloaded(RUNTIME)
+      const neededSpec = downloaded.find((item) => item.name === sourceStrategy.descriptor.overlayId)?.spec
+      if (neededSpec && !plugins.some((spec) => specName(spec) === sourceStrategy.descriptor.overlayId)) {
+        plugins.push(neededSpec)
       }
-    },
-  )
-  if (!result.ok) {
-    await discardProfile(name, true)
-    const detail = [result.stderr, result.stdout].filter(Boolean).join('\n').slice(-1500)
-    throw new Error(`new-project 失败（已回滚）：${detail}`)
+    }
+    validateSourcePayload(name, initialSource)
   }
+  if (!/^[a-z][a-z0-9-]{0,127}$/.test(name))
+    throw new Error('profile 名只能是「小写字母开头 + 小写字母/数字/横线」，最多 128 个字符')
+  if (!Number.isInteger(port) || port < 1024 || port > 65535)
+    throw new Error('端口需要 1024-65535 之间的整数')
+  if (!allow) throw new Error('请明确填写允许名单账号；不会自动把仓库组织名当作用户账号')
+  if (!/^[A-Za-z0-9._-]+$/.test(allow)) throw new Error('允许名单账号仅支持字母、数字、点、下划线和横线')
+  requireRepositoryStrategy(repository.provider)
+  if (activeCreateLocks.names.has(name)) throw new Error(`profile ${name} 正在创建中，请勿重复提交`)
+  const repoLock = repositoryKey(repository.provider, repository.baseUrl, repository.repo)
+  if (activeCreateLocks.repos.has(repoLock))
+    throw new Error(`仓库 ${repository.repo} 正在被另一个创建任务使用`)
+  if (activeCreateLocks.ports.has(port)) throw new Error(`端口 ${port} 正在被另一个创建任务占用`)
 
-  reportStep(job, 'metadata', '写入 profile 元数据')
-  rtMkdir(posix.join(PROJECTS, name))
-  rtWriteText(
-    posix.join(PROJECTS, name, 'project.json'),
-    JSON.stringify(
-      {
-        alias,
-        repo,
-        branch,
-        allow,
-        clone: cloneDir,
-        createdBy: 'profile-manager',
-        plugins,
-        templateId,
-        executorType,
-        skills: selectedSkills,
-        mcps: selectedMcps,
-        model: provider && model ? { provider, model } : null,
-        createdAt: new Date().toISOString(),
-      },
-      null,
-      2,
-    ),
-  )
-  if (provider && model) {
-    reportStep(job, 'model', `应用模型 ${provider} / ${model}`)
-    writeProfileModel(RUNTIME, name, provider, model)
-    await serviceAction(name, 'restart')
-  }
-  const initialBaseBranch = branch === 'HEAD' ? '' : branch
-  if (
-    selectedTemplate ||
-    selectedSkills.length ||
-    selectedMcps.length ||
-    (Array.isArray(body.sharedEnv) && body.sharedEnv.length) ||
-    (body.skillEnv && Object.keys(body.skillEnv).length) ||
-    (body.mcpEnv && Object.keys(body.mcpEnv).length) ||
-    Boolean(initialBaseBranch) ||
-    executorType !== 'dsh' || body.reviewGate !== undefined
-  ) {
-    reportStep(job, 'workflow-skills', '装配工作流模板、技能库与 MCP')
-    const skillsEnvPath = posix.join(PROJECTS, name, 'skills.env')
-    const prevSkillsEnv = rtExists(skillsEnvPath) ? rtReadText(skillsEnvPath) : ''
-    if (selectedTemplate || selectedSkills.length || selectedMcps.length || executorType !== 'dsh' || body.reviewGate !== undefined) {
-      await applyWorkflowTemplateToProfile(name, {
-        templateId: selectedTemplate?.id ?? null,
-        executorType,
-        baseBranch: initialBaseBranch,
-        branchPrefix: selectedTemplate?.workflow.branchPrefix ?? 'agent',
-        linkNodeModules: Boolean(selectedTemplate?.workflow.linkNodeModules),
-        reviewGate:
-          body.reviewGate !== undefined
-            ? Boolean(body.reviewGate)
-            : Boolean(selectedTemplate?.executorDefaults.reviewGate),
-      })
+  activeCreateLocks.names.add(name)
+  activeCreateLocks.repos.add(repoLock)
+  activeCreateLocks.ports.add(port)
+  const marker = posix.join(PROJECTS, name, '.manager-creation')
+  const creationId = randomBytes(16).toString('hex')
+  const ownsProject = () => rtExists(marker) && rtReadText(marker).trim() === creationId
+  let creationStarted = false
+  try {
+    if (rtExists(posix.join(PROFILES, name))) throw new Error(`profile ${name} 已存在`)
+    if (rtExists(posix.join(PROJECTS, name))) throw new Error(`项目数据目录 ${name} 已存在，已保留原数据`)
+    if (['cli', 'service'].some(kind => rtExists(posix.join(PATHS.bin, `superagent-${kind}-${name}`))))
+      throw new Error(`profile ${name} 的启动脚本已存在，已保留原文件`)
+    reportStep(job, 'validate', '校验参数与作用域')
+
+    const available = new Set(listDownloaded(RUNTIME).map((item) => item.name))
+    const missing = plugins.filter((spec) => !available.has(specName(spec)))
+    if (missing.length)
+      throw new Error(`这些插件还没下载，请先在「插件 → 已下载」里添加：${missing.join('、')}`)
+
+    const existingNames = listDir(PROJECTS)
+      .filter((e) => e.isDirectory())
+      .map((e) => e.name)
+    const owners = existingNames.filter((other) => {
+      const existing = readRepositoryRef(readProject(other))
+      return existing ? repositoryKey(existing.provider, existing.baseUrl, existing.repo) === repoLock : false
+    })
+    if (owners.length) {
+      throw new Error(`仓库 ${repo} 已被 ${owners.join('、')} 使用；一个仓库只能对应一个 profile`)
     }
-    const sharedInput = Array.isArray(body.sharedEnv) ? (body.sharedEnv as ProfileSharedVar[]) : undefined
-    const synced = await syncProfileSkillsAndEnv(name, {
-      skills: selectedSkills,
-      skillEnvInput: body.skillEnv && typeof body.skillEnv === 'object' ? body.skillEnv : undefined,
-      skillEnvRefsInput:
-        body.skillEnvRefs && typeof body.skillEnvRefs === 'object' ? body.skillEnvRefs : undefined,
-      sharedEnvInput: sharedInput,
-      strictDependencies: selectedSkills.length > 0,
-      skipConflictIds: Array.isArray(body.skipConflictIds) ? body.skipConflictIds.map(String) : undefined,
-      executorType,
-      templateId,
-      baseBranch: initialBaseBranch,
-    })
-    const mcpSynced = await syncProfileMcpsAndEnv(name, {
-      mcps: selectedMcps,
-      mcpEnvInput: body.mcpEnv && typeof body.mcpEnv === 'object' ? body.mcpEnv : undefined,
-      mcpEnvRefsInput: body.mcpEnvRefs && typeof body.mcpEnvRefs === 'object' ? body.mcpEnvRefs : undefined,
-      sharedEnvInput: sharedInput,
-      executorType,
-      strictDependencies: selectedMcps.length > 0,
-    })
-    const nextSkillsEnv = rtExists(skillsEnvPath) ? rtReadText(skillsEnvPath) : ''
+
+    const customClone = String(body.clone ?? '').trim()
+    let cloneDir = posix.join(PROJECTS, name, 'repo')
+    if (customClone) {
+      cloneDir = assertSafeClonePath(customClone)
+    }
+    const managedProjectDir = posix.join(PROJECTS, name)
     if (
-      synced.envChanged ||
-      mcpSynced.envChanged ||
-      mcpSynced.overlayChanged ||
-      mcpSynced.mcpJsonChanged ||
-      nextSkillsEnv !== prevSkillsEnv
+      customClone &&
+      rtExists(cloneDir) &&
+      (cloneDir === managedProjectDir || cloneDir.startsWith(`${managedProjectDir}/`))
     ) {
-      ensureProfileServiceLoadsSkillsEnv(name)
-      const restarted = await serviceAction(name, 'restart')
-      if (restarted.ok) await waitReady(name, 30_000).catch(() => {})
+      throw new Error(
+        '已有 clone 位于新 Profile 的受管目录内，失败清理会删除该目录；请选择受管目录外的 clone 路径',
+      )
     }
+
+    const portOwners = existingNames.filter((other) => readOverlay(other).port === port)
+    if (portOwners.length) throw new Error(`端口 ${port} 已被 ${portOwners.join('、')} 使用，请换一个`)
+    if (isPortListening(port)) throw new Error(`端口 ${port} 已被别的进程占用`)
+
+    syncTemplateScripts(['dsh', 'new-project', 'configure-project.py', 'prepare-profile-workspace'])
+    const agentEnv = await resolveProfileAgentRuntimeEnv(name).catch(() => ({}))
+    const ghAgentBin = repository.provider === 'github' ? resolveGithubCli(repository.identityRef) : ''
+    reportStep(job, 'new-project', `创建 ${requireRepositoryStrategy(repository.provider).title} Profile`)
+    creationStarted = true
+    const result = await runStreaming(
+      posix.join(PATHS.bin, 'new-project'),
+      [name, String(port), repository.repo, branch],
+      15 * 60_000,
+      {
+        ...proxyEnv(),
+        ...agentEnv,
+        MANAGER_CREATION_ID: creationId,
+        PLUGINS: plugins.join(' '),
+        CLONE_DIR: cloneDir,
+        ALLOW: allow,
+        BIND_HOST: bindHost,
+        REPOSITORY_PROVIDER: repository.provider,
+        REPOSITORY_BASE_URL: repository.baseUrl,
+        REPOSITORY_IDENTITY_REF: repository.identityRef ?? '',
+        ...(ghAgentBin ? { GH_AGENT_BIN: ghAgentBin } : {}),
+        REPOSITORY_TOKEN:
+          repositoryIdentity?.token ?? getRepositoryIdentityToken(repository.identityRef) ?? '',
+      },
+      (chunk) => {
+        if (!job) return
+        job.log = (job.log + chunk).slice(-40000)
+        const section = /^==\s*(\d+)\.\s*(.+?)\s*==\s*$/gm
+        let match: RegExpExecArray | null
+        while ((match = section.exec(chunk)) !== null) {
+          reportStep(job, `s${match[1]}`, `${match[1]}. ${match[2]}`)
+        }
+      },
+    )
+    if (!result.ok) {
+      const detail = [result.stderr, result.stdout].filter(Boolean).join('\n').slice(-1500)
+      throw new Error(`new-project 失败：${detail}`)
+    }
+    if (!ownsProject()) throw new Error('无法确认新项目目录的归属，已停止写入')
+
+    reportStep(job, 'metadata', '写入 profile 元数据')
+    rtMkdir(posix.join(PROJECTS, name))
+    rtWriteText(
+      posix.join(PROJECTS, name, 'project.json'),
+      JSON.stringify(
+        {
+          alias,
+          repo: repository.repo,
+          branch,
+          repository,
+          allow,
+          clone: cloneDir,
+          createdBy: 'profile-manager',
+          plugins,
+          templateId,
+          executorType,
+          ...(typeof body.codexHome === 'string' && body.codexHome.trim()
+            ? { codexHome: body.codexHome.trim() }
+            : {}),
+          ...(typeof body.claudeHome === 'string' && body.claudeHome.trim()
+            ? { claudeHome: body.claudeHome.trim() }
+            : {}),
+          skills: selectedSkills,
+          mcps: selectedMcps,
+          model: provider && model ? { provider, model } : null,
+          ...(body.migration?.from ? { migratedFrom: String(body.migration.from) } : {}),
+          createdAt: new Date().toISOString(),
+        },
+        null,
+        2,
+      ),
+    )
+    if (provider && model) {
+      reportStep(job, 'model', `应用模型 ${provider} / ${model}`)
+      writeProfileModel(RUNTIME, name, provider, model)
+      const restartRes = await serviceAction(name, 'restart')
+      if (!restartRes.ok) {
+        throw new Error(`profile 已创建，但应用模型后重启失败：${restartRes.error || '未知错误'}`)
+      }
+    }
+    if (body.migration?.from) {
+      try {
+        reportStep(job, 'migration-config', '复制明确选择的配置')
+        const overlayChanged = await applyRepositoryMigration(
+          String(body.migration.from),
+          name,
+          body.migration,
+        )
+        if (overlayChanged) {
+          const restarted = await serviceAction(name, 'restart')
+          if (!restarted.ok) throw new Error(restarted.error || '启用已复制的消息来源失败')
+          await waitReady(name, 30_000)
+        }
+      } catch (error: any) {
+        throw new Error(`迁移配置失败，旧 Profile 未改动：${String(error?.message ?? error)}`)
+      }
+    }
+    if (initialSource) {
+      const sourceId = String(initialSource.id)
+      reportStep(job, 'source', `配置${getSourceStrategy(sourceId)?.descriptor.label ?? sourceId}消息来源`)
+      const { changed } = setSourceOverlayRow(name, sourceId, true)
+      if (changed || !isPortListening(port)) {
+        const svc = await serviceAction(
+          name,
+          changed && isPortListening(port) ? 'restart' : isPortListening(port) ? 'restart' : 'start',
+        )
+        if (!svc.ok) throw new Error(svc.error || '启用消息来源时重启服务失败')
+      }
+      await waitReady(name, 30_000)
+      await profileSource(name, port, initialSource, true)
+    }
+    const initialBaseBranch = branch === 'HEAD' ? '' : branch
+    const applyExecutor = Boolean(selectedTemplate || selectedSkills.length || selectedMcps.length ||
+      executorType !== 'dsh' || body.reviewGate !== undefined)
+    if (
+      applyExecutor ||
+      (Array.isArray(body.sharedEnv) && body.sharedEnv.length) ||
+      (body.skillEnv && Object.keys(body.skillEnv).length) ||
+      (body.mcpEnv && Object.keys(body.mcpEnv).length) ||
+      Boolean(initialBaseBranch)
+    ) {
+      reportStep(job, 'workflow-skills', '装配工作流模板、技能库与 MCP')
+      const skillsEnvPath = posix.join(PROJECTS, name, 'skills.env')
+      const prevSkillsEnv = rtExists(skillsEnvPath) ? rtReadText(skillsEnvPath) : ''
+      if (applyExecutor) {
+        await applyWorkflowTemplateToProfile(name, {
+          templateId: selectedTemplate?.id ?? null,
+          executorType,
+          baseBranch: initialBaseBranch,
+          branchPrefix: selectedTemplate?.workflow.branchPrefix ?? 'agent',
+          linkNodeModules: Boolean(selectedTemplate?.workflow.linkNodeModules),
+          reviewGate:
+            body.reviewGate !== undefined
+              ? Boolean(body.reviewGate)
+              : Boolean(selectedTemplate?.executorDefaults.reviewGate),
+        })
+      }
+      const sharedInput = Array.isArray(body.sharedEnv) ? (body.sharedEnv as ProfileSharedVar[]) : undefined
+      const synced = await syncProfileSkillsAndEnv(name, {
+        skills: selectedSkills,
+        skillEnvInput: body.skillEnv && typeof body.skillEnv === 'object' ? body.skillEnv : undefined,
+        skillEnvRefsInput:
+          body.skillEnvRefs && typeof body.skillEnvRefs === 'object' ? body.skillEnvRefs : undefined,
+        sharedEnvInput: sharedInput,
+        skipConflictIds: Array.isArray(body.skipConflictIds) ? body.skipConflictIds.map(String) : undefined,
+        executorType,
+        templateId,
+        baseBranch: initialBaseBranch,
+        strictDependencies: selectedSkills.length > 0,
+      })
+      const mcpSynced = await syncProfileMcpsAndEnv(name, {
+        mcps: selectedMcps,
+        mcpEnvInput: body.mcpEnv && typeof body.mcpEnv === 'object' ? body.mcpEnv : undefined,
+        mcpEnvRefsInput: body.mcpEnvRefs && typeof body.mcpEnvRefs === 'object' ? body.mcpEnvRefs : undefined,
+        sharedEnvInput: sharedInput,
+        executorType,
+        strictDependencies: selectedMcps.length > 0,
+      })
+      const nextSkillsEnv = rtExists(skillsEnvPath) ? rtReadText(skillsEnvPath) : ''
+      if (
+        synced.envChanged ||
+        mcpSynced.envChanged ||
+        mcpSynced.overlayChanged ||
+        mcpSynced.mcpJsonChanged ||
+        nextSkillsEnv !== prevSkillsEnv
+      ) {
+        ensureProfileServiceLoadsSkillsEnv(name)
+        const restarted = await serviceAction(name, 'restart')
+        if (restarted.ok) await waitReady(name, 30_000).catch(() => {})
+      }
+    }
+    if (!ownsProject()) throw new Error('项目已更换，已停止登记自动恢复')
+    creationStarted = false
+    rtRemoveFileSync(marker)
+    await rememberCreatedProfile(name, profileLifecycle())
+    reportStep(job, 'done', '完成')
+    return { name, plugins, model: provider && model ? { provider, model } : null, output: result.stdout }
+  } catch (error) {
+    if (creationStarted && ownsProject()) {
+      try {
+        await discardCreatedProfile(name, ownsProject)
+      } catch (rollbackError) {
+        throw new Error(`${String(error)}；新实例清理未完成：${String(rollbackError)}`)
+      }
+    }
+    throw error
+  } finally {
+    activeCreateLocks.names.delete(name)
+    activeCreateLocks.repos.delete(repoLock)
+    activeCreateLocks.ports.delete(port)
   }
-  await rememberCreatedProfile(name, profileLifecycle())
-  reportStep(job, 'done', '完成')
-  return { name, plugins, model: provider && model ? { provider, model } : null, output: result.stdout }
+}
+
+export function repositoryMigrationPreview(sourceName: string, input: RepositoryMigrationInput) {
+  return previewRepositoryMigration(sourceName, input)
 }
 
 async function stopAndVerify(name: string, port: number | undefined): Promise<void> {
@@ -892,38 +1314,34 @@ async function stopAndVerify(name: string, port: number | undefined): Promise<vo
   }
 }
 
-export async function discardProfile(name: string, partial = false): Promise<void> {
-  return profileLifecycle().remove(name, () => discardProfileFiles(name, partial), { allowIncomplete: partial })
-}
-
-async function discardProfileFiles(name: string, partial = false): Promise<void> {
-  const overlay = readOverlay(name)
-  if (overlay.port) {
-    await stopAndVerify(name, overlay.port)
+async function discardCreatedProfile(name: string, ownsProject: () => boolean) {
+  const verifyOwner = () => {
+    if (!ownsProject()) throw new Error('项目已更换，取消清理')
   }
-  if (!partial && !overlay.port) {
-    throw new Error('这台设备的 machine 覆盖层里没有端口')
-  }
-  for (const target of [
-    posix.join(PROFILES, name),
-    posix.join(PROJECTS, name),
-    posix.join(PATHS.bin, `superagent-cli-${name}`),
-    posix.join(PATHS.bin, `superagent-service-${name}`),
-  ]) {
-    try {
+  return profileLifecycle().remove(name, async () => {
+    verifyOwner()
+    const overlay = readOverlay(name)
+    if (overlay.port) await stopAndVerify(name, overlay.port)
+    verifyOwner()
+    removePersistedPanelToken(overlay.port)
+    for (const target of [
+      posix.join(PROFILES, name),
+      posix.join(PATHS.bin, `superagent-cli-${name}`),
+      posix.join(PATHS.bin, `superagent-service-${name}`),
+      posix.join(PROJECTS, name),
+    ]) {
+      verifyOwner()
       await rtRemoveTree(target)
-    } catch {
-      if (!partial) throw new Error(`清理 ${name} 失败`)
     }
-  }
+  }, { allowIncomplete: true })
 }
 
 export function pruneLogs(keep = 30): number {
   try {
     if (!rtExists(LOGS)) return 0
     const files = listDir(LOGS)
-      .filter(e => e.isFile() && e.name.endsWith('.log'))
-      .map(e => ({ name: e.name, at: rtStat(posix.join(LOGS, e.name)).mtimeMs }))
+      .filter((e) => e.isFile() && e.name.endsWith('.log'))
+      .map((e) => ({ name: e.name, at: rtStat(posix.join(LOGS, e.name)).mtimeMs }))
       .sort((a, b) => b.at - a.at)
     let removed = 0
     for (const file of files.slice(keep)) {
@@ -936,26 +1354,22 @@ export function pruneLogs(keep = 30): number {
   }
 }
 
-function syncOverlayBindHost(name: string): string {
+function syncMachineOverlay(name: string): void {
   const path = posix.join(PROJECTS, name, 'machine.patch.yml')
-  if (!rtExists(path)) return '127.0.0.1'
+  if (!rtExists(path)) return
   const text = rtReadText(path)
-  const current = readOverlay(name).host
-  if (current === '127.0.0.1') return '127.0.0.1'
-  const next = text.replace(
-    /(- id:\s*webserver\s*\n\s*config:\s*\n\s*host:\s*)\S+/,
-    '$1127.0.0.1',
+  const next = ensureProfileId(text, name).replace(
+    /(- id:\s*webserver\s*\n\s*config:\s*\n\s*host:\s*)\S+/, '$1127.0.0.1',
   )
   if (next !== text) rtWriteText(path, next)
-  return '127.0.0.1'
 }
 
 function readLatestStartupError(name: string, sinceMs: number): string | null {
   try {
     const files = listDir(LOGS)
-      .filter(e => e.isFile() && e.name.includes(`-${name}-`) && e.name.endsWith('.log'))
-      .map(e => ({ name: e.name, at: rtStat(posix.join(LOGS, e.name)).mtimeMs }))
-      .filter(f => f.at >= sinceMs - 3000)
+      .filter((e) => e.isFile() && e.name.includes(`-${name}-`) && e.name.endsWith('.log'))
+      .map((e) => ({ name: e.name, at: rtStat(posix.join(LOGS, e.name)).mtimeMs }))
+      .filter((f) => f.at >= sinceMs - 3000)
       .sort((a, b) => b.at - a.at)
     const latest = files[0]
     if (!latest) return null
@@ -963,20 +1377,13 @@ function readLatestStartupError(name: string, sinceMs: number): string | null {
     if (!/(startup failed|Error:|EADDRINUSE|EACCES|ENOENT)/i.test(text)) return null
     const lines = text
       .split('\n')
-      .map(l => l.trimEnd())
+      .map((l) => l.trimEnd())
       .filter(Boolean)
-    const errIdx = lines.findIndex(l => /Error:|startup failed/i.test(l))
+    const errIdx = lines.findIndex((l) => /Error:|startup failed/i.test(l))
     const slice = errIdx >= 0 ? lines.slice(errIdx, errIdx + 8) : lines.slice(-8)
     return slice.join('\n').slice(0, 800)
   } catch {
     return null
-  }
-}
-
-async function syncPendingExecutor(name: string, action: string): Promise<void> {
-  if ((action === 'start' || action === 'restart') && readProject(name).pendingExecutorSync) {
-    if (!await waitReady(name, 30_000)) throw new Error('服务未就绪，待同步的执行器配置仍保留')
-    await syncExecutorPrepareRuntime(name, () => syncTemplateScripts(['dsh', 'prepare-profile-workspace']))
   }
 }
 
@@ -1002,13 +1409,24 @@ async function runProfileService(name: string, action: string, respectStop = fal
   if (!['start', 'stop', 'restart', 'status'].includes(action)) throw new Error('unknown action')
   const overlay = readOverlay(name)
   if (!overlay.port) throw new Error('这台设备的 machine 覆盖层里没有端口')
+  if (action === 'start') {
+    if (isPortListening(overlay.port)) {
+      throw new Error(`profile ${name} 已在运行中，请使用「重启」或「停止」`)
+    }
+  }
   if (action === 'start' || action === 'restart') {
-    syncOverlayBindHost(name)
+    syncMachineOverlay(name)
+    syncTemplateScripts(['dsh', 'prepare-profile-workspace'])
+    ensureProfileServiceLoadsSkillsEnv(name)
   }
   const startedAt = Date.now()
   const dshScript = posix.join(PATHS.root, 'bundles', 'dsh-superagent', 'scripts', 'dsh-superagent')
   const baseArgs = ['--profile', name, '--url', `http://127.0.0.1:${overlay.port}`]
   if (respectStop) baseArgs.push('--respect-stop')
+  const agentEnv =
+    action === 'start' || action === 'restart'
+      ? await resolveProfileAgentRuntimeEnv(name).catch(() => ({}))
+      : {}
   // Never route local loopback health checks (http://127.0.0.1:<port>) through an inherited HTTP proxy.
   const localControlEnv: Record<string, string> = {
     HTTP_PROXY: '',
@@ -1019,6 +1437,7 @@ async function runProfileService(name: string, action: string, respectStop = fal
     all_proxy: '',
     NO_PROXY: '127.0.0.1,localhost,::1',
     no_proxy: '127.0.0.1,localhost,::1',
+    ...agentEnv,
   }
   let result = await run('python3', [dshScript, ...baseArgs, action], 6 * 60_000, localControlEnv)
   let output = [result.stdout, result.stderr].filter(Boolean).join('\n').slice(-4000)
@@ -1026,14 +1445,27 @@ async function runProfileService(name: string, action: string, respectStop = fal
   // Guard against tmux session-teardown race during `restart`: stop() exits the last window,
   // `tmux has-session` returns true right before tmux reaps the session, and `tmux new-window` fails
   // before spawning DSH. If the port is down and no startup log error exists, run a clean `start`.
-  if (!result.ok && action === 'restart' && !isPortListening(overlay.port) && !readLatestStartupError(name, startedAt)) {
-    await new Promise(resolve => setTimeout(resolve, 400))
+  if (
+    !result.ok &&
+    action === 'restart' &&
+    !isPortListening(overlay.port) &&
+    !readLatestStartupError(name, startedAt)
+  ) {
+    await new Promise((resolve) => setTimeout(resolve, 400))
     const retry = await run('python3', [dshScript, ...baseArgs, 'start'], 6 * 60_000, localControlEnv)
     output = [output, retry.stdout, retry.stderr].filter(Boolean).join('\n').slice(-4000)
     if (retry.ok) result = retry
   }
   if (result.ok) {
-    await syncPendingExecutor(name, action)
+    if (action === 'start' || action === 'restart') {
+      panelToken(overlay.port)
+      if (readProject(name).pendingExecutorSync) {
+        await waitReady(name, 30_000).catch(() => {})
+        await syncExecutorPrepareRuntime(name, () =>
+          syncTemplateScripts(['dsh', 'prepare-profile-workspace']),
+        ).catch(() => {})
+      }
+    }
     return { action, ok: true, output }
   }
 
@@ -1052,15 +1484,23 @@ async function runProfileService(name: string, action: string, respectStop = fal
       const fatal = readLatestStartupError(name, startedAt)
       if (fatal) return { action, ok: false, error: fatal, output, state: 'down' }
     }
-    await new Promise(resolve => setTimeout(resolve, 2000))
+    await new Promise((resolve) => setTimeout(resolve, 2000))
     state = await health(overlay.port)
   }
   if (desired.includes(state.state)) {
-    await syncPendingExecutor(name, action)
+    if (action === 'start' || action === 'restart') {
+      panelToken(overlay.port)
+      if (readProject(name).pendingExecutorSync) {
+        await syncExecutorPrepareRuntime(name, () =>
+          syncTemplateScripts(['dsh', 'prepare-profile-workspace']),
+        ).catch(() => {})
+      }
+    }
     return { action, ok: true, output, verified: true, state: state.state }
   }
   const latestErr = action === 'stop' ? null : readLatestStartupError(name, startedAt)
-  const error = latestErr || output.trim() || state.detail || `${action} 超时未就绪（当前状态：${state.state}）`
+  const error =
+    latestErr || output.trim() || state.detail || `${action} 超时未就绪（当前状态：${state.state}）`
   return { action, ok: false, error, output, state: state.state }
 }
 
@@ -1077,10 +1517,14 @@ export async function syncPlugins(name: string, reference?: string) {
       )
   } else {
     source = 'downloaded'
-    specs = listDownloaded(RUNTIME).map(item => item.spec)
+    specs = listDownloaded(RUNTIME).map((item) => item.spec)
   }
   if (!specs.length) throw new Error(reference ? `${reference} 没有可同步的插件` : '还没有已下载的插件')
-  const result = await run(posix.join(PATHS.dsh, 'bin', 'dsh'), ['plugin', '--profile', name, 'add', ...specs], 10 * 60_000)
+  const result = await run(
+    posix.join(PATHS.dsh, 'bin', 'dsh'),
+    ['plugin', '--profile', name, 'add', ...specs],
+    10 * 60_000,
+  )
   return { source, specs, ok: result.ok, output: (result.stdout || result.stderr).slice(-4000) }
 }
 
@@ -1092,20 +1536,33 @@ export async function removeProfile(name: string, confirm: string) {
 
 async function archiveProfileFiles(name: string) {
   const overlay = readOverlay(name)
-  if (overlay.port) await stopAndVerify(name, overlay.port)
+  if (overlay.port) {
+    await stopAndVerify(name, overlay.port)
+  }
+  removePersistedPanelToken(overlay.port)
   const stamp = new Date().toISOString().replace(/[:.]/g, '-')
   const archive = posix.join(PATHS.archive, `${name}-${stamp}`)
   rtMkdir(archive)
-  for (const [source, target] of [
-    [posix.join(PROJECTS, name), 'project'],
-    [posix.join(PROFILES, name), 'profile'],
-  ]) {
+  for (const [source, target, sentinel] of [
+    [posix.join(PROJECTS, name), 'project', 'project.json'],
+    [posix.join(PROFILES, name), 'profile', 'package.json'],
+  ] as const) {
     if (!rtExists(source)) continue
-    const result = await run('mv', [source, posix.join(archive, target)])
-    if (!result.ok) {
-      await run('cp', ['-a', source, posix.join(archive, target)])
+    const dest = posix.join(archive, target)
+    const mvRes = await run('mv', [source, dest])
+    if (!mvRes.ok) {
+      const cpRes = await run('cp', ['-a', source, dest])
+      const sentinelOk = !rtExists(posix.join(source, sentinel)) || rtExists(posix.join(dest, sentinel))
+      if (!cpRes.ok || !rtExists(dest) || !sentinelOk) {
+        if (rtExists(dest)) await rtRemoveTree(dest).catch(() => {})
+        const detail = (cpRes.stderr || cpRes.stdout || mvRes.stderr || mvRes.stdout || '复制失败').slice(
+          0,
+          300,
+        )
+        throw new Error(`归档 ${target} 失败（已保留原数据）：${detail}`)
+      }
+      await rtRemoveTree(source)
     }
-    if (rtExists(source)) await rtRemoveTree(source)
   }
   for (const wrapper of [
     posix.join(PATHS.bin, `superagent-cli-${name}`),
@@ -1122,7 +1579,10 @@ export function saveProfileModel(name: string, provider?: string, model?: string
   const project = readProject(name)
   if (!p && !m) {
     clearProfileModel(RUNTIME, name)
-    rtWriteText(posix.join(PROJECTS, name, 'project.json'), `${JSON.stringify({ ...project, model: null }, null, 2)}\n`)
+    rtWriteText(
+      posix.join(PROJECTS, name, 'project.json'),
+      `${JSON.stringify({ ...project, model: null }, null, 2)}\n`,
+    )
     return { saved: true, model: null }
   }
   if (!p || !m) throw new Error('单独指定模型时，provider 和 model 都要填')
@@ -1143,7 +1603,7 @@ export function saveProfileProviders(name: string, providers?: unknown) {
   if (!rtExists(posix.join(PROJECTS, name, 'project.json'))) throw new Error(`profile ${name} 不存在`)
   let selected: string[] | null = null
   if (Array.isArray(providers)) {
-    selected = [...new Set(providers.map(item => String(item ?? '').trim()).filter(Boolean))]
+    selected = [...new Set(providers.map((item) => String(item ?? '').trim()).filter(Boolean))]
     for (const item of selected) {
       if (!/^[a-z0-9-]+$/.test(item)) throw new Error(`provider 名不合法：${item}`)
     }
@@ -1176,7 +1636,10 @@ export function refreshProfileProviders() {
 export function saveProfileAlias(name: string, alias?: string) {
   const dir = posix.join(PROJECTS, name)
   if (!rtExists(dir)) throw new Error(`profile ${name} 不存在`)
-  const value = String(alias ?? '').trim().slice(0, 60) || null
+  const value =
+    String(alias ?? '')
+      .trim()
+      .slice(0, 60) || null
   const project = readProject(name)
   rtWriteText(posix.join(dir, 'project.json'), `${JSON.stringify({ ...project, alias: value }, null, 2)}\n`)
   return { saved: true, name, alias: value }
@@ -1185,7 +1648,7 @@ export function saveProfileAlias(name: string, alias?: string) {
 export async function pruneArchive(days = 7) {
   const maxAgeDays = Math.max(0, Number(days) || 7)
   const cutoff = Date.now() - maxAgeDays * 86_400_000
-  const entries = listDir(PATHS.archive).filter(entry => entry.isDirectory())
+  const entries = listDir(PATHS.archive).filter((entry) => entry.isDirectory())
   let removed = 0
   let kept = 0
   for (const entry of entries) {

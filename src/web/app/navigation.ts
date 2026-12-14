@@ -2,17 +2,20 @@ import type { RouteState } from '../components/Sidebar'
 
 export const globalPageTitles: Record<string, string> = {
   overview: '总览',
-  models: '共享模型',
+  models: '模型',
   plugins: '插件',
-  skills: '技能库',
+  skills: '技能',
   mcps: 'MCP 服务',
   templates: '工作流模板',
-  doctor: '环境',
-  bootstrap: '环境',
-  updates: '环境',
-  identity: '机器人身份',
-  faq: '常见问题',
-  new: '新建 profile',
+  doctor: '环境与更新',
+  bootstrap: '环境与更新',
+  updates: '环境与更新',
+  agents: '环境与更新',
+  'execution-hub': '执行器',
+  'server-settings': '服务器配置',
+  identity: '身份与渠道',
+  faq: '帮助中心',
+  new: '新建实例',
 }
 
 export function parseHash(): RouteState {

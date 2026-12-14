@@ -226,7 +226,10 @@ export async function removeDownloaded(runtime: string, name: string) {
   const dir = ensureStore(runtime)
   const node = posix.join(layout(runtime).node, 'bin', 'node')
   const pnpm = resolvePnpmEntry(runtime)
-  await run(node, [pnpm, 'remove', '--dir', dir, name], 180_000, runtimeEnv(runtime), runtime, 8 * 1024 * 1024)
+  const rmRes = await run(node, [pnpm, 'remove', '--dir', dir, name], 180_000, runtimeEnv(runtime), runtime, 8 * 1024 * 1024)
+  if (!rmRes.ok) {
+    throw new Error((rmRes.stderr || rmRes.stdout || `卸载插件 ${name} 失败`).slice(0, 400))
+  }
   const catalog = readCatalog(runtime)
   catalog.downloaded = catalog.downloaded.filter((item: any) => item.name !== name)
   writeCatalog(runtime, catalog)
@@ -555,13 +558,31 @@ export function removeProvider(runtime: string, name: string): ProvidersState {
   return readProviders(runtime)
 }
 
-export function envHasKey(runtime: string, envName?: string | null): boolean {
-  if (!envName || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(envName)) return false
+export function readProviderKey(runtime: string, envName?: string | null): string | null {
+  if (!envName || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(envName)) return null
   const path = layout(runtime).envFile
-  if (!rtExists(path)) return false
-  const pattern = new RegExp(`^\\s*(?:export\\s+)?${envName}=["']?([^"\\n]*)["']?\\s*$`, 'm')
+  if (!rtExists(path)) return null
+  const pattern = new RegExp(`^\\s*(?:export\\s+)?${envName}=(.+)\\s*$`, 'm')
   const hit = pattern.exec(rtReadText(path))
-  return Boolean(hit && normalizeKey(hit[1]))
+  if (!hit) return null
+  let raw = hit[1].trim()
+  if ((raw.startsWith('"') && raw.endsWith('"')) || (raw.startsWith("'") && raw.endsWith("'"))) {
+    if (raw.startsWith('"')) {
+      try {
+        raw = JSON.parse(raw)
+      } catch {
+        raw = raw.slice(1, -1)
+      }
+    } else {
+      raw = raw.slice(1, -1)
+    }
+  }
+  const clean = normalizeKey(raw)
+  return clean || null
+}
+
+export function envHasKey(runtime: string, envName?: string | null): boolean {
+  return Boolean(readProviderKey(runtime, envName))
 }
 
 export function setProviderKey(runtime: string, envName: string, value: string) {

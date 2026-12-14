@@ -244,4 +244,20 @@ describe('模板应用与发布提示词集成', () => {
     expect(extractManagedReleaseSection(memory.prompts.config.delivery)).toBeNull()
     expect(memory.prompts.config.delivery).toContain(originalDelivery)
   })
+
+  it('应用 claude-code 与切回 dsh 执行驱动时同步更新 executor driver 与 --executor 参数', async () => {
+    await applyWorkflowTemplateTransactional(
+      'demo',
+      { templateId: 'custom', executorType: 'claude-code' },
+      deps,
+    )
+    expect(memory.project.executorType).toBe('claude-code')
+    expect(memory.settings.blocks.executor.value.driver).toBe('claude-code')
+    expect(memory.settings.blocks.executor.value.prepare).toContain("--executor 'claude-code'")
+
+    await applyWorkflowTemplateTransactional('demo', { templateId: 'custom', executorType: 'dsh' }, deps)
+    expect(memory.project.executorType).toBe('dsh')
+    expect(memory.settings.blocks.executor.value.driver).toBe('embedded-dsh')
+    expect(memory.settings.blocks.executor.value.prepare).not.toContain('--executor')
+  })
 })
