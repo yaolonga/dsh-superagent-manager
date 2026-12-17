@@ -1,6 +1,8 @@
 import { posix } from 'node:path'
 import { checked, errorMessage, isLink, type UpdateDeploymentIo } from './io.js'
 import { temporaryUpdatePath } from './paths.js'
+import type { PrebuiltBundle } from './release/package.js'
+import { stagePrebuiltBundle, verifyReleaseDependencies } from './release/staging.js'
 
 // pnpm 的链接及 .pnpm 必须作为完整目录移动；拒绝指回共享 bundle 或暂存区外的链接。
 const VERIFY_ARTIFACT = `
@@ -30,6 +32,7 @@ export interface StagingPlan {
   targetCommit: string
   needInstall: boolean
   needBuild: boolean
+  release?: PrebuiltBundle
 }
 
 export interface PreparedBundle {
@@ -59,7 +62,8 @@ export async function prepareBundle(
         io, 'git', ['-C', source, 'checkout', '--quiet', '--detach', '-f', plan.targetCommit],
         '隔离目录切换版本失败', 30_000,
       )
-      for (const name of ['node_modules', 'lib']) {
+      if (plan.release) await stagePrebuiltBundle(plan.release, source, io)
+      for (const name of plan.release ? (plan.needInstall ? [] : ['node_modules']) : ['node_modules', 'lib']) {
         const original = posix.join(plan.bundleDir, name)
         if (await isLink(io, original)) throw new Error(`共享产物目录是符号链接，已停止更新：${original}`)
         if (io.exists(original) && !io.exists(posix.join(source, name))) {
@@ -70,18 +74,18 @@ export async function prepareBundle(
       if (plan.needInstall) {
         installing = true
         const result = await io.pnpm(
-          source, attempt === 0
-            ? ['install', '--prefer-offline', '--package-import-method=copy']
-            : ['install', '--package-import-method=copy'],
+          source, ['install', ...(plan.release ? ['--prod=false', '--ignore-scripts', '--frozen-lockfile'] : []),
+            ...(attempt === 0 ? ['--prefer-offline'] : []), '--package-import-method=copy'],
           300_000, attempt > 0,
         )
         if (!result.ok) throw new Error(`依赖安装失败：${result.stderr || result.stdout || result.code}`)
         installing = false
       }
-      if (plan.needBuild) {
+      if (plan.needBuild && !plan.release) {
         const result = await io.pnpm(source, ['build'], 180_000, false)
         if (!result.ok) throw new Error(`构建失败：${result.stderr || result.stdout || result.code}`)
       }
+      if (plan.release) await verifyReleaseDependencies(io, source)
       for (const name of ['node_modules', 'lib']) await verifyArtifact(io, posix.join(source, name))
       if (!io.exists(posix.join(source, 'lib', 'index.js'))) throw new Error('构建结束但插件入口 lib/index.js 缺失')
       // 独立文件副本不再与构建进程共享 inode，可用短 rename 推广到公共路径。

@@ -11,8 +11,9 @@ import {
   rtSymlink,
   rtWriteText,
 } from '../../infra/runtime.js'
+import { requireProfileExecutor } from '../local-agents/index.js'
+import { ensureGitExclude, writeProfileRuntimeEnv } from '../profile-env/runtime.js'
 import {
-  ensureGitExclude,
   mergeGroupedEnv,
   mergeGroupedEnvRefs,
   mergeSharedEnv,
@@ -22,8 +23,7 @@ import {
   redactSharedEnv,
   resolveEffectiveGroupValues,
   sharedEnvToValueMap,
-  writeProfileRuntimeEnv,
-} from '../profile-env.js'
+} from '../profile-env/values.js'
 import { assertValidMcpId, listMcps } from './definitions.js'
 import { applyManagedMcpOverlay, renderExecutorMcpJson } from './render.js'
 
@@ -77,6 +77,7 @@ export async function syncProfileMcpsAndEnv(
   const projectPath = posix.join(PROJECTS, profileName, 'project.json')
   const project = readProject(profileName)
   const executorType: ExecutorKind = options.executorType ?? project.executorType ?? 'dsh'
+  const { mcp } = requireProfileExecutor(executorType)
   const nextSharedEnv =
     options.sharedEnvInput !== undefined
       ? mergeSharedEnv(project.sharedEnv, options.sharedEnvInput)
@@ -152,7 +153,7 @@ export async function syncProfileMcpsAndEnv(
   let overlayChanged = false
   if (rtExists(overlayPath)) {
     const prevOverlay = rtReadText(overlayPath)
-    const nextOverlay = applyManagedMcpOverlay(prevOverlay, executorType === 'dsh' ? resolvedDefs : [])
+    const nextOverlay = applyManagedMcpOverlay(prevOverlay, mcp === 'dsh-overlay' ? resolvedDefs : [])
     if (nextOverlay !== prevOverlay) {
       rtWriteText(overlayPath, nextOverlay)
       overlayChanged = true
@@ -162,7 +163,7 @@ export async function syncProfileMcpsAndEnv(
   // 3. Sync data/projects/<profile>/mcp.json + repo/.mcp.json for external executors
   const profileMcpJson = posix.join(PROJECTS, profileName, 'mcp.json')
   let mcpJsonChanged = false
-  if (cleanMcps.length && executorType !== 'dsh') {
+  if (cleanMcps.length && mcp === 'workspace-json') {
     const nextMcpJson = renderExecutorMcpJson(resolvedDefs, effectiveMcpEnv)
     const prevMcpJson = rtExists(profileMcpJson) ? rtReadText(profileMcpJson) : ''
     if (nextMcpJson !== prevMcpJson) {
@@ -179,7 +180,7 @@ export async function syncProfileMcpsAndEnv(
   if (rtExists(repoDir)) {
     const repoMcpJson = posix.join(repoDir, '.mcp.json')
     const isManagedLink = rtIsSymlink(repoMcpJson) && rtReadLink(repoMcpJson) === profileMcpJson
-    if (cleanMcps.length && executorType !== 'dsh') {
+    if (cleanMcps.length && mcp === 'workspace-json') {
       if (rtExists(repoMcpJson) && !rtIsSymlink(repoMcpJson)) {
         skippedRepoMcpLink = true
       } else {

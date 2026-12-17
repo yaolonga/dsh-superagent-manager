@@ -1,5 +1,5 @@
 import { posix } from 'node:path'
-import type { ExecutorKind, WorkflowTemplate } from '../../shared/types.js'
+import type { ProfileWorkspaceLayout, WorkflowTemplate } from '../../shared/types.js'
 import { normalizeReleaseWorkflow } from '../../shared/release-workflow.js'
 import { PATHS } from '../infra/exec.js'
 import { rtExists, rtListDir, rtMkdir, rtReadJson, rtRemoveFileSync, rtWriteText } from '../infra/runtime.js'
@@ -265,7 +265,7 @@ export function buildPrepareCommand(options: {
   baseBranch: string
   branchPrefix: string
   linkNodeModules: boolean
-  executorType?: ExecutorKind
+  workspace: ProfileWorkspaceLayout
 }): string {
   const branchExpr = options.baseBranch.trim() || 'HEAD'
   if (/[\0\r\n]/.test(branchExpr)) throw new Error('基准分支包含非法字符')
@@ -274,12 +274,9 @@ export function buildPrepareCommand(options: {
   const clone = assertSafeClonePath(options.cloneDir)
   const fetchUrl = options.repoUrl.trim()
   const linkFlag = options.linkNodeModules ? ' --link-node-modules' : ''
-  const execFlag =
-    options.executorType && options.executorType !== 'dsh'
-      ? ` --executor ${shellQuote(options.executorType)}`
-      : ''
+  const workspaceFlags = ` --skill-dir ${shellQuote(options.workspace.skillDirectory)} --mcp-layout ${shellQuote(options.workspace.mcp)}`
   const helper =
     `${shellQuote(`${PATHS.bin}/prepare-profile-workspace`)} ` +
-    `--profile ${shellQuote(options.profileName)} --dir "$DSH_SUPERAGENT_DIR"${execFlag}${linkFlag}`
+    `--profile ${shellQuote(options.profileName)} --dir "$DSH_SUPERAGENT_DIR"${workspaceFlags}${linkFlag}`
   return `git -C ${shellQuote(clone)} fetch --no-tags ${shellQuote(fetchUrl)} "\${DSH_SUPERAGENT_GITHUB_PR_HEAD:-${branchExpr}}:refs/dsh-superagent/$DSH_SUPERAGENT_TICKET" && git -C ${shellQuote(clone)} worktree add -b "${prefix}/$DSH_SUPERAGENT_NAME" "$DSH_SUPERAGENT_DIR" "refs/dsh-superagent/$DSH_SUPERAGENT_TICKET" && ${helper}`
 }

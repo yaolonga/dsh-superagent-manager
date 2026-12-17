@@ -1,6 +1,7 @@
-import type { ExecutorKind, ProfileSharedVar, SkillBindingConflict, SkillSummary } from '@shared/types'
+import type { ExecutorKind, ProfileExecutorOption, ProfileSharedVar, SkillBindingConflict, SkillSummary } from '@shared/types'
 import { useEffect, useState } from 'react'
 import { client } from '../../api/client'
+import { AgentStrategyIcon } from '../agent-icons'
 import { EnvFieldInput } from '../resource-env/EnvFieldInput'
 
 interface ProfileSkillsPickerProps {
@@ -44,6 +45,16 @@ export function ProfileSkillsPicker({
 }: ProfileSkillsPickerProps) {
   const [conflicts, setConflicts] = useState<SkillBindingConflict[]>([])
   const [checking, setChecking] = useState(false)
+  const [executors, setExecutors] = useState<ProfileExecutorOption[]>([])
+  const [executorError, setExecutorError] = useState(false)
+
+  useEffect(() => {
+    let current = true
+    client.profileExecutors().then(({ executors }) => {
+      if (current) setExecutors(executors)
+    }).catch(() => { if (current) setExecutorError(true) })
+    return () => { current = false }
+  }, [])
 
   useEffect(() => {
     if (!selectedSkills.length) {
@@ -108,15 +119,31 @@ export function ProfileSkillsPicker({
     <div>
       <div className="form-2col" style={{ marginBottom: 12 }}>
         <div className="field">
-          <label htmlFor={`${pickerPrefix}-executor-type`}>执行器技能目录映射</label>
-          <select
-            id={`${pickerPrefix}-executor-type`}
-            value={executorType}
-            onChange={(e) => onChangeExecutorType(e.target.value as ExecutorKind)}
-          >
-            <option value="dsh">DSH / Codex (.agents/skills/)</option>
-            <option value="claude-code">Claude Code (.claude/skills/)</option>
-          </select>
+          <label htmlFor={`${pickerPrefix}-executor-type`}>
+            {profileName ? '技能与 MCP 挂载方式' : '初始默认执行器'}
+          </label>
+          <div className="agent-select">
+            <AgentStrategyIcon id={executorType} size={18} />
+            <select
+              id={`${pickerPrefix}-executor-type`}
+              value={executorType}
+              disabled={!executors.length}
+              onChange={(e) => onChangeExecutorType(e.target.value)}
+            >
+              {!executors.some(option => option.id === executorType) && <option value={executorType} disabled>
+                {executorType === 'dsh' ? '内置 DSH' : executorType}
+              </option>}
+              {executors.map(({ id, name, skillDirectory }) => <option key={id} value={id}>
+                {name}（{skillDirectory}/）
+              </option>)}
+            </select>
+          </div>
+          {executorError && <span className="hint">执行器选项读取失败，请刷新重试。</span>}
+          <span className="hint">
+            {profileName
+              ? '此处仅配置工作区挂载。要修改派工，请在插件的「工单执行智能体」中设置路由。'
+              : '本机指运行插件的环境。创建后可在插件的「工单执行智能体」中设置远端目标和路由规则。'}
+          </span>
         </div>
         <div className="field">
           <label htmlFor={`${pickerPrefix}-skills-status`}>统一技能库状态</label>

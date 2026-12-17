@@ -67,12 +67,11 @@ vi.mock('../../src/server/services/catalog.js', () => ({
   writeProfileProviders: vi.fn(),
 }))
 vi.mock('../../src/server/services/identity.js', () => ({ readDingtalkIdentity: () => undefined }))
-vi.mock('../../src/server/services/skills.js', () => ({
-  listSkills: () => [],
-  ensureProfileServiceLoadsSkillsEnv: vi.fn(),
-  syncProfileSkillsAndEnv: vi.fn(),
-}))
-vi.mock('../../src/server/services/mcps.js', () => ({ listMcps: () => [], syncProfileMcpsAndEnv: vi.fn() }))
+vi.mock('../../src/server/services/profile-env/runtime.js', () => ({ ensureProfileServiceLoadsSkillsEnv: vi.fn() }))
+vi.mock('../../src/server/services/skills/catalog.js', () => ({ listSkills: () => [] }))
+vi.mock('../../src/server/services/skills/bindings.js', () => ({ syncProfileSkillsAndEnv: vi.fn() }))
+vi.mock('../../src/server/services/mcps/definitions.js', () => ({ listMcps: () => [] }))
+vi.mock('../../src/server/services/mcps/bindings.js', () => ({ syncProfileMcpsAndEnv: vi.fn() }))
 vi.mock('../../src/server/services/templates.js', () => ({
   getTemplate: () => null,
   assertSafeClonePath: (value: string) => value,

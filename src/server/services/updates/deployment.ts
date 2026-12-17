@@ -4,6 +4,7 @@ import { checked, errorMessage, type UpdateDeploymentIo } from './io.js'
 import { cleanupUpdatePath, validateUpdatePaths } from './paths.js'
 import { recoverableBundleUpdate } from './recovery.js'
 import { isDshCompatible } from './semver.js'
+import type { PrebuiltBundle, ReleaseSource } from './release/package.js'
 import { prepareBundle, verifyArtifact, type PreparedBundle } from './staging.js'
 
 export interface UpdateStateRecord {
@@ -12,6 +13,8 @@ export interface UpdateStateRecord {
   currentCommit: string | null
   currentTag: string | null
   updatedAt: string
+  currentRelease?: ReleaseSource | null
+  previousRelease?: ReleaseSource | null
 }
 
 export interface BundleDeploymentOptions {
@@ -23,6 +26,16 @@ export interface BundleDeploymentOptions {
   forceRestart?: boolean
   currentTag?: string | null
   targetStateTag?: string | null
+  release?: PrebuiltBundle
+  currentState?: UpdateStateRecord
+}
+
+function dependencyFingerprint(pkg: Record<string, unknown>): string {
+  const normalize = (value: any): any => value && typeof value === 'object'
+    ? Array.isArray(value) ? value.map(normalize) : Object.fromEntries(Object.keys(value).sort().map(key => [key, normalize(value[key])]))
+    : value ?? null
+  return JSON.stringify(['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies',
+    'peerDependenciesMeta', 'pnpm', 'packageManager', 'engines'].map(key => normalize(pkg[key])))
 }
 
 /** 安装、构建在副本完成；推广源码、产物及更新记录构成一个可恢复边界。 */
@@ -34,6 +47,7 @@ export async function deployBundle(
   validateUpdatePaths(bundle, stateFile)
   const before = await checked(io, 'git', ['-C', bundle, 'rev-parse', 'HEAD'], '读取当前 commit 失败')
   const beforeCommit = before.stdout.trim()
+  const currentRelease = options.currentState?.currentCommit === beforeCommit ? options.currentState.currentRelease : null
   if (!/^[a-f\d]{40,64}$/i.test(beforeCommit) || !/^[a-f\d]{40,64}$/i.test(targetCommit))
     throw new Error('更新 commit 格式不合法，已停止更新')
   const tag = await io.run('git', ['-C', bundle, 'describe', '--tags', '--exact-match'], 10_000)
@@ -55,19 +69,28 @@ export async function deployBundle(
     '读取版本差异失败，已停止更新',
   )
   const changed = diff.stdout.split('\0').filter(Boolean)
-  const needInstall = !io.exists(posix.join(bundle, 'node_modules')) || changed.some(f => /^(pnpm-lock\.yaml|package\.json)$/.test(f))
-  const needBuild = needInstall || !io.exists(posix.join(bundle, 'lib', 'index.js')) ||
-    changed.some(f => /^(src\/|lib\/|tsdown\.config\.ts$|package\.json$)/.test(f))
-  const needRestart = Boolean(options.forceRestart) || needBuild || changed.length === 0 ||
+  let needInstall = !io.exists(posix.join(bundle, 'node_modules')) ||
+    changed.some(f => /^(pnpm-lock\.yaml|\.npmrc|\.pnpmfile\.[cm]?js)$/.test(f))
+  if (changed.includes('package.json')) {
+    if (!options.release) needInstall = true
+    else {
+      const prior = await checked(io, 'git', ['-C', bundle, 'show', `${beforeCommit}:package.json`], '读取原依赖清单失败')
+      try { needInstall ||= dependencyFingerprint(JSON.parse(prior.stdout)) !== dependencyFingerprint(nextPkg) }
+      catch { throw new Error('原依赖清单无效，已停止更新') }
+    }
+  }
+  const needBuild = !options.release && (Boolean(currentRelease) || needInstall || !io.exists(posix.join(bundle, 'lib', 'index.js')) ||
+    changed.some(f => /^(src\/|lib\/|tsdown\.config\.ts$|package\.json$)/.test(f)))
+  const needRestart = Boolean(options.forceRestart || options.release) || needBuild || changed.length === 0 ||
     changed.some(f => /^(src\/|lib\/|prompts\/|locale\/|skills\/|cordis\.patch\.yml$|package\.json$|tsdown\.config\.ts$)/.test(f))
   const base = {
     from: beforeTag || beforeCommit.slice(0, 7), to: targetLabel, tag: targetLabel,
     installed: false, built: false, needRestart: false, runningProfiles: [] as string[],
   }
   let prepared: PreparedBundle | undefined
-  if (needInstall || needBuild) {
+  if (needInstall || needBuild || options.release) {
     try {
-      prepared = await prepareBundle({ bundleDir: bundle, targetCommit, needInstall, needBuild }, io)
+      prepared = await prepareBundle({ bundleDir: bundle, targetCommit, needInstall, needBuild, release: options.release }, io)
     } catch (error) {
       return { ...base, ok: false, error: errorMessage(error) }
     }
@@ -94,6 +117,8 @@ export async function deployBundle(
       previousCommit: beforeCommit, previousTag: beforeTag, currentCommit: targetCommit,
       currentTag: options.targetStateTag === undefined ? targetLabel : options.targetStateTag,
       updatedAt: new Date().toISOString(),
+      previousRelease: currentRelease ?? null,
+      currentRelease: options.release ? { repo: options.release.repo, tag: options.release.tag, sha256: options.release.sha256 } : null,
     }
     io.writeText(stateFile, `${JSON.stringify(record, null, 2)}\n`)
   })

@@ -9,6 +9,7 @@ import {
   describeManagerInstallation,
   locateManagerPackage,
   managerCommand,
+  portableStartCommand,
   readManagerContext,
   selectManagerActive,
 } from '../../../src/server/services/updates/manager/context.js'
@@ -206,14 +207,11 @@ describe('Manager 宿主安装上下文与正式版本命令', () => {
     expect(selectManagerActive(context, null)).toBeNull()
   })
 
-  it('迁移没有入口版本的旧active时，已升级的npm包不会退回旧版本', () => {
+  it.each(['0.3.1', '0.4.0', '0.5.0'])('缺少启动入口版本时忽略 active，即使候选版本为 %s', version => {
     const context = readManagerContext({ launcherVersion: '0.4.0' })
-    const old = { packageRoot: join(root, 'selected'), version: '0.3.1' }
-    const equal = { ...old, version: '0.4.0' }
-    const newer = { ...old, version: '0.5.0' }
-    expect(selectManagerActive(context, old)).toBeNull()
-    expect(selectManagerActive(context, equal)).toBe(equal)
-    expect(selectManagerActive(context, newer)).toBe(newer)
+    const active = { packageRoot: join(root, 'selected'), version }
+    // @ts-expect-error 模拟磁盘上缺少必填 launcherVersion 的记录。
+    expect(selectManagerActive(context, active)).toBeNull()
   })
 
   it('缺失CLI明确禁止更新，源码与正式包只影响安装类型，不更换运行根', () => {
@@ -229,5 +227,34 @@ describe('Manager 宿主安装上下文与正式版本命令', () => {
       reason: expect.stringContaining('缺少管理台 CLI'),
     })
     expect(context.runtimeRoot).toBe("/home/test/project's runtime")
+  })
+
+  it('通用启动命令不暴露宿主机绝对路径，仅在非默认参数时附加标志', () => {
+    const npmRoot = join(root, 'global', 'node_modules', 'dsh-superagent-manager')
+    const npxRoot = join(root, 'cache', '_npx', '123', 'node_modules', 'dsh-superagent-manager')
+    for (const targetRoot of [npmRoot, npxRoot]) {
+      mkdirSync(join(targetRoot, 'dist', 'server'), { recursive: true })
+      writeFileSync(join(targetRoot, 'package.json'), JSON.stringify({ name: 'dsh-superagent-manager', version: '0.4.0' }))
+      writeFileSync(join(targetRoot, 'dist', 'server', 'cli.mjs'), 'fixture')
+    }
+    const defaultRoot = '/home/test/.dsh-superagent-manager'
+    const npmCtx = readManagerContext({ launcherRoot: npmRoot, runtimeRoot: defaultRoot, wslDistro: 'Ubuntu-22.04' })
+    expect(portableStartCommand(npmCtx, { defaultRoot })).toBe('dsh-superagent-manager start')
+
+    const npxCtx = readManagerContext({ launcherRoot: npxRoot, runtimeRoot: defaultRoot, wslDistro: 'Ubuntu-22.04' })
+    expect(portableStartCommand(npxCtx, { defaultRoot })).toBe('npx dsh-superagent-manager start')
+
+    const customCtx = readManagerContext({
+      launcherRoot: npmRoot,
+      runtimeRoot: '/custom/manager root',
+      wslDistro: 'Debian',
+    })
+    expect(portableStartCommand(customCtx, { defaultRoot, explicitWslDistro: true })).toContain(
+      'dsh-superagent-manager start --root',
+    )
+    expect(portableStartCommand(customCtx, { defaultRoot, explicitWslDistro: true })).toContain('--wsl-distro Debian')
+
+    const sourceCtx = readManagerContext({ runtimeRoot: defaultRoot })
+    expect(portableStartCommand(sourceCtx, { defaultRoot })).toBe('node dist/server/cli.mjs start')
   })
 })

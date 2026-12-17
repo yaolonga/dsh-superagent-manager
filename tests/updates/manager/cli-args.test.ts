@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { parseManagerCliArguments } from '../../../src/server/cli-args.js'
 
 describe('Manager CLI 参数解析', () => {
-  it('无参数兼容默认启动，显式 start 保留相同默认值', () => {
+  it('无参数和显式 start 使用相同默认值', () => {
     const defaults = { command: 'start', source: 'release', open: false, printToken: false }
     expect(parseManagerCliArguments([])).toEqual(defaults)
     expect(parseManagerCliArguments(['start'])).toEqual(defaults)
@@ -33,10 +33,11 @@ describe('Manager CLI 参数解析', () => {
     expect(parseManagerCliArguments(['--print-token']).printToken).toBe(true)
   })
 
-  it('旧 --update 指令保持 Release 目标和完整实例参数', () => {
+  it('update --tag 指定 Release 目标和完整实例参数', () => {
     expect(
       parseManagerCliArguments([
-        '--update',
+        'update',
+        '--tag',
         'v0.4.0',
         '--repo',
         'example/manager',
@@ -110,7 +111,7 @@ describe('Manager CLI 参数解析', () => {
     ['--root', '--open'],
     ['update', '--source'],
     ['update', '--version'],
-    ['--update'],
+    ['update', '--tag'],
     ['--host', '   '],
   ])('拒绝缺值参数%s', (...argv) => {
     expect(() => parseManagerCliArguments(argv)).toThrow('参数缺少值')
@@ -142,12 +143,8 @@ describe('Manager CLI 参数解析', () => {
     expect(() => parseManagerCliArguments(argv)).toThrow('多余的位置参数')
   })
 
-  it.each([
-    ['--update', 'v0.4.0', 'update'],
-    ['start', '--update', 'v0.4.0'],
-    ['--update', 'v0.4.0', '--source', 'npm'],
-  ])('拒绝旧 --update 和新命令混用%s', (...argv) => {
-    expect(() => parseManagerCliArguments(argv)).toThrow()
+  it('拒绝已移除的 --update 参数', () => {
+    expect(() => parseManagerCliArguments(['--update', 'v0.4.0'])).toThrow('未知参数：--update')
   })
 
   it.each([

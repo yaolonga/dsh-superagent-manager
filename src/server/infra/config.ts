@@ -22,8 +22,6 @@ export interface RootLayout {
   dsh: string
   gh: string
   lark: string
-  codex: string
-  claudeCode: string
   agentsDir: string
   agentsEnvFile: string
   cache: string
@@ -74,8 +72,6 @@ export function layout(root: string, dshHomeOverride?: string): RootLayout {
     dsh: posix.join(root, 'toolchain', 'dsh'),
     gh: posix.join(root, 'toolchain', 'gh'),
     lark: posix.join(root, 'toolchain', 'lark'),
-    codex: posix.join(root, 'toolchain', 'codex'),
-    claudeCode: posix.join(root, 'toolchain', 'claude-code'),
     agentsDir: posix.join(root, 'toolchain', 'agents'),
     agentsEnvFile: posix.join(configDir, 'agents.env'),
     cache: posix.join(root, 'cache'),

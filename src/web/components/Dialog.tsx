@@ -57,7 +57,7 @@ export function DialogModal({
           </button>
         </div>
         <div className="modal-body">
-          <p className="muted" style={{ margin: 0 }}>
+          <p className="muted" style={{ margin: 0, overflowWrap: 'anywhere' }}>
             {dialog.message}
           </p>
           {dialog.kind === 'text' ? (

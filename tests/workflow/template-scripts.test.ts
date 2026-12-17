@@ -5,7 +5,7 @@ import { posix } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import {
-  IS_WIN_HOST, WSL_INFO, rtExec, rtExists, rtReadText, rtRemoveTree, rtWriteText,
+  IS_WIN_HOST, WSL_INFO, rtExec, rtExecWithInput, rtExists, rtReadText, rtRemoveTree, rtWriteText,
 } from '../../src/server/infra/runtime.js'
 
 function template(name: string) {
@@ -19,12 +19,29 @@ describe('技能与 MCP 的实际启动脚本装配', () => {
     expect(script).toContain('$BASE/toolchain/dsh/bin/dsh')
     expect(script).toContain('link:$BASE/bundles/dsh-superagent')
     expect(script).toContain('skills.env')
-    expect(script).toContain('"$PORT" "$REPO" "$CLONE" "$ALLOW" "$BRANCH" "$REPOSITORY_PROVIDER" "$REPOSITORY_BASE_URL" "$PROFILE"')
+    expect(script).toContain('"$PORT" "$REPO" "$CLONE" "$ALLOW" "$BRANCH" "$REPOSITORY_PROVIDER" "$REPOSITORY_BASE_URL" "$PROFILE" "$INITIAL_EXECUTOR"')
     expect(script).toMatch(/- id: dsh-superagent\r?\n  config:\r?\n    profileId: "\$PROFILE"/)
     const configure = template('configure-project.py')
     expect(configure).toContain('prepare-profile-workspace')
     expect(configure).toContain('shlex.quote(profile)')
-    expect(configure).toContain('source_config["baseBranch"]')
+    expect(configure).toContain('"baseBranch": base_branch')
+  })
+
+  it.runIf(!IS_WIN_HOST || WSL_INFO.available)('按初始化选项生成本机路由，内置 DSH 沿用插件默认值', async () => {
+    const code = `__name__ = "configure_project"
+${template('configure-project.py')}
+print(json.dumps([initial_executor_settings("dsh", "prepare"),
+  initial_executor_settings("fixture-agent", "prepare", ".fixture/skills", "workspace-json")]))`
+    const result = await rtExecWithInput('python3', ['-B', '-'], code, { timeout: 10_000 })
+    expect(result.ok, result.stderr).toBe(true)
+    const [builtin, local] = JSON.parse(result.stdout)
+    expect(builtin).toEqual({ prepare: 'prepare' })
+    const { prepare, routing, ...extra } = local
+    expect(extra).toEqual({})
+    expect(prepare).toBe('prepare --skill-dir .fixture/skills --mcp-layout workspace-json')
+    expect(routing.rules).toEqual([])
+    expect(routing.targets.find((target: { id: string }) => target.id === routing.defaultTargetId))
+      .toMatchObject({ kind: 'hosted-agent', nodeId: 'self', providerId: 'fixture-agent' })
   })
 
   it.runIf(!IS_WIN_HOST || WSL_INFO.available)('真正的 dsh shim 只读所选 Profile 的 skills.env，使用假 DSH 验证', async () => {

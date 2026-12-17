@@ -13,13 +13,13 @@ import type {
 import { useEffect, useRef, useState } from 'react'
 import { client } from '../api/client'
 import { Dropdown } from '../components/Dropdown'
-import { ProfileMcpsPicker } from '../components/ProfileMcpsPicker'
+import { ProfileMcpsPicker } from '../components/mcps/ProfileMcpsPicker'
 import {
   ProfileSharedEnvEditor,
   type ProfileSharedVarRow,
   fromSharedVarRows,
-} from '../components/ProfileSharedEnvEditor'
-import { ProfileSkillsPicker } from '../components/ProfileSkillsPicker'
+} from '../components/resource-env/ProfileSharedEnvEditor'
+import { ProfileSkillsPicker } from '../components/skills/ProfileSkillsPicker'
 import {
   PROFILE_SOURCE_BY_ID,
   PROFILE_SOURCE_STRATEGIES,
@@ -158,7 +158,7 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
         onToast(err, true)
         return
       }
-      const { extraPayload, config, meta } = activeSourceStrategy.buildSaveArgs(
+      const { extraPayload, config } = activeSourceStrategy.buildSaveArgs(
         enabledState,
         overview?.runtime,
       )
@@ -167,7 +167,6 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
         enabledRow: true,
         ...(extraPayload ?? {}),
         value: { enabled: true, config },
-        meta: { [sourceId]: meta },
       }
     }
     setSubmitting(true)
@@ -268,6 +267,7 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
             </li>
           )}
         </ol>
+        {job.warning && <p className="hint" role="status">{job.warning}</p>}
         {job.error ? (
           <pre
             style={{
@@ -870,7 +870,6 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
             mcpEnvRefs={mcpEnvRefs}
             onChangeMcpEnvRefs={setMcpEnvRefs}
             sharedVars={sharedEnvRows}
-            executorType={executorType}
           />
         </div>
 

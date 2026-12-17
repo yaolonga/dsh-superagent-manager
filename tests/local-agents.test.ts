@@ -10,7 +10,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, posix } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { layout } from '../src/server/infra/config.js'
 import {
   CLAUDE_ENV_BIN,
@@ -18,12 +18,12 @@ import {
   createClaudeCodeAgentAdapter,
   normalizeClaudeBaseUrl,
   parseClaudeVersion,
-} from '../src/server/services/local-agents/claude-code.js'
+} from '../src/server/services/local-agents/adapters/claude-code/adapter.js'
 import {
   createCodexAgentAdapter,
   isWindowsMountPath,
   parseCodexVersion,
-} from '../src/server/services/local-agents/codex.js'
+} from '../src/server/services/local-agents/adapters/codex/adapter.js'
 import {
   createAgentRuntimeRegistry,
   renderAgentsEnvFile,
@@ -134,6 +134,7 @@ function makeHarness(
       }
     },
     writeText: (p, content) => ensureHostFile(p, content),
+    writeTextAtomic: (p, content) => ensureHostFile(p, content),
     chmod: () => {},
     mkdir: (p) => mkdirSync(toHost(p), { recursive: true }),
     listProviders: () =>
@@ -342,6 +343,117 @@ afterEach(() => {
   }
 })
 
+it('stores portable Codex defaults separately from existing native settings and rejects stale or node-specific writes', () => {
+  const { registry, deps, paths, ensureHostFile, execCalls } = makeHarness()
+  const native = { localAgents: { codex: { authMode: 'provider', providerName: 'my-relay', model: 'native-model' } } }
+  ensureHostFile(paths.configFile, JSON.stringify(native))
+
+  const { snapshot: empty } = registry.executionDefaults('codex')
+  expect(empty.values).toEqual({})
+  const saved = registry.saveExecutionDefaults('codex', empty.revision, { model: 'portable-model', reasoningEffort: 'high' })
+  expect(registry.executionDefaults('codex').snapshot).toEqual(saved)
+  expect(deps.readJson(paths.configFile)).toEqual(native)
+  expect(execCalls).toHaveLength(0)
+
+  expect(() => registry.saveExecutionDefaults('codex', empty.revision, {})).toThrow('重新打开配置')
+  for (const values of [{ providerName: 'my-relay' }, { model: '/home/tester/models/codex' }]) {
+    expect(() => registry.saveExecutionDefaults('codex', saved.revision, values)).toThrow()
+  }
+  expect(registry.executionDefaults('codex').snapshot).toEqual(saved)
+})
+
+describe('local-agent discovery', () => {
+  it('reports update-check capability for dedicated CLI adapters', async () => {
+    const { registry } = makeHarness({ systemBins: { '/usr/bin/codex': {}, '/usr/bin/claude': {} } })
+    const { agents } = await registry.list()
+    expect(agents.map((agent) => [agent.id, agent.capabilities.supportsUpdateCheck])).toEqual([
+      ['codex', true],
+      ['claude-code', true],
+    ])
+  })
+
+  it('keeps detection read-only across credential changes and provider removal until explicitly applied', async () => {
+    const harness = makeHarness({ systemBins: { '/usr/bin/codex': {}, '/usr/bin/claude': {} } })
+    const { registry, deps, providers, secrets, paths } = harness
+    await registry.configure('codex', { authMode: 'provider', providerName: 'my-relay' })
+    await registry.configure('claude-code', { authMode: 'provider', providerName: 'claude-relay' })
+    const writes = vi.spyOn(deps, 'writeText')
+    const mkdir = vi.spyOn(deps, 'mkdir')
+    const chmod = vi.spyOn(deps, 'chmod')
+    secrets.MY_RELAY_API_KEY = 'rotated-codex'
+    secrets.ANTHROPIC_API_KEY = 'rotated-claude'
+    for (let pass = 0; pass < 10; pass++) {
+      const { agents } = await registry.list()
+      expect(agents).toHaveLength(2)
+      for (const agent of agents) {
+        expect(agent.available).toBe(true)
+        expect(agent.auth.detail).toContain('重新保存')
+        expect(agent.modelConfig.configSyncedAt).toBeNull()
+      }
+    }
+    await registry.resolveProfileEnv(null, { syncFile: false })
+    await registry.get('codex', { checkUpdate: true })
+    await registry.get('claude-code', { checkUpdate: true })
+    expect(writes).not.toHaveBeenCalled()
+    expect(mkdir).not.toHaveBeenCalled()
+    expect(chmod).not.toHaveBeenCalled()
+    await registry.resolveProfileEnv(null, { syncFile: true })
+    const codexPath = posix.join(paths.agentsDir, 'codex', 'home', 'auth.json')
+    const claudePath = posix.join(paths.agentsDir, 'claude-code', 'home', 'settings.json')
+    expect(deps.readJson(codexPath).OPENAI_API_KEY).toBe('rotated-codex')
+    expect(deps.readJson(claudePath).env.ANTHROPIC_API_KEY).toBe('rotated-claude')
+
+    providers.length = 0
+    writes.mockClear()
+    for (const agent of (await registry.list()).agents) {
+      if (agent.modelConfig.modelSource === 'provider') expect(agent.modelConfig.providerReady).toBe(false)
+      if (agent.id === 'codebuddy') expect(agent.auth.status).toBe('unknown')
+    }
+    expect(writes).not.toHaveBeenCalled()
+    await registry.syncFromProviders()
+    expect(deps.readJson(codexPath)).toEqual({})
+    expect(deps.readJson(claudePath)).toEqual({})
+  })
+
+  it('keeps the entire catalog visible on per-agent failure and retries on the next refresh', async () => {
+    const { registry, adapter, deps, paths } = makeHarness({ systemBins: { '/usr/bin/claude': {} } })
+    vi.spyOn(adapter, 'probe').mockRejectedValueOnce(new Error('private command output'))
+    const { agents } = await registry.list()
+    expect(agents[0]).toMatchObject({ id: 'codex', available: false, probeFailed: true })
+    expect(agents[0].error).toContain('检测失败')
+    expect(agents[0].error).not.toContain('private command output')
+    expect(agents[1]).toMatchObject({ id: 'claude-code', available: true })
+    expect((await registry.list()).agents[0]).toMatchObject({ available: false, error: null })
+    expect(deps.exists(paths.agentsEnvFile)).toBe(false)
+  })
+
+  it('preserves the applied environment when a partial probe cannot confirm an installed agent', async () => {
+    const { registry, adapter, deps, paths } = makeHarness()
+    await registry.install('codex')
+    await registry.configure('codex', { authMode: 'provider', providerName: 'my-relay' })
+    const previous = deps.readText!(paths.agentsEnvFile)
+    expect(previous).toContain('export DSH_SUPERAGENT_CODEX_HOME=')
+    vi.spyOn(adapter, 'probe').mockRejectedValueOnce(new Error('probe failed'))
+    const { agents } = await registry.list()
+    await expect(registry.syncAgentsEnvFile(agents)).rejects.toThrow('保留原有智能体环境配置')
+    expect(deps.readText!(paths.agentsEnvFile)).toBe(previous)
+  })
+
+  it.each(['codex', 'claude-code'])('keeps %s paths on temporary version check failure', async (id) => {
+    const { registry, deps, paths } = makeHarness()
+    const installed = await registry.install(id)
+    const previous = deps.readText!(paths.agentsEnvFile)
+    const run = deps.run
+    deps.run = (cmd, args, ...options) =>
+      cmd === installed.binPath && args[0] === '--version'
+        ? Promise.resolve({ ok: false, code: 1, stdout: '', stderr: 'timed out' })
+        : run(cmd, args, ...options)
+    expect((await registry.get(id)).probeFailed).toBe(true)
+    await expect(registry.syncAgentsEnvFile()).rejects.toThrow('检测失败')
+    expect(deps.readText!(paths.agentsEnvFile)).toBe(previous)
+  })
+})
+
 describe('Local Agent Runtime Manager (Codex CLI)', () => {
   it('rejects WSL /mnt/ Windows wrappers and fake codex binaries missing @openai/codex-linux-x64', async () => {
     const h = makeHarness({
@@ -393,7 +505,9 @@ describe('Local Agent Runtime Manager (Codex CLI)', () => {
 
     const resolvedEnv = await h.registry.resolveProfileEnv()
     expect(resolvedEnv.DSH_SUPERAGENT_CODEX_BIN).toBeUndefined()
-    expect(readFileSync(h.toHost(h.paths.agentsEnvFile), 'utf8')).toBe(renderAgentsEnvFile({}))
+    expect(readFileSync(h.toHost(h.paths.agentsEnvFile), 'utf8')).toBe(renderAgentsEnvFile({}, [], [
+      ...h.adapter.injectedEnvKeys, ...h.claudeAdapter.injectedEnvKeys,
+    ]))
   })
 
   it('prefers verified native system codex, blocks duplicate toolchain install, and sets DSH_SUPERAGENT_CODEX_BIN', async () => {
@@ -422,14 +536,14 @@ describe('Local Agent Runtime Manager (Codex CLI)', () => {
     expect(outcome.auth.envStripNote).toContain('OPENAI_API_KEY')
 
     await expect(h.registry.install('codex')).rejects.toThrow(/禁止重复安装/)
-    expect(existsSync(h.toHost(h.paths.codex))).toBe(false)
+    expect(existsSync(h.toHost(posix.join(h.paths.toolchain, 'codex')))).toBe(false)
 
     const resolvedEnv = await h.registry.resolveProfileEnv()
     expect(resolvedEnv).toEqual({ DSH_SUPERAGENT_CODEX_BIN: '/usr/local/bin/codex' })
     const sysAgentsEnv = readFileSync(h.toHost(h.paths.agentsEnvFile), 'utf8')
     expect(sysAgentsEnv).toContain("export DSH_SUPERAGENT_CODEX_BIN='/usr/local/bin/codex'")
     // 系统路径已有时不应向 PATH 额外追加托管 toolchain 目录。
-    expect(sysAgentsEnv).not.toContain(h.paths.codex)
+    expect(sysAgentsEnv).not.toContain(posix.join(h.paths.toolchain, 'codex'))
   })
 
   it('installs into toolchain/codex when system codex is absent or unusable, and handles upgrade & uninstall safely', async () => {
@@ -442,7 +556,7 @@ describe('Local Agent Runtime Manager (Codex CLI)', () => {
     })
 
     const installed = await h.registry.install('codex', { checkUpdate: true })
-    const expectedManagedBin = posix.join(h.paths.codex, 'bin', 'codex')
+    const expectedManagedBin = posix.join(h.paths.toolchain, 'codex', 'bin', 'codex')
     expect(installed.available).toBe(true)
     expect(installed.source).toBe('managed')
     expect(installed.binPath).toBe(expectedManagedBin)
@@ -456,8 +570,8 @@ describe('Local Agent Runtime Manager (Codex CLI)', () => {
     })
     const managedAgentsEnv = readFileSync(h.toHost(h.paths.agentsEnvFile), 'utf8')
     expect(managedAgentsEnv).toContain(`export DSH_SUPERAGENT_CODEX_BIN='${expectedManagedBin}'`)
-    expect(managedAgentsEnv).toContain(`export PATH="$PATH:"'${posix.join(h.paths.codex, 'bin')}'`)
-    expect(await h.registry.resolveProfileEnv('/custom/profiles/p1/codex-home')).toEqual({
+    expect(managedAgentsEnv).toContain(`export PATH="$PATH:"'${posix.dirname(expectedManagedBin)}'`)
+    expect(await h.registry.resolveProfileEnv({ DSH_SUPERAGENT_CODEX_HOME: '/custom/profiles/p1/codex-home' })).toEqual({
       DSH_SUPERAGENT_CODEX_BIN: expectedManagedBin,
       DSH_SUPERAGENT_CODEX_HOME: '/custom/profiles/p1/codex-home',
     })
@@ -479,7 +593,7 @@ describe('Local Agent Runtime Manager (Codex CLI)', () => {
     expect(uninstalled.available).toBe(false)
     expect(uninstalled.source).toBe('none')
     expect(uninstalled.managedInstalled).toBe(false)
-    expect(existsSync(h.toHost(h.paths.codex))).toBe(false)
+    expect(existsSync(h.toHost(posix.join(h.paths.toolchain, 'codex')))).toBe(false)
     const agentsEnv = readFileSync(h.toHost(h.paths.agentsEnvFile), 'utf8')
     expect(agentsEnv).toContain('unset DSH_SUPERAGENT_CODEX_BIN')
     expect(agentsEnv).not.toContain('export DSH_SUPERAGENT_CODEX_BIN=')
@@ -535,11 +649,12 @@ describe('Local Agent Runtime Manager (Codex CLI)', () => {
     })
     const expectedHome = posix.join(h.paths.agentsDir, 'codex', 'home')
     const expectedCatalogPath = posix.join(expectedHome, 'model_catalog.json')
-    expect(configured.modelConfig.authMode).toBe('provider')
+    expect(configured.modelConfig.modelSource).toBe('provider')
     expect(configured.modelConfig.providerName).toBe('my-relay')
     expect(configured.modelConfig.model).toBe('gpt-5-codex')
     expect(configured.modelConfig.catalogModels).toEqual(['gpt-5-codex', 'o4-mini', 'gpt-6.1-sol'])
-    expect(configured.auth.status).toBe('logged_in')
+    expect(configured.auth.status).toBe('unknown')
+    expect(configured.modelConfig.providerReady).toBe(true)
     expect(configured.auth.configHome).toBe(expectedHome)
     expect(configured.env.DSH_SUPERAGENT_CODEX_HOME).toBe(expectedHome)
 
@@ -580,7 +695,7 @@ describe('Local Agent Runtime Manager (Codex CLI)', () => {
 
     // Switching back to login mode clears DSH_SUPERAGENT_CODEX_HOME injection.
     const loginMode = await h.registry.configure('codex', { authMode: 'login' })
-    expect(loginMode.modelConfig.authMode).toBe('login')
+    expect(loginMode.modelConfig.modelSource).toBe('cli')
     expect(loginMode.env.DSH_SUPERAGENT_CODEX_HOME).toBeNull()
     expect(readFileSync(h.toHost(h.paths.agentsEnvFile), 'utf8')).not.toContain(
       'export DSH_SUPERAGENT_CODEX_HOME=',
@@ -626,6 +741,8 @@ describe('Local Agent Runtime Manager (Codex CLI)', () => {
     expect(listed.agents).toHaveLength(2)
     expect(listed.availableProviders.length).toBe(2)
     await multiRegistry.get('mock-agent')
+    expect(readFileSync(h.toHost(h.paths.agentsEnvFile), 'utf8')).not.toContain('DSH_SUPERAGENT_MOCK_BIN')
+    await multiRegistry.syncAgentsEnvFile()
     const mergedEnvFile = readFileSync(h.toHost(h.paths.agentsEnvFile), 'utf8')
     expect(mergedEnvFile).toContain('export DSH_SUPERAGENT_CODEX_BIN=')
     expect(mergedEnvFile).toContain("export DSH_SUPERAGENT_MOCK_BIN='/usr/bin/mock'")
@@ -689,7 +806,7 @@ describe('Local Agent Runtime Manager (Codex CLI)', () => {
     const baselineBackup = restoredProvider.backups?.find((b) => b.origin === 'system-baseline')
     expect(baselineBackup).toBeDefined()
     const restoredBaseline = await h.registry.restore('codex', baselineBackup!.id)
-    expect(restoredBaseline.modelConfig.authMode).toBe('login')
+    expect(restoredBaseline.modelConfig.modelSource).toBe('cli')
     expect(restoredBaseline.env.DSH_SUPERAGENT_CODEX_HOME).toBeNull()
     expect(readFileSync(h.toHost(sysConfigPath), 'utf8')).toBe(originalSystemToml)
     expect(readFileSync(h.toHost(sysAuthPath), 'utf8')).toBe(originalSystemAuth)
@@ -734,7 +851,7 @@ describe('local-agents: claude-code lifecycle, provider reuse & env contract', (
     expect(mntCheck?.reason).toContain('/mnt/')
 
     await expect(h.registry.install('claude-code')).rejects.toThrow(/禁止重复安装/)
-    expect(existsSync(h.toHost(h.paths.claudeCode))).toBe(false)
+    expect(existsSync(h.toHost(posix.join(h.paths.toolchain, 'claude-code')))).toBe(false)
 
     await expect(h.registry.uninstall('claude-code')).rejects.toThrow(/严禁卸载/)
     expect(existsSync(h.toHost('/usr/local/bin/claude'))).toBe(true)
@@ -755,8 +872,9 @@ describe('local-agents: claude-code lifecycle, provider reuse & env contract', (
     expect(installed.available).toBe(true)
     expect(installed.source).toBe('managed')
     expect(installed.version).toBe('2.1.20')
-    expect(installed.binPath).toBe(posix.join(h.paths.claudeCode, 'bin', 'claude'))
-    expect(installed.env[CLAUDE_ENV_BIN]).toBe(posix.join(h.paths.claudeCode, 'bin', 'claude'))
+    const expectedManagedBin = posix.join(h.paths.toolchain, 'claude-code', 'bin', 'claude')
+    expect(installed.binPath).toBe(expectedManagedBin)
+    expect(installed.env[CLAUDE_ENV_BIN]).toBe(expectedManagedBin)
     expect(installed.hasUpdate).toBe(false)
 
     h.setLatestVersion('2.2.0')
@@ -837,7 +955,8 @@ describe('local-agents: claude-code lifecycle, provider reuse & env contract', (
       catalogModels: ['claude-sonnet-4', 'claude-opus-4'],
     })
     const expectedHome = posix.join(h.paths.agentsDir, 'claude-code', 'home')
-    expect(configured.auth.status).toBe('logged_in')
+    expect(configured.auth.status).toBe('unknown')
+    expect(configured.modelConfig.providerReady).toBe(true)
     expect(configured.env[CLAUDE_ENV_BIN]).toBe('/usr/bin/claude')
     expect(configured.env[CLAUDE_ENV_HOME]).toBe(expectedHome)
 
@@ -893,13 +1012,13 @@ describe('local-agents: claude-code lifecycle, provider reuse & env contract', (
     )
     expect(resolvedOverride[CLAUDE_ENV_HOME]).toBe('/isolated/claude-profile')
 
-    // Removing the provider clears secret from disk and marks logged_out.
+    // Removing the provider clears the Provider settings without claiming that CLI login was lost.
     h.providers.pop()
     const syncRes = await h.registry.syncFromProviders()
     expect(syncRes.changed).toBe(true)
     expect(JSON.parse(readFileSync(h.toHost(posix.join(expectedHome, 'settings.json')), 'utf8'))).toEqual({})
     const afterDelete = await h.claudeAdapter.probe()
-    expect(afterDelete.auth.status).toBe('logged_out')
+    expect(afterDelete.auth.status).toBe('unknown')
   })
 
   it('captures and restores system-baseline and before-switch backups for claude-code', async () => {
@@ -958,7 +1077,7 @@ describe('local-agents: claude-code lifecycle, provider reuse & env contract', (
     const baseline = restoredProvider.backups?.find((b) => b.origin === 'system-baseline')
     expect(baseline).toBeDefined()
     const restoredLogin = await h.registry.restore('claude-code', baseline!.id)
-    expect(restoredLogin.modelConfig.authMode).toBe('login')
+    expect(restoredLogin.modelConfig.modelSource).toBe('cli')
     expect(restoredLogin.env[CLAUDE_ENV_HOME]).toBeNull()
     expect(readFileSync(h.toHost(sysSettings), 'utf8')).toBe(originalSettings)
     expect(readFileSync(h.toHost(sysCreds), 'utf8')).toBe(originalCreds)

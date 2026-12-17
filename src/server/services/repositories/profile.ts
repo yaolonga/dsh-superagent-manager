@@ -2,19 +2,20 @@ import type { RepositoryRef } from '../../../shared/repositories.js'
 import type { ProjectMeta } from '../../infra/dsh-client.js'
 import { normalizeRepositoryRef } from './registry.js'
 
-/** 读取统一代码库元数据，并兼容旧版只有 repo/branch 的 GitHub profile。 */
+export function requireProjectRepository(project: ProjectMeta): RepositoryRef {
+  const repository = project.repository
+  if (!repository?.provider) throw new Error('项目未配置代码库平台')
+  if (!repository.baseUrl?.trim()) throw new Error('项目未配置代码库站点 baseUrl')
+  if (/[\\\0\r\n]/.test(repository.baseUrl)) throw new Error('仓库站点地址包含非法字符')
+  const repo = repository.repo?.trim()
+  if (!repo || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) || repo.split('/').some(part => part === '.' || part === '..'))
+    throw new Error('项目缺少有效的 owner/repo 仓库地址')
+  return normalizeRepositoryRef(repository)
+}
+
 export function readRepositoryRef(project: ProjectMeta): RepositoryRef | null {
-  const raw = project.repository
-  const repo = raw?.repo ?? project.repo
-  if (!repo) return null
   try {
-    return normalizeRepositoryRef({
-      provider: raw?.provider ?? 'github',
-      baseUrl: raw?.baseUrl,
-      repo,
-      identityRef: raw?.identityRef,
-      branch: raw?.branch ?? project.branch,
-    })
+    return requireProjectRepository(project)
   } catch {
     return null
   }

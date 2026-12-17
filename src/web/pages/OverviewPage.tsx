@@ -166,9 +166,7 @@ export function OverviewPage({
                               <span
                                 className={`tag ${p.health.github === 'ready' || p.health.github === 'ok' ? 'ok' : 'warn'}`}
                               >
-                                {p.repository?.provider && p.repository.provider !== 'github'
-                                  ? p.repository.provider
-                                  : 'gh'}
+                                {p.repository?.provider ?? '代码库'}
                                 : {p.health.github}
                               </span>
                             ) : null}
@@ -203,33 +201,22 @@ export function OverviewPage({
                         </button>
                       ) : (
                         <>
-                          {up ? (
-                            <>
-                              <button
-                                type="button"
-                                className="sm"
-                                disabled={Boolean(busyText)}
-                                onClick={() => onServiceAction(p.name, 'restart')}
-                              >
-                                重启
-                              </button>
-                              <button
-                                type="button"
-                                className="sm"
-                                disabled={Boolean(busyText)}
-                                onClick={() => onServiceAction(p.name, 'stop')}
-                              >
-                                停止
-                              </button>
-                            </>
-                          ) : (
+                          <button
+                            type="button"
+                            className="sm"
+                            disabled={Boolean(busyText)}
+                            onClick={() => onServiceAction(p.name, up ? 'restart' : 'start')}
+                          >
+                            {up ? '重启' : '启动'}
+                          </button>
+                          {(up || p.desired === 'running' || p.stopUnconfirmed) && (
                             <button
                               type="button"
                               className="sm"
                               disabled={Boolean(busyText)}
-                              onClick={() => onServiceAction(p.name, 'start')}
+                              onClick={() => onServiceAction(p.name, 'stop')}
                             >
-                              启动
+                              {p.stopUnconfirmed ? '重试停止' : '停止'}
                             </button>
                           )}
                           <button

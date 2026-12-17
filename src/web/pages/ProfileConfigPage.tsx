@@ -13,6 +13,7 @@ import { useEffect, useRef, useState } from 'react'
 import { client } from '../api/client'
 import { Dropdown } from '../components/Dropdown'
 import { ProfileEnvironmentSettings } from '../components/profile-config/ProfileEnvironmentSettings'
+import { ProfileAgentDefaults } from '../components/profile-config/ProfileAgentDefaults'
 import { RepositoryMigrationPanel } from '../components/RepositoryMigrationPanel'
 import { ProfileReleaseWorkflow } from '../components/release/ProfileReleaseWorkflow'
 import {
@@ -49,13 +50,11 @@ export function ProfileConfigPage({
   readyRevision,
 }: ProfileConfigPageProps) {
   const [alias, setAlias] = useState(profile.alias ?? '')
-  const [repo, setRepo] = useState(profile.repo ?? '')
-  const [repositoryProvider, setRepositoryProvider] = useState<'github' | 'gitea'>(
-    profile.repository?.provider ?? 'github',
+  const [repo, setRepo] = useState(profile.repository?.repo ?? '')
+  const [repositoryProvider, setRepositoryProvider] = useState<'github' | 'gitea' | ''>(
+    profile.repository?.provider ?? '',
   )
-  const [repositoryBaseUrl, setRepositoryBaseUrl] = useState(
-    profile.repository?.baseUrl ?? 'https://github.com',
-  )
+  const [repositoryBaseUrl, setRepositoryBaseUrl] = useState(profile.repository?.baseUrl ?? '')
   const [repositoryIdentityRef, setRepositoryIdentityRef] = useState(
     profile.repository?.identityRef || 'default',
   )
@@ -95,12 +94,7 @@ export function ProfileConfigPage({
   const providers = catalog?.providers?.providers ?? []
   const shared = catalog?.providers?.default ?? overview?.models
   const selectedProvider = providers.find((p) => p.name === modelProvider)
-  const initialRepository = profile.repository ?? {
-    provider: 'github' as const,
-    baseUrl: 'https://github.com',
-    repo: profile.repo ?? '',
-    branch: profile.branch ?? 'HEAD',
-  }
+  const initialRepository = profile.repository
   const normalizeSite = (value: string) => value.trim().replace(/\/+$/, '').toLowerCase()
   const repositoryHasSubpath = (() => {
     try {
@@ -110,7 +104,7 @@ export function ProfileConfigPage({
     }
   })()
   const repositoryChanged = Boolean(
-    initialRepository.repo &&
+    initialRepository?.repo &&
       (initialRepository.provider !== repositoryProvider ||
         normalizeSite(initialRepository.baseUrl) !== normalizeSite(repositoryBaseUrl) ||
         initialRepository.repo.toLowerCase() !== repo.trim().toLowerCase()),
@@ -127,10 +121,10 @@ export function ProfileConfigPage({
       setGiteaCapability(capability)
       const proj = src.project ?? {}
       setAlias(proj.alias ?? profile.alias ?? '')
-      setRepo(proj.repository?.repo ?? proj.repo ?? '')
-      setRepositoryProvider(proj.repository?.provider ?? profile.repository?.provider ?? 'github')
-      setRepositoryBaseUrl(proj.repository?.baseUrl ?? profile.repository?.baseUrl ?? 'https://github.com')
-      setRepositoryIdentityRef(proj.repository?.identityRef ?? profile.repository?.identityRef ?? 'default')
+      setRepo(proj.repository?.repo ?? '')
+      setRepositoryProvider(proj.repository?.provider ?? '')
+      setRepositoryBaseUrl(proj.repository?.baseUrl ?? '')
+      setRepositoryIdentityRef(proj.repository?.identityRef ?? 'default')
       setAllow(proj.allow ?? '')
       const nextStates: Record<string, ProfileSourceState> = {}
       for (const strategy of PROFILE_SOURCE_STRATEGIES) {
@@ -251,6 +245,7 @@ export function ProfileConfigPage({
   }
 
   const saveRepository = async () => {
+    if (!repositoryProvider) return
     if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo.trim())) {
       onToast('仓库要写成 owner/name', true)
       return
@@ -294,15 +289,8 @@ export function ProfileConfigPage({
           config: nextConfig,
         },
         meta: {
-          repo: repo.trim(),
           allow: allow.trim(),
-          repository: {
-            provider: repositoryProvider,
-            baseUrl: repositoryBaseUrl.trim(),
-            repo: repo.trim(),
-            identityRef: repositoryIdentityRef || null,
-            branch: profile.repository?.branch ?? profile.branch ?? 'HEAD',
-          },
+          repository: { identityRef: repositoryIdentityRef || null },
         },
       })
       await finishSourceSave(repositoryProvider === 'github' ? 'GitHub' : 'Gitea', result)
@@ -357,7 +345,7 @@ export function ProfileConfigPage({
       onToast(err, true)
       return
     }
-    const { extraPayload, config, meta } = strategy.buildSaveArgs(state, overview?.runtime)
+    const { extraPayload, config } = strategy.buildSaveArgs(state, overview?.runtime)
     const id = strategy.descriptor.id
     const label = strategy.descriptor.label
     setBusyBtn(`src:${id}`)
@@ -370,7 +358,6 @@ export function ProfileConfigPage({
         enabledRow: state.enabled,
         ...(extraPayload ?? {}),
         value: { enabled: true, config },
-        meta: { [id]: state.enabled ? meta : null },
       })
       await finishSourceSave(label, result, { id, enabled: state.enabled })
     } catch (error: any) {
@@ -517,13 +504,13 @@ export function ProfileConfigPage({
           </button>
         </div>
       </div>
-      {repositoryChanged ? (
+      {repositoryChanged && repositoryProvider ? (
         <RepositoryMigrationPanel
           profile={profile}
           provider={repositoryProvider}
           baseUrl={repositoryBaseUrl.trim()}
           repo={repo.trim()}
-          branch={profile.repository?.branch ?? profile.branch ?? 'HEAD'}
+          branch={profile.repository?.branch ?? 'HEAD'}
           identities={identities}
           onToast={onToast}
           onReload={onReload}
@@ -573,7 +560,7 @@ export function ProfileConfigPage({
                   if (matched) {
                     setRepositoryBaseUrl(matched.baseUrl)
                     setRepositoryIdentityRef(matched.id)
-                  } else if (repositoryBaseUrl === 'https://github.com') {
+                  } else if (!repositoryBaseUrl || repositoryBaseUrl === 'https://github.com') {
                     setRepositoryBaseUrl('https://gitea.com')
                   }
                 }}
@@ -591,8 +578,10 @@ export function ProfileConfigPage({
             <input value={allow} onChange={(e) => setAllow(e.target.value)} placeholder="github-username" />
           </div>
           <div className="field">
-            <label>{repositoryProvider === 'github' ? 'GitHub 机器人身份' : 'Gitea 身份'}</label>
-            {repositoryProvider === 'github' ? (
+            <label>{!repositoryProvider ? '代码库身份' : repositoryProvider === 'github' ? 'GitHub 机器人身份' : 'Gitea 身份'}</label>
+            {!repositoryProvider ? (
+              <span className="muted">请先选择代码库平台</span>
+            ) : repositoryProvider === 'github' ? (
               <select
                 value={repositoryIdentityRef}
                 onChange={(e) => setRepositoryIdentityRef(e.target.value)}
@@ -665,7 +654,7 @@ export function ProfileConfigPage({
             type="button"
             className="primary"
             disabled={
-              busyBtn === 'repository' ||
+              !repositoryProvider || busyBtn === 'repository' ||
               (repositoryProvider === 'gitea' &&
                 (!giteaCapability?.supported || (repositoryHasSubpath && !giteaCapability.subpathSupported)))
             }
@@ -1075,11 +1064,12 @@ export function ProfileConfigPage({
       <ProfileReleaseWorkflow
         key={profile.name}
         profileName={profile.name}
-        developmentBranch={profile.repository?.branch || profile.branch}
+        developmentBranch={profile.repository?.branch}
         refreshKey={releaseRefreshKey}
         onToast={onToast}
       />
 
+      <ProfileAgentDefaults key={profile.name} name={profile.name} onToast={onToast} />
       <ProfileEnvironmentSettings
         key={`environment:${profile.name}`}
         profileName={profile.name}
@@ -1246,7 +1236,7 @@ export function ProfileConfigPage({
           <dl className="kv">
             {states.map((s) => (
               <div key={s.id} style={{ display: 'contents' }}>
-                <dt>{s.id === 'github' ? repositoryProvider : s.id}</dt>
+                <dt>{s.id === 'github' ? repositoryProvider || '代码库' : s.id}</dt>
                 <dd>{s.state ?? '—'}</dd>
               </div>
             ))}

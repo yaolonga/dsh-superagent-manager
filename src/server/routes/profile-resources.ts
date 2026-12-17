@@ -1,6 +1,6 @@
 import type { ResourceRouteContext } from './resource-context.js'
-import { getProfileMcpsState } from '../services/mcps.js'
-import { getProfileSkillsState } from '../services/skills.js'
+import { getProfileMcpsState } from '../services/mcps/bindings.js'
+import { getProfileSkillsState } from '../services/skills/bindings.js'
 import {
   applyWorkflowTemplateToProfile,
   getProfileSharedEnvState,

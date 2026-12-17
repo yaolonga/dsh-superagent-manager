@@ -1,10 +1,11 @@
 import { randomBytes } from 'node:crypto'
-import { existsSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
+import { existsSync, readFileSync } from 'node:fs'
+import { dirname, posix, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { BootstrapJobState } from '../../shared/types.js'
-import { PATHS, proxyEnv, runStreaming } from '../infra/exec.js'
-import { IS_WIN_HOST, WSL_INFO } from '../infra/runtime.js'
+import { PATHS, proxyEnv, run, runStreaming } from '../infra/exec.js'
+import { IS_WIN_HOST, WSL_INFO, rtExists } from '../infra/runtime.js'
+import { compareSemver } from './updates/semver.js'
 
 const MAX_LOG_CHARS = 120_000
 const MAX_JOBS = 10
@@ -18,6 +19,19 @@ function locatePackageRoot(): string {
     if (existsSync(resolve(dir, 'scripts', 'init.sh'))) return dir
   }
   return process.cwd()
+}
+
+export async function bootstrapNodeStatus() {
+  const manifest = resolve(locatePackageRoot(), 'scripts', 'node-runtime.sha256')
+  const target = existsSync(manifest)
+    ? (readFileSync(manifest, 'utf8').match(/^[a-f0-9]{64}\s+node-(v\d+\.\d+\.\d+)-/)?.[1] ?? null)
+    : null
+  const executable = posix.join(PATHS.node, 'bin', 'node')
+  const installed = rtExists(executable)
+  const result = installed ? await run(executable, ['--version'], 5000).catch(() => null) : null
+  const version = result?.ok && /^v\d+\.\d+\.\d+$/.test(result.stdout.trim()) ? result.stdout.trim() : null
+  const canUpgrade = Boolean(installed && target && (!version || compareSemver(version, target) < 0))
+  return { installed, version, target, canUpgrade }
 }
 
 function toRuntimeScriptPath(hostPath: string): string {
@@ -37,12 +51,19 @@ export function latestBootstrapJob(): BootstrapJobState | null {
   return latestJobId ? (jobs.get(latestJobId) ?? null) : null
 }
 
-export function startBootstrapJob(opts: { withLark?: boolean } = {}): BootstrapJobState {
+export function startBootstrapJob(
+  opts: { withLark?: boolean; upgradeNode?: boolean } = {},
+): BootstrapJobState {
   if (IS_WIN_HOST && !WSL_INFO.available) {
     throw new Error('尚未检测到 WSL2，请先在 Windows 管理员 PowerShell 中运行：wsl --install -d Ubuntu-22.04')
   }
+  const upgradeNode = opts.upgradeNode === true
+  const withLark = !upgradeNode && Boolean(opts.withLark)
   const existing = latestBootstrapJob()
   if (existing && existing.status === 'running') {
+    if (existing.upgradeNode !== upgradeNode || existing.withLark !== withLark) {
+      throw new Error('已有运行环境任务正在执行，请等待完成后再操作')
+    }
     return existing
   }
 
@@ -53,11 +74,11 @@ export function startBootstrapJob(opts: { withLark?: boolean } = {}): BootstrapJ
   }
 
   const id = randomBytes(6).toString('hex')
-  const withLark = Boolean(opts.withLark)
   const job: BootstrapJobState = {
     id,
     status: 'running',
     withLark,
+    upgradeNode,
     startedAt: new Date().toISOString(),
     endedAt: null,
     exitCode: null,
@@ -73,6 +94,7 @@ export function startBootstrapJob(opts: { withLark?: boolean } = {}): BootstrapJ
 
   const runtimeScript = toRuntimeScriptPath(hostScript)
   const args = [runtimeScript, '--root', PATHS.root]
+  if (upgradeNode) args.push('--upgrade-node')
   if (withLark) args.push('--with-lark')
 
   const pEnv = proxyEnv()
@@ -87,14 +109,20 @@ export function startBootstrapJob(opts: { withLark?: boolean } = {}): BootstrapJ
       .replace(/\r\n/g, '\n')
       .replace(/^wsl:[^\n]*\n?/gim, '')
     job.log = (job.log + clean).slice(-MAX_LOG_CHARS)
-  }).then((res) => {
-    job.status = res.ok ? 'done' : 'failed'
-    job.exitCode = res.code
-    job.endedAt = new Date().toISOString()
-    if (!res.ok && res.stderr && !job.log.includes(res.stderr.trim())) {
-      job.log = `${job.log}\n${res.stderr}`.slice(-MAX_LOG_CHARS)
-    }
   })
+    .then((res) => {
+      job.status = res.ok ? 'done' : 'failed'
+      job.exitCode = res.code
+      job.endedAt = new Date().toISOString()
+      if (!res.ok && res.stderr && !job.log.includes(res.stderr.trim())) {
+        job.log = `${job.log}\n${res.stderr}`.slice(-MAX_LOG_CHARS)
+      }
+    })
+    .catch((error) => {
+      job.status = 'failed'
+      job.endedAt = new Date().toISOString()
+      job.log = `${job.log}\n${error instanceof Error ? error.message : String(error)}`.slice(-MAX_LOG_CHARS)
+    })
 
   return job
 }

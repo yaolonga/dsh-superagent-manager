@@ -111,7 +111,7 @@ describe('Manager 正式包隔离安装', () => {
   it('仅将经过完整校验的构建包标为ready，不切换active、不执行项目脚本', async () => {
     const store = createManagerStore(root)
     const oldRoot = join(root, 'releases', 'old', 'package')
-    store.writeActive({ packageRoot: oldRoot, version: '0.3.1' })
+    store.writeActive({ packageRoot: oldRoot, version: '0.3.1', launcherVersion: '0.3.0' })
     const before = readFileSync(join(root, 'active.json'), 'utf8')
     const job = await install()
     expect(job.phase).toBe('ready')
@@ -329,16 +329,22 @@ describe('Manager 宿主持久化', () => {
 
   it('active仅允许隔离目录中的版本，clearActive可回到原始安装', () => {
     const s = store()
-    expect(() => s.writeActive({ packageRoot: join(s.root, '..', 'outside'), version: '0.4.0' })).toThrow(
-      '超出',
-    )
+    const versions = { version: '0.4.0', launcherVersion: '0.3.0' }
+    expect(() => s.writeActive({ packageRoot: join(s.root, '..', 'outside'), ...versions })).toThrow('超出')
     s.writeActive({
       packageRoot: join(s.root, 'releases', 'good', 'package'),
-      version: '0.4.0',
+      ...versions,
       previousRoot: join(s.root, '..', 'original'),
     })
     expect(s.readActive()?.version).toBe('0.4.0')
     s.clearActive()
+    expect(s.readActive()).toBeNull()
+  })
+
+  it('写入 active 需要明确的启动入口版本', () => {
+    const s = store()
+    const packageRoot = join(s.root, 'releases', 'good', 'package')
+    expect(() => s.writeActive({ packageRoot, version: '0.4.0', launcherVersion: '' })).toThrow('启动入口版本')
     expect(s.readActive()).toBeNull()
   })
 
@@ -347,7 +353,7 @@ describe('Manager 宿主持久化', () => {
     const outside = store()
     symlinkSync(outside.root, join(s.root, 'releases'), process.platform === 'win32' ? 'junction' : 'dir')
     expect(() =>
-      s.writeActive({ packageRoot: join(s.root, 'releases', 'good', 'package'), version: '0.4.0' }),
+      s.writeActive({ packageRoot: join(s.root, 'releases', 'good', 'package'), version: '0.4.0', launcherVersion: '0.3.0' }),
     ).toThrow('符号链接')
     expect(existsSync(join(s.root, 'active.json'))).toBe(false)
   })

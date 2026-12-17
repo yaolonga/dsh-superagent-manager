@@ -122,6 +122,10 @@ export async function recoverProfilesOnStartup(
         log(`[Profile 恢复] ${name}：进程仍在运行，无需重新启动`)
         continue
       }
+      if (state.attention) {
+        skip(name, '服务报告配置或组件异常，等待人工处理')
+        continue
+      }
       if (deps.isPortListening(identity.port)) {
         skip(name, `端口 ${identity.port} 已被占用，未启动 Profile`)
         continue

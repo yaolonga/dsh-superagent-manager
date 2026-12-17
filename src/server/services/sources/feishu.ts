@@ -2,11 +2,7 @@ import { posix } from 'node:path'
 import { SOURCE_BY_ID } from '../../../shared/sources.js'
 import { rtExists } from '../../infra/runtime.js'
 import { resolveFeishuCli } from '../identity.js'
-import {
-  extractStandardScopeFromConfig,
-  extractStandardScopeFromMeta,
-  type ServerSourceStrategy,
-} from './types.js'
+import { extractStandardScope, type ServerSourceStrategy } from './types.js'
 
 export const feishuStrategy: ServerSourceStrategy = {
   descriptor: SOURCE_BY_ID.feishu,
@@ -25,12 +21,10 @@ export const feishuStrategy: ServerSourceStrategy = {
   },
 
   extractConflictScope(project) {
-    return extractStandardScopeFromMeta(project.feishu)
+    return extractStandardScope(project.feishu)
   },
 
-  extractConfigScope(config) {
-    return extractStandardScopeFromConfig(config)
-  },
+  extractConfigScope: extractStandardScope,
 
   extraDoctorCheck({ profile, runtimeHome, add }) {
     const botConfig = posix.join(runtimeHome, '.lark-cli-dsh-superagent', 'config.json')

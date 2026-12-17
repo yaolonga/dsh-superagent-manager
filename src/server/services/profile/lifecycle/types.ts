@@ -29,4 +29,5 @@ export interface ProfileServiceResult {
 export interface RecoveryServiceState {
   pids: number[]
   manuallyStopped: boolean
+  attention?: 'setup' | 'component'
 }

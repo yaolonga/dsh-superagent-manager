@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Creates a new dsh-superagent deployment (one profile, one port, one repository).
 #
-#   new-project.sh <profile> <port> <owner/repo> [base-branch]
+#   new-project <profile> <port> <owner/repo> [base-branch] [initial-executor]
 #
-# Example: new-project my-project 3084 owner/repo main
+# Example: REPOSITORY_PROVIDER=github REPOSITORY_BASE_URL=https://github.com new-project my-project 3084 owner/repo main
 #
 # Everything it needs is shared already: the runtime, the prototype source, the
 # model layer, credentials and the plugin set are pinned here so a new project
@@ -14,9 +14,10 @@ export PATH="$BASE/toolchain/node/bin:$BASE/toolchain/dsh/bin:$BASE/bin:/usr/loc
 export DSH_HOME="@DSH_HOME@"
 
 PROFILE="${1:-}"; PORT="${2:-}"; REPO="${3:-}"; BRANCH="${4:-HEAD}"
+INITIAL_EXECUTOR="${5:-dsh}"
 ALLOW="${ALLOW:-}"
-REPOSITORY_PROVIDER="${REPOSITORY_PROVIDER:-github}"
-REPOSITORY_BASE_URL="${REPOSITORY_BASE_URL:-https://github.com}"
+: "${REPOSITORY_PROVIDER:?missing repository provider}"
+: "${REPOSITORY_BASE_URL:?missing repository base URL}"
 GH_WRAPPER="${GH_AGENT_BIN:-$BASE/bin/gh-agent}"
 repository_token="${REPOSITORY_TOKEN:-}"
 if [ "$REPOSITORY_PROVIDER" = "github" ] && [ -z "$repository_token" ]; then
@@ -38,7 +39,7 @@ SH
 fi
 
 if [ -z "$PROFILE" ] || [ -z "$PORT" ] || [ -z "$REPO" ]; then
-  echo "usage: $0 <profile> <port> <owner/repo> [base-branch]" >&2
+  echo "usage: $0 <profile> <port> <owner/repo> [base-branch] [initial-executor]" >&2
   exit 2
 fi
 case "$PROFILE" in *[!a-z0-9-]*|[0-9]*|'') echo "profile name must be lowercase letters, digits and dashes" >&2; exit 2;; esac
@@ -212,7 +213,7 @@ PY
 echo "== 9. ensure running and configure the deployment =="
 "$BASE/bin/superagent-service-$PROFILE" start 2>&1 | grep -E '"(runtime|url)"|errors' | sed 's/^/  /' || true
 REPOSITORY_TOKEN="$repository_token" GH_AGENT_BIN="$GH_WRAPPER" python3 $BASE/bin/configure-project.py \
-  "$PORT" "$REPO" "$CLONE" "$ALLOW" "$BRANCH" "$REPOSITORY_PROVIDER" "$REPOSITORY_BASE_URL" "$PROFILE"
+  "$PORT" "$REPO" "$CLONE" "$ALLOW" "$BRANCH" "$REPOSITORY_PROVIDER" "$REPOSITORY_BASE_URL" "$PROFILE" "$INITIAL_EXECUTOR"
 unset repository_token
 
 echo "== 10. settle the workspace registry =="

@@ -9,7 +9,6 @@ interface Props {
   onRemoveProfile: (name: string) => void
   onToast: (message: string, error?: boolean) => void
   onBootstrap: () => void
-  onLocalAgents?: () => void
   onConfirm: (opts: {
     title: string
     message: string
@@ -25,7 +24,6 @@ export function EnvDoctor({
   onRemoveProfile,
   onToast,
   onBootstrap,
-  onLocalAgents,
   onConfirm,
 }: Props) {
   const [busyDoctor, setBusyDoctor] = useState(false)
@@ -74,12 +72,8 @@ export function EnvDoctor({
         </button>
       )
     }
-    if (check.id === 'runtime-codex' || check.id.startsWith('runtime-agent-')) {
-      return onLocalAgents ? (
-        <button type="button" className="sm" onClick={onLocalAgents}>
-          去配置本机智能体
-        </button>
-      ) : (
+    if (check.id === 'runtime-agent-catalog') {
+      return (
         <a className="btn sm" href="#/g/agents">
           去配置本机智能体
         </a>

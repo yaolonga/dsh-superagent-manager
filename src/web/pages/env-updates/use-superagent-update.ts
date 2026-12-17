@@ -72,7 +72,7 @@ export function useSuperagentUpdate({
     if (!target) return
     return execute(
       `更新 DSH SuperAgent 插件到 ${target}`,
-      '将拉取该 GitHub Release 标签、校验 DSH 版本兼容性并按需安装依赖与构建。构建失败会自动回滚，成功后不会自动重启正在运行的 profile。',
+      '将下载该 Release 的预构建包，校验 SHA256 和 DSH 版本兼容性，并按需准备依赖，无需在本机编译。更新失败会恢复旧版本，成功后请按需重启相关 profile。',
       '开始更新',
       () => client.applySuperagentUpdate(target),
     )

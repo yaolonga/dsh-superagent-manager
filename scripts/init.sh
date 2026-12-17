@@ -5,6 +5,7 @@
 #   bash scripts/init.sh --with-lark     # 同时安装飞书 CLI (@larksuite/cli)
 #   bash scripts/init.sh --check         # 只报告
 #   bash scripts/init.sh --upgrade       # 只刷新 shims（不动配置和数据）
+#   bash scripts/init.sh --upgrade-node  # 仅升级内置 Node / npm，保留其他工具与系统 Node
 #   bash scripts/init.sh --root <dir>
 #
 # Layout:
@@ -15,7 +16,6 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PKG="$(cd "$HERE/.." && pwd)"
 MODE=install
 ROOT="${DSH_SAM_ROOT:-$HOME/.dsh-superagent-manager}"
-NODE_VERSION="${NODE_VERSION:-22.20.0}"
 DSH_VERSION="${DSH_VERSION:-0.2.1-rc.3}"
 GH_VERSION="${GH_VERSION:-2.83.1}"
 WITH_LARK="${WITH_LARK:-0}"
@@ -26,6 +26,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --check) MODE=check; shift ;;
     --upgrade) MODE=upgrade; shift ;;
+    --upgrade-node) MODE=upgrade-node; shift ;;
     --with-lark) WITH_LARK=1; shift ;;
     --root) ROOT="$2"; shift 2 ;;
     --root=*) ROOT="${1#--root=}"; shift ;;
@@ -59,7 +60,7 @@ net_download() {
   local proxy
   proxy="$(detect_proxy)"
   if [ -n "$proxy" ]; then
-    say "  直连失败，尝试代理 $proxy ..."
+    say "  直连失败，尝试已配置的代理 ..."
     http_proxy="$proxy" https_proxy="$proxy" no_proxy=localhost,127.0.0.1 \
       curl -fsSL --max-time 300 -o "$dest" "$url" && return 0
   fi
@@ -71,7 +72,7 @@ run_with_proxy_fallback() {
   local proxy
   proxy="$(detect_proxy)"
   if [ -n "$proxy" ]; then
-    say "  直连失败，尝试代理 $proxy ..."
+    say "  直连失败，尝试已配置的代理 ..."
     http_proxy="$proxy" https_proxy="$proxy" no_proxy=localhost,127.0.0.1 "$@" && return 0
   fi
   return 1
@@ -80,6 +81,98 @@ run_with_proxy_fallback() {
 say "root:  $ROOT"
 say "mode:  $MODE"
 say ""
+
+NODE_BIN="$ROOT/toolchain/node/bin/node"
+NPM_CLI="$ROOT/toolchain/node/lib/node_modules/npm/bin/npm-cli.js"
+
+# 同一份官方 SHASUMS256.txt 摘录供安装脚本和管理台读取，首次安装及手动升级都先验包再切换。
+install_node() (
+  local hashes="$HERE/node-runtime.sha256" node_os node_arch version current filename expected actual
+  local dest="$ROOT/toolchain/node" stage archive switching=0 committed=0
+  case "$(uname -s)" in
+    Linux) node_os=linux ;;
+    Darwin) node_os=darwin ;;
+    *) warn '内置 Node 仅支持 Linux、WSL 和 macOS'; return 1 ;;
+  esac
+  case "$(uname -m)" in
+    x86_64) node_arch=x64 ;;
+    aarch64|arm64) node_arch=arm64 ;;
+    *) warn '内置 Node 仅支持 x64 和 arm64'; return 1 ;;
+  esac
+  version="$(awk -F- 'NR==1 {print $2}' "$hashes")"
+  filename="node-$version-$node_os-$node_arch.tar.gz"
+  expected="$(awk -v name="$filename" '{sub(/\r$/, ""); if ($2 == name) print $1}' "$hashes")"
+  if ! [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$expected" =~ ^[a-f0-9]{64}$ ]]; then
+    warn "缺少 Node 校验信息：$filename"; return 1
+  fi
+  if [ -x "$NODE_BIN" ]; then
+    current="$("$NODE_BIN" --version 2>/dev/null)"
+    if [[ "$current" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] && awk -v a="${current#v}" -v b="${version#v}" 'BEGIN {
+      split(a, x, "."); split(b, y, "."); for (i=1; i<=3; i++) if (x[i]!=y[i]) exit (x[i]+0 < y[i]+0)
+    }'; then
+      ok "内置 Node $current 已满足目标版本 $version"; return 0
+    fi
+  fi
+
+  say "== 安装内置 Node $version =="
+  mkdir -p "$ROOT/toolchain" || return 1
+  stage="$(mktemp -d "$ROOT/toolchain/.node-install.XXXXXXXX")" || return 1
+  archive="$stage/$filename"
+  cleanup_node() {
+    if [ "$committed" = 0 ] && [ "$switching" = 1 ] && [ ! -e "$stage/new" ] && [ -e "$dest" ]; then
+      mv "$dest" "$stage/failed" || { warn "切换失败，请检查 $stage 和 $dest"; return; }
+    fi
+    if [ -e "$stage/previous" ] || [ -L "$stage/previous" ]; then
+      if [ "$committed" = 1 ]; then
+        local backup="$ROOT/_archive/node-${stage##*.}"
+        if mkdir -p "$ROOT/_archive" && mv "$stage/previous" "$backup"; then
+          say "  旧版已备份至 $backup"
+        else
+          warn "旧版保留在 $stage/previous"; return
+        fi
+      else
+        mv "$stage/previous" "$dest" || { warn "恢复失败，旧版保留在 $stage/previous"; return; }
+        warn '已恢复原来的内置 Node'
+      fi
+    fi
+    rm -rf -- "$stage"
+  }
+  trap cleanup_node EXIT
+  trap 'exit 1' HUP INT TERM
+  if ! net_download "$archive" "https://nodejs.org/dist/$version/$filename" &&
+     ! net_download "$archive" "https://nodejs.cn/download/$version/$filename"; then
+    warn 'Node 下载失败，请检查网络或代理'; return 1
+  fi
+  if command -v sha256sum >/dev/null 2>&1; then
+    actual="$(sha256sum < "$archive")"
+  elif command -v shasum >/dev/null 2>&1; then
+    actual="$(shasum -a 256 < "$archive")"
+  else
+    warn '缺少 sha256sum 或 shasum，无法校验安装包'; return 1
+  fi
+  if [ "${actual%% *}" != "$expected" ]; then
+    warn 'Node 安装包 SHA-256 校验失败'; return 1
+  fi
+  mkdir "$stage/new" && tar -xzf "$archive" -C "$stage/new" --strip-components=1 || return 1
+  verify_node() {
+    local executable="$1/bin/node" npm="$1/lib/node_modules/npm/bin/npm-cli.js"
+    [ "$("$executable" --version)" = "$version" ] && [ -f "$npm" ] && "$executable" "$npm" --version >/dev/null
+  }
+  verify_node "$stage/new" || { warn '新版本 Node 或 npm 无法运行'; return 1; }
+  if [ -e "$dest" ] || [ -L "$dest" ]; then
+    mv "$dest" "$stage/previous" || return 1
+  fi
+  switching=1
+  mv "$stage/new" "$dest" || return 1
+  verify_node "$dest" || { warn '切换后 Node 或 npm 验证失败'; return 1; }
+  committed=1
+  ok "内置 Node $version / npm 已就绪"
+)
+
+if [ "$MODE" = upgrade-node ]; then
+  install_node || exit 1
+  exit 0
+fi
 
 # ---------- 0. system prerequisites ----------
 say "== 检查系统基础工具 =="
@@ -106,17 +199,14 @@ for dir in $DIRS; do
 done
 
 # ---------- 2. toolchain ----------
-NODE_BIN="$ROOT/toolchain/node/bin/node"
-NPM_CLI="$ROOT/toolchain/node/lib/node_modules/npm/bin/npm-cli.js"
 DSH_BIN="$ROOT/toolchain/dsh/bin/dsh"
 GH_BIN="$ROOT/toolchain/gh/bin/gh"
 LARK_BIN="$ROOT/toolchain/lark/bin/lark-cli"
 
 arch="$(uname -m)"
 case "$arch" in
-  x86_64) narch=x64; garch=amd64 ;;
-  aarch64|arm64) narch=arm64; garch=arm64 ;;
-  *) narch=x64; garch=amd64 ;;
+  aarch64|arm64) garch=arm64 ;;
+  *) garch=amd64 ;;
 esac
 
 if [ -x "$NODE_BIN" ]; then
@@ -124,22 +214,7 @@ if [ -x "$NODE_BIN" ]; then
 else
   no "node"
   if [ "$MODE" = install ]; then
-    say ""
-    say "== 安装 Node $NODE_VERSION =="
-    mkdir -p "$ROOT/toolchain/node" "$ROOT/cache"
-    archive="$ROOT/cache/node.tar.xz"
-    for url in \
-      "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${narch}.tar.xz" \
-      "https://nodejs.cn/download/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${narch}.tar.xz"; do
-      say "  $url"
-      if net_download "$archive" "$url"; then break; fi
-    done
-    if [ -s "$archive" ]; then
-      tar -xJf "$archive" -C "$ROOT/toolchain/node" --strip-components=1 && rm -f "$archive"
-      ok "node $("$NODE_BIN" --version)"
-    else
-      warn "Node 下载失败，请检查网络或代理"
-    fi
+    install_node || exit 1
   fi
 fi
 [ -x "$NODE_BIN" ] && export PATH="$ROOT/toolchain/node/bin:$PATH"
@@ -151,8 +226,6 @@ else
   if [ "$MODE" = install ] && [ -x "$NODE_BIN" ]; then
     say ""
     say "== 安装 DSH CLI $DSH_VERSION =="
-    # Clean legacy non-global layout if present so --global installs cleanly into bin/ and lib/node_modules/
-    [ -f "$ROOT/toolchain/dsh/package.json" ] && rm -rf "$ROOT/toolchain/dsh/node_modules" "$ROOT/toolchain/dsh/package.json" "$ROOT/toolchain/dsh/package-lock.json"
     mkdir -p "$ROOT/toolchain/dsh"
     run_with_proxy_fallback "$NODE_BIN" "$NPM_CLI" \
       install --global --prefix "$ROOT/toolchain/dsh" \

@@ -8,7 +8,7 @@ import type {
 import { listDir, readProject } from '../../infra/dsh-client.js'
 import { PATHS, PROJECTS } from '../../infra/exec.js'
 import { rtExists, rtReadJson, rtStat } from '../../infra/runtime.js'
-import { ENV_KEY_RE, normalizeEnvFields } from '../profile-env.js'
+import { ENV_KEY_RE, normalizeEnvFields } from '../profile-env/values.js'
 
 const MCP_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/
 const MCP_SERVER_NAME_RE = /^[A-Za-z0-9_-]{1,32}$/

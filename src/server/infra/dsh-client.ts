@@ -1,8 +1,8 @@
 import { posix } from 'node:path'
 import type { ReleaseWorkflow } from '../../shared/release-workflow.js'
-import type { RepositoryProvider } from '../../shared/repositories.js'
+import type { RepositoryRef } from '../../shared/repositories.js'
 import { SOURCE_LIST } from '../../shared/sources.js'
-import type { ProfileHealth, ProfileModel, ProfileSharedVar } from '../../shared/types.js'
+import type { ExecutorKind, ProfileHealth, ProfileModel, ProfileSharedVar, ProjectSourceMeta, TicketWatchdogSummary } from '../../shared/types.js'
 import { LOGS, PATHS, PROFILES, PROJECTS, isPortListening } from './exec.js'
 import { rtExists, rtListDir, rtMkdir, rtReadJson, rtReadText, rtStat, rtWriteText } from './runtime.js'
 
@@ -197,8 +197,7 @@ export async function readLiveSkillEnvFile(profile: string): Promise<string | un
 
 export interface ProjectMeta {
   alias?: string | null
-  repo?: string
-  branch?: string
+  repository?: RepositoryRef
   allow?: string
   clone?: string
   createdBy?: string
@@ -209,12 +208,8 @@ export interface ProjectMeta {
   templateId?: string | null
   /** null/缺失继承模板；独立发布规则写入运行时 delivery 的 managed 段。 */
   releaseWorkflow?: ReleaseWorkflow | null
-  executorType?: 'dsh' | 'codex' | 'claude-code'
+  executorType?: ExecutorKind
   pendingExecutorSync?: boolean
-  /** 可选扩展：仅当为该实例分配独立 CODEX_HOME 隔离目录时写入；未分配则沿用运行用户 ~/.codex。 */
-  codexHome?: string | null
-  /** 可选扩展：仅当为该实例分配独立 CLAUDE_CONFIG_DIR 隔离目录时写入；未分配则沿用运行用户 ~/.claude。 */
-  claudeHome?: string | null
   skills?: string[]
   skillEnv?: Record<string, Record<string, string>>
   skillEnvRefs?: Record<string, Record<string, string>>
@@ -224,36 +219,8 @@ export interface ProjectMeta {
   sharedEnv?: ProfileSharedVar[]
   createdAt?: string
   migratedFrom?: string
-  /** 通用代码库元数据；旧项目缺失时按 GitHub + 默认站点兼容读取。 */
-  repository?: {
-    provider?: RepositoryProvider
-    baseUrl?: string
-    repo?: string
-    identityRef?: string | null
-    branch?: string
-  }
-  feishu?: {
-    identityRef?: string | null
-    chatId?: string | null
-    chatIds?: string[]
-    chats?: { chatId: string; name?: string; listen?: string }[]
-    name?: string
-    listen?: string
-    syncChat?: string | null
-    directMessages?: boolean
-    otherChats?: string
-  } | null
-  dingtalk?: {
-    cardTemplateId?: string
-    identityRef?: string | null
-    chatId?: string | null
-    chatIds?: string[]
-    chats?: { chatId: string; name?: string; listen?: string }[]
-    name?: string
-    listen?: string
-    directMessages?: boolean
-    otherChats?: string
-  } | null
+  feishu?: (ProjectSourceMeta & { syncChat?: string | null }) | null
+  dingtalk?: ProjectSourceMeta | null
 }
 
 export function readProject(profile: string): ProjectMeta {
@@ -395,6 +362,29 @@ export function panelToken(
   return found
 }
 
+function isoTime(value: unknown): string | null | undefined {
+  if (value === null) return null
+  if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|[+-]\d\d:\d\d)$/.test(value)) return
+  const time = Date.parse(value)
+  if (Number.isFinite(time) && new Date(value.slice(0, 10)).toISOString().startsWith(value.slice(0, 10))) {
+    return new Date(time).toISOString()
+  }
+}
+
+/** 插件可独立升级，仅提取完整的数值和时间字段。缺失或无效时沿用旧插件的进程检查。 */
+function ticketWatchdogSummary(input: unknown): TicketWatchdogSummary | undefined {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return
+  const data = input as Record<string, unknown>
+  const { intervalMinutes, activeIncidents, pendingEffects } = data
+  const lastPatrolAt = isoTime(data.lastPatrolAt)
+  const oldestPendingAt = isoTime(data.oldestPendingAt)
+  if (typeof intervalMinutes !== 'number' || !Number.isInteger(intervalMinutes) || intervalMinutes < 0 || intervalMinutes > 1440 ||
+      typeof activeIncidents !== 'number' || !Number.isSafeInteger(activeIncidents) || activeIncidents < 0 ||
+      typeof pendingEffects !== 'number' || !Number.isSafeInteger(pendingEffects) || pendingEffects < 0 ||
+      lastPatrolAt === undefined || oldestPendingAt === undefined) return
+  return { intervalMinutes, lastPatrolAt, activeIncidents, pendingEffects, oldestPendingAt }
+}
+
 export async function health(
   port?: number,
   known?: { token: string; log: string; host?: string },
@@ -431,6 +421,7 @@ export async function health(
     }
     const body = (await response.json()) as any
     const h = body.health ?? {}
+    const watchdog = ticketWatchdogSummary(body.watchdog)
     const sources: Record<string, string | null> = {}
     for (const src of SOURCE_LIST) {
       sources[src.id] = h[src.id]?.state ?? null
@@ -438,12 +429,16 @@ export async function health(
     return {
       state: h.runtime?.state ?? 'unknown',
       detail: h.runtime?.detail ?? '',
-      setup: body.setup?.problem?.code ?? null,
+      setup: body.setup?.problem ? body.setup.problem.code || 'setup_required' : null,
       github: h.github?.state ?? null,
       feishu: sources.feishu ?? null,
       dingtalk: sources.dingtalk ?? null,
       sources,
       paused: body.paused === true,
+      lastPassAt: typeof body.lastPassAt === 'string' && Number.isFinite(Date.parse(body.lastPassAt))
+        ? body.lastPassAt : null,
+      ...(watchdog && { watchdog }),
+      componentErrors: Object.keys(h).filter(key => key !== 'runtime' && h[key]?.state === 'error'),
       master: body.masterId,
       running: body.load?.running ?? 0,
       errors: Object.keys(body.errors ?? {}),

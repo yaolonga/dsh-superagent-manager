@@ -17,7 +17,8 @@ const mocks = vi.hoisted(() => {
     }),
     begin: vi.fn((identity: LifecycleIdentity, desired: 'running' | 'stopped' = 'stopped') => {
       const record = {
-        identity, desired, revision: 1, updatedAt: '2026-12-07T00:00:00.000Z', lastError: null,
+        identity, desired, revision: (records.get(identity.profile)?.revision ?? 0) + 1,
+        updatedAt: '2026-12-07T00:00:00.000Z', lastError: null,
       }
       records.set(identity.profile, record)
       return structuredClone(record)
@@ -39,7 +40,8 @@ const mocks = vi.hoisted(() => {
     list: vi.fn(() => [...records.values()]),
   }
   return {
-    records, store,
+    records, store, sameIdentity,
+    health: vi.fn(), watchdogRead: vi.fn(), watchdogSave: vi.fn(() => true),
     createStore: vi.fn((_path: string, _options?: ProfileLifecycleStoreOptions) => store),
     files: new Map<string, string>(),
     overlays: new Map<string, { port?: number; stateDir?: string }>(),
@@ -52,7 +54,7 @@ const mocks = vi.hoisted(() => {
 })
 
 vi.mock('../../src/server/infra/dsh-client.js', () => ({
-  listDir: mocks.listDir, readOverlay: mocks.readOverlay, readProject: mocks.readProject,
+  listDir: mocks.listDir, readOverlay: mocks.readOverlay, readProject: mocks.readProject, health: mocks.health,
 }))
 vi.mock('../../src/server/infra/exec.js', () => ({
   PATHS: { root: '/isolated/runtime', lifecycleFile: '/isolated/runtime/state/profile-lifecycle.json' },
@@ -67,7 +69,10 @@ vi.mock('../../src/server/infra/runtime.js', () => ({
   rtChmod: mocks.rtChmod, toHostPath: mocks.toHostPath,
 }))
 vi.mock('../../src/server/services/profile/lifecycle/store.js', () => ({
-  createProfileLifecycleStore: mocks.createStore,
+  createProfileLifecycleStore: mocks.createStore, sameIdentity: mocks.sameIdentity,
+}))
+vi.mock('../../src/server/services/profile/lifecycle/watchdog-store.js', () => ({
+  createWatchdogStore: () => ({ read: mocks.watchdogRead, save: mocks.watchdogSave }),
 }))
 
 type Runtime = typeof import('../../src/server/services/profile/lifecycle/runtime.js')
@@ -77,7 +82,7 @@ const identity: LifecycleIdentity = {
   stateDir: '/isolated/runtime/projects/alpha/state', port: 3100,
 }
 const entry = (name: string, directory = true) => ({ name, isDirectory: () => directory })
-const statusResult = (pids: number[], manuallyStopped = false, code = 0) => ({
+const statusResult = (pids: number[], manuallyStopped = false, code = pids.length === 1 ? 0 : 1) => ({
   ok: code === 0, code,
   stdout: JSON.stringify({ pids, manually_stopped: manuallyStopped }), stderr: '',
 })
@@ -113,15 +118,81 @@ describe('Profile 生命周期 RuntimeAdapter', () => {
     runtime = await import('../../src/server/services/profile/lifecycle/runtime.js')
   })
 
-  afterEach(() => { vi.restoreAllMocks() })
+  afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers() })
+
+  const supervise = () => {
+    rememberRunning()
+    mocks.files.set('/isolated/runtime/profiles/alpha', '')
+    mocks.files.set('/isolated/runtime/projects/alpha/project.json', JSON.stringify({ createdAt: identity.projectCreatedAt }))
+    mocks.health.mockImplementation(async () => ({ state: 'ready', lastPassAt: new Date().toISOString() }))
+    const abort = new AbortController()
+    const invoke = vi.fn(async (_name: string, action: string) => ({ action, ok: true, verified: true }))
+    const controller = runtime.profileLifecycleController(invoke)
+    runtime.superviseRuntimeProfiles(controller, abort.signal)
+    return { controller, invoke, abort }
+  }
 
   it.each([
-    { code: 1, pids: [], manual: true },
-    { code: 2, pids: [1234], manual: false },
-    { code: 3, pids: [2345], manual: false },
-  ])('status 退出 $code 仍解析合法 JSON，而不依赖管理 API', async ({ code, pids, manual }) => {
+    ['初检', 1], ['启动前核查', 2], ['启动后确认', 3], ['恢复后复查', 4],
+  ] as const)('在%s期间手停，意图立即生效，停止脚本等 status 释放锁后才执行', async (_stage, probe) => {
+    for (let i = 1; i < probe; i++) mocks.run.mockResolvedValueOnce(statusResult(i < 3 ? [] : [1234]))
+    let release!: (status: ReturnType<typeof statusResult>) => void
+    mocks.run.mockReturnValueOnce(new Promise(resolve => { release = resolve }))
+    const { abort, controller, invoke } = supervise()
+    try {
+      await vi.waitFor(() => expect(mocks.run).toHaveBeenCalledTimes(probe))
+      const stopping = controller.execute('alpha', 'stop', { origin: 'user' })
+      expect(mocks.records.get('alpha')).toMatchObject({ desired: 'stopped', revision: 8 })
+      await new Promise(resolve => setImmediate(resolve))
+      const started = probe > 2 ? ['start'] : []
+      expect(invoke.mock.calls.map(([, action]) => action)).toEqual(started)
+      release(statusResult(probe < 3 ? [] : [1234]))
+      await expect(stopping).resolves.toMatchObject({ ok: true, action: 'stop' })
+      await new Promise(resolve => setImmediate(resolve))
+      expect(invoke.mock.calls.map(([, action]) => action)).toEqual([...started, 'stop'])
+      expect(mocks.run).toHaveBeenCalledTimes(probe)
+      expect(mocks.health).not.toHaveBeenCalled()
+      expect(mocks.records.get('alpha')).toMatchObject({ desired: 'stopped', lastError: null })
+    } finally {
+      abort.abort()
+      release(statusResult([]))
+    }
+  })
+
+  it('巡检确认进程退出后可在同一 Profile 启动、复查并观察心跳', async () => {
+    mocks.run.mockResolvedValueOnce(statusResult([])).mockResolvedValueOnce(statusResult([]))
+      .mockResolvedValue(statusResult([1234]))
+    const { abort, invoke, controller } = supervise()
+    try {
+      await vi.waitFor(() => expect(mocks.watchdogSave).toHaveBeenLastCalledWith(expect.objectContaining({
+        pid: 1234, status: expect.objectContaining({ state: 'verifying', attempts: 1 }),
+      })))
+      expect(invoke).toHaveBeenCalledOnce()
+      expect(invoke).toHaveBeenCalledWith('alpha', 'start', true)
+      expect(mocks.health).toHaveBeenCalledWith(3100)
+      expect(controller.isBusy('alpha')).toBe(false)
+    } finally { abort.abort() }
+  })
+
+  it('手停未确认后仅公开重试状态，重试成功后清除且保持取消自动恢复', async () => {
+    rememberRunning()
+    const invoke = vi.fn().mockResolvedValueOnce({ action: 'stop', ok: false, verified: false, error: '脚本内部输出' })
+      .mockResolvedValueOnce({ action: 'stop', ok: true, verified: true })
+    const controller = runtime.profileLifecycleController(invoke)
+    await controller.execute('alpha', 'stop', { origin: 'user' })
+    expect(runtime.profileWatchdogView('alpha')).toEqual({ desired: 'stopped', stopUnconfirmed: true })
+    await controller.execute('alpha', 'stop', { origin: 'user' })
+    expect(runtime.profileWatchdogView('alpha')).toEqual({ desired: 'stopped', stopUnconfirmed: false })
+    expect(mocks.watchdogRead).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { code: 1, pids: [], manual: true, attention: undefined },
+    { code: 2, pids: [1234], manual: false, attention: 'component' },
+    { code: 3, pids: [2345], manual: false, attention: 'setup' },
+  ])('status 退出 $code 仍解析合法 JSON，而不依赖管理 API', async ({ code, pids, manual, attention }) => {
     mocks.run.mockResolvedValue(statusResult(pids, manual, code))
-    await expect(runtime.profileServiceState(identity)).resolves.toEqual({ pids, manuallyStopped: manual })
+    await expect(runtime.profileServiceState(identity)).resolves.toEqual({ pids, manuallyStopped: manual, attention })
     expect(mocks.run).toHaveBeenCalledWith('python3', [
       '/isolated/runtime/bundles/dsh-superagent/scripts/dsh-superagent',
       '--profile', 'alpha', '--url', 'http://127.0.0.1:3100', 'status',
@@ -139,8 +210,14 @@ describe('Profile 生命周期 RuntimeAdapter', () => {
     '{"pids":[-1],"manually_stopped":false}',
     '{"pids":[1.5],"manually_stopped":false}',
     '{"pids":["1234"],"manually_stopped":false}',
+    '{"pids":[],"manually_stopped":false,"url":"http://127.0.0.1:3101"}',
   ])('status 非法返回 fail closed：%s', async (stdout) => {
     mocks.run.mockResolvedValue({ ok: false, code: 1, stdout, stderr: '状态不可读' })
+    await expect(runtime.profileServiceState(identity)).rejects.toThrow()
+  })
+
+  it.each([0, 2, 3, 127, -1])('空 PID 但退出码为 %d 时不可视为确认退出', async code => {
+    mocks.run.mockResolvedValue(statusResult([], false, code))
     await expect(runtime.profileServiceState(identity)).rejects.toThrow()
   })
 
@@ -169,6 +246,19 @@ describe('Profile 生命周期 RuntimeAdapter', () => {
     expect(start).not.toHaveBeenCalled()
     expect(mocks.run).not.toHaveBeenCalled()
     expect(mocks.store.begin).not.toHaveBeenCalled()
+  })
+
+  it('旧巡检不能用过期的手停标记覆盖新一轮用户启动', async () => {
+    rememberRunning()
+    const target = structuredClone(mocks.records.get('alpha')!)
+    mocks.records.get('alpha')!.revision++
+    mocks.run.mockResolvedValue(statusResult([], true))
+    const start = vi.fn()
+    const summary = await runtime.recoverRuntimeProfiles(start, new AbortController().signal, target)
+    expect(summary.skipped).toHaveLength(1)
+    expect(mocks.run).not.toHaveBeenCalled()
+    expect(start).not.toHaveBeenCalled()
+    expect(mocks.records.get('alpha')?.desired).toBe('running')
   })
 
   it('恢复进入真实 controller 时传 respect-stop，脚本后的手动停止结果归为跳过', async () => {

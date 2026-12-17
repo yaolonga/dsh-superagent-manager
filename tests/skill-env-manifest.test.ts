@@ -12,7 +12,7 @@ import {
   rtWriteText,
   toHostPath,
 } from '../src/server/infra/runtime.js'
-import { buildProfileSkillEnvManifest } from '../src/server/services/profile-env.js'
+import { buildProfileSkillEnvManifest } from '../src/server/services/profile-env/manifest.js'
 
 const createdRoots: string[] = []
 const prevDshSaBase = process.env.DSH_SA_BASE
@@ -113,13 +113,13 @@ describe('skill-env.json manifest & path resolution', () => {
     const root = makeTestRoot()
     process.env.DSH_SA_BASE = root
     vi.resetModules()
-    const { writeProfileRuntimeEnv } = await import('../src/server/services/profile-env.js')
+    const { writeProfileRuntimeEnv } = await import('../src/server/services/profile-env/runtime.js')
     const profile = 'reserved-vars'
     const projectDir = posix.join(root, 'data', 'projects', profile)
     rtWriteText(
       posix.join(projectDir, 'project.json'),
       JSON.stringify({
-        branch: 'dev',
+        repository: { provider: 'github', baseUrl: 'https://github.com', repo: 'team/demo', branch: 'dev' },
         skills: ['example'],
         skillEnv: {
           example: {
@@ -179,7 +179,7 @@ describe('skill-env.json manifest & path resolution', () => {
     vi.resetModules()
 
     const { resolveProfileSkillEnvPaths } = await import('../src/server/infra/dsh-client.js')
-    const { writeProfileRuntimeEnv } = await import('../src/server/services/profile-env.js')
+    const { writeProfileRuntimeEnv } = await import('../src/server/services/profile-env/runtime.js')
 
     const profile = 'tle'
     const projectDir = posix.join(root, 'data', 'projects', profile)

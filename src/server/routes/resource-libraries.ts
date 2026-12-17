@@ -1,33 +1,25 @@
 import type { ResourceRouteContext } from './resource-context.js'
+import { getMcp, listMcps } from '../services/mcps/definitions.js'
+import { batchDeleteMcps, deleteMcp, importMcpsJson, saveMcp } from '../services/mcps/mutations.js'
+import { testMcpConnection } from '../services/mcps/probe.js'
+import { importSkillArchive } from '../services/skills/archives.js'
+import { checkSkillConflicts } from '../services/skills/bindings.js'
 import {
-  batchDeleteMcps,
-  deleteMcp,
-  getMcp,
-  importMcpsJson,
-  listMcps,
-  saveMcp,
-  testMcpConnection,
-} from '../services/mcps.js'
-import {
-  batchDeleteSkills,
-  checkSkillConflicts,
   createSkillDir,
   createSkillScaffold,
   createSkillWithFiles,
-  deleteSkill,
   deleteSkillEntry,
   getSkillDetail,
-  importSkillArchive,
   listSkills,
   readSkillFile,
   saveSkillFile,
-} from '../services/skills.js'
+} from '../services/skills/catalog.js'
+import { batchDeleteSkills, deleteSkill } from '../services/skills/mutations.js'
 import { batchDeleteTemplates, deleteTemplate, listTemplates, saveTemplate } from '../services/templates.js'
 
 /** 统一技能、MCP 与模板库路由；鉴权由入口完成。 */
 export async function routeResourceLibraries(context: ResourceRouteContext): Promise<boolean> {
   const { req, res, url, readBody, readRawBody, json, assertProfileName } = context
-  /* ---------- Unified Skills Library & Workflow Templates ---------- */
   if (req.method === 'GET' && url.pathname === '/api/skills') {
     json(res, 200, { skills: listSkills() })
     return true

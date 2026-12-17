@@ -1,10 +1,6 @@
 import { SOURCE_BY_ID } from '../../../shared/sources.js'
 import { readDingtalkIdentity } from '../identity.js'
-import {
-  extractStandardScopeFromConfig,
-  extractStandardScopeFromMeta,
-  type ServerSourceStrategy,
-} from './types.js'
+import { extractStandardScope, type ServerSourceStrategy } from './types.js'
 
 export const dingtalkStrategy: ServerSourceStrategy = {
   descriptor: SOURCE_BY_ID.dingtalk,
@@ -24,10 +20,8 @@ export const dingtalkStrategy: ServerSourceStrategy = {
   },
 
   extractConflictScope(project) {
-    return extractStandardScopeFromMeta(project.dingtalk)
+    return extractStandardScope(project.dingtalk)
   },
 
-  extractConfigScope(config) {
-    return extractStandardScopeFromConfig(config)
-  },
+  extractConfigScope: extractStandardScope,
 }

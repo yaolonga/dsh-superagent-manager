@@ -3,11 +3,14 @@ import type {
   LocalAgentConfigInput,
   LocalAgentConfigPreview,
   LocalAgentId,
+  LocalAgentModelSource,
   LocalAgentProbeOutcome,
+  ProfileWorkspaceLayout,
   ProviderConfig,
 } from '../../../shared/types.js'
 import type { RootLayout } from '../../infra/config.js'
 import type { RtExecResult } from '../../infra/runtime.js'
+import type { AgentDefaultsDefinition } from './shared/execution-defaults.js'
 
 export interface LocalAgentProbeOptions {
   checkUpdate?: boolean
@@ -17,11 +20,24 @@ export interface LocalAgentProbeOptions {
 }
 
 export interface LocalAgentSavedConfig {
-  authMode: 'login' | 'provider'
+  modelSource: LocalAgentModelSource
   providerName: string | null
   model: string | null
   catalogModels?: string[] | null
   updatedAt: string | null
+}
+
+/** 由单个智能体适配器定义的原生 CLI 登录会话，不序列化也不返回给浏览器。 */
+export interface LocalAgentAuthSessionSpec {
+  command: string
+  args: string[]
+  cwd: string
+  env: Record<string, string | undefined>
+  instructions: string
+}
+
+export interface LocalAgentAuthenticationAdapter {
+  createTerminalSession: (agent: LocalAgentProbeOutcome) => Promise<LocalAgentAuthSessionSpec | null>
 }
 
 export interface LocalAgentRuntimeDeps {
@@ -32,8 +48,6 @@ export interface LocalAgentRuntimeDeps {
     | 'configFile'
     | 'toolchain'
     | 'node'
-    | 'codex'
-    | 'claudeCode'
     | 'agentsDir'
     | 'agentsEnvFile'
     | 'cache'
@@ -53,6 +67,7 @@ export interface LocalAgentRuntimeDeps {
   readJson: <T = any>(path: string) => T | undefined
   readText?: (path: string) => string
   writeText: (path: string, content: string, mode?: number) => void
+  writeTextAtomic: (path: string, content: string, mode?: number) => void
   chmod?: (path: string, mode: number) => void
   mkdir: (path: string) => void
   moveDir: (from: string, to: string) => Promise<void>
@@ -63,7 +78,17 @@ export interface LocalAgentRuntimeDeps {
   readProviderSecret?: (envName: string) => string | null
 }
 
-/** 面向多智能体可扩展的运行时策略接口：每个本机智能体实现独立策略，由 Registry 与通用 UI 驱动。 */
+export interface AgentConfigAdapter {
+  readonly executionDefaults?: AgentDefaultsDefinition
+  configure?: (input: LocalAgentConfigInput) => Promise<LocalAgentProbeOutcome>
+  preview?: (input: LocalAgentConfigInput) => Promise<LocalAgentConfigPreview>
+  restore?: (backupId: string) => Promise<LocalAgentProbeOutcome>
+  syncFromProviders?: () => Promise<boolean>
+}
+
+export type AgentProfileOverrides = Readonly<Record<string, string | null | undefined>>
+
+/** 安装和探测由本机策略管理，各智能体按需提供配置能力。 */
 export interface LocalAgentStrategy {
   readonly id: LocalAgentId
   readonly name: string
@@ -71,18 +96,16 @@ export interface LocalAgentStrategy {
   readonly npmPackage: string
   readonly capabilities: LocalAgentCapabilities
   readonly injectedEnvKeys: readonly string[]
+  readonly profileWorkspace?: ProfileWorkspaceLayout
+  readonly profileConfigHome?: { readonly profileKey: string; readonly envKey: string }
+  readonly configAdapter?: AgentConfigAdapter
+  readonly authenticationAdapter?: LocalAgentAuthenticationAdapter
   probe: (options?: LocalAgentProbeOptions) => Promise<LocalAgentProbeOutcome>
   install: (options?: { checkUpdate?: boolean }) => Promise<LocalAgentProbeOutcome>
   upgrade: (options?: { checkUpdate?: boolean }) => Promise<LocalAgentProbeOutcome>
   uninstall: () => Promise<LocalAgentProbeOutcome>
-  configure?: (input: LocalAgentConfigInput) => Promise<LocalAgentProbeOutcome>
-  preview?: (input: LocalAgentConfigInput) => Promise<LocalAgentConfigPreview>
-  restore?: (backupId: string) => Promise<LocalAgentProbeOutcome>
-  syncFromProviders?: () => Promise<boolean>
   resolveInjectedEnv: (
     outcome: LocalAgentProbeOutcome,
-    profileOverrides?: string | Record<string, string | null | undefined> | null,
+    profileOverrides?: AgentProfileOverrides | null,
   ) => Record<string, string>
 }
-
-export type LocalAgentAdapter = LocalAgentStrategy

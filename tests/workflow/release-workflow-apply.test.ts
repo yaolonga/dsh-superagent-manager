@@ -18,6 +18,7 @@ const memory = vi.hoisted(() => ({
   failWrite: false,
   ignorePromptWrite: false,
   concurrentDelivery: false,
+  concurrentRoute: false,
   templateChanged: false,
 }))
 vi.mock('../../src/server/infra/exec.js', () => ({
@@ -26,6 +27,11 @@ vi.mock('../../src/server/infra/exec.js', () => ({
   isPortListening: () => true,
 }))
 vi.mock('../../src/server/infra/runtime.js', () => ({ rtWriteText: vi.fn(), rtExists: () => true }))
+vi.mock('../../src/server/services/local-agents/index.js', () => ({
+  requireProfileExecutor: (id: string) => id === 'claude-code'
+    ? { skillDirectory: '.claude/skills', mcp: 'workspace-json' }
+    : { skillDirectory: '.agents/skills', mcp: 'dsh-overlay' },
+}))
 vi.mock('../../src/server/infra/dsh-client.js', () => ({
   readProject: () => structuredClone(memory.project),
   readOverlay: () => ({ port: 12345 }),
@@ -50,20 +56,25 @@ vi.mock('../../src/server/services/templates.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/server/services/templates.js')>()),
   getTemplate: () => structuredClone(memory.template),
 }))
-vi.mock('../../src/server/services/skills.js', () => ({
-  listSkills: () => [],
+vi.mock('../../src/server/services/skills/catalog.js', () => ({ listSkills: () => [] }))
+vi.mock('../../src/server/services/skills/bindings.js', () => ({
   syncProfileSkillsAndEnv: async (_name: string, options: any) => {
     memory.project = { ...memory.project, templateId: options.templateId, skills: options.skills }
   },
 }))
-vi.mock('../../src/server/services/mcps.js', () => ({
-  listMcps: () => [],
+vi.mock('../../src/server/services/mcps/definitions.js', () => ({ listMcps: () => [] }))
+vi.mock('../../src/server/services/mcps/bindings.js', () => ({
   syncProfileMcpsAndEnv: async () => {
     if (memory.failMcp) {
       memory.failMcp = false
       memory.project.alias = '并发更新的别名'
       memory.prompts.config.communication = '并发更新的沟通要求'
       if (memory.concurrentDelivery) memory.prompts.config.delivery += '\n人工并发追加'
+      if (memory.concurrentRoute) {
+        const executor = memory.settings.blocks.executor
+        executor.value.routing.defaultTargetId = 'builtin-dsh'
+        executor.revision++
+      }
       throw new Error('隔离 MCP 失败')
     }
     if (memory.templateChanged)
@@ -77,16 +88,25 @@ vi.mock('../../src/server/services/mcps.js', () => ({
 
 import { withProfileWorkflowMutation } from '../../src/server/services/release/service.js'
 import { applyManagedDeliverySection } from '../../src/server/services/templates.js'
-import { applyWorkflowTemplateTransactional } from '../../src/server/services/workflow-apply.js'
+import { applyWorkflowTemplateTransactional, syncExecutorPrepareRuntime } from '../../src/server/services/workflow-apply.js'
 
 const deps = { ensureScript: () => {}, ensureRunningAndReady: async () => {} }
 const apply = (templateId: string | null = 'custom') =>
   applyWorkflowTemplateTransactional('demo', { templateId }, deps)
 const originalDelivery = '人工交付要求：保留这一段'
+const remoteRouting = {
+  schemaVersion: 1,
+  defaultTargetId: 'remote-codex',
+  targets: [
+    { id: 'builtin-dsh', kind: 'embedded-dsh', strategy: { kind: 'fixed' } },
+    { id: 'remote-codex', kind: 'hosted-agent', providerId: 'codex', nodeId: 'win-01',
+      strategy: { kind: 'natural-language', instruction: '优先处理后端任务' } },
+  ],
+  rules: [{ id: 'rule', priority: 20, match: { sources: ['feishu'] }, targetId: 'remote-codex' }],
+}
 
 beforeEach(() => {
   memory.project = {
-    branch: 'dev',
     alias: '原始别名',
     repository: { provider: 'gitea', baseUrl: 'https://git.invalid', repo: 'team/demo', branch: 'dev' },
   }
@@ -112,13 +132,14 @@ beforeEach(() => {
     },
   }
   memory.settings = {
-    blocks: { executor: { revision: 1, value: { prepare: '旧 prepare', reviewGate: false } } },
+    blocks: { executor: { revision: 1, value: { prepare: '旧 prepare', reviewGate: false, routing: structuredClone(remoteRouting) } } },
     sources: [{ id: 'github', revision: 1, value: { config: { baseBranch: 'dev', provider: 'gitea' } } }],
   }
   memory.failMcp =
     memory.failWrite =
     memory.ignorePromptWrite =
     memory.concurrentDelivery =
+    memory.concurrentRoute =
     memory.templateChanged =
       false
   vi.stubGlobal(
@@ -130,6 +151,8 @@ beforeEach(() => {
         if (!memory.ignorePromptWrite)
           memory.prompts = { revision: memory.prompts.revision + 1, config: body.config }
       } else if (url.endsWith('/settings/executor')) {
+        if ('driver' in body.value || 'nodeId' in body.value) return new Response('{}', { status: 400 })
+        if (body.revision !== memory.settings.blocks.executor.revision) return new Response('{}', { status: 409 })
         memory.settings.blocks.executor = {
           revision: memory.settings.blocks.executor.revision + 1,
           value: body.value,
@@ -245,19 +268,26 @@ describe('模板应用与发布提示词集成', () => {
     expect(memory.prompts.config.delivery).toContain(originalDelivery)
   })
 
-  it('应用 claude-code 与切回 dsh 执行驱动时同步更新 executor driver 与 --executor 参数', async () => {
-    await applyWorkflowTemplateTransactional(
-      'demo',
-      { templateId: 'custom', executorType: 'claude-code' },
-      deps,
-    )
-    expect(memory.project.executorType).toBe('claude-code')
-    expect(memory.settings.blocks.executor.value.driver).toBe('claude-code')
-    expect(memory.settings.blocks.executor.value.prepare).toContain("--executor 'claude-code'")
+  it('模板和工作区挂载同步保留远端默认目标与路由策略', async () => {
+    memory.project.executorType = 'claude-code'
+    await apply()
+    expect(memory.settings.blocks.executor.value.routing).toEqual(remoteRouting)
+    expect(memory.settings.blocks.executor.value.prepare).toContain("--skill-dir '.claude/skills' --mcp-layout 'workspace-json'")
+    memory.project.executorType = 'dsh'
+    await syncExecutorPrepareRuntime('demo', deps.ensureScript)
+    expect(memory.settings.blocks.executor.value.routing).toEqual(remoteRouting)
+    expect(memory.settings.blocks.executor.value.prepare).toContain("--skill-dir '.agents/skills' --mcp-layout 'dsh-overlay'")
+    const revision = memory.settings.blocks.executor.revision
+    await syncExecutorPrepareRuntime('demo', deps.ensureScript)
+    expect(memory.settings.blocks.executor.revision).toBe(revision)
+  })
 
-    await applyWorkflowTemplateTransactional('demo', { templateId: 'custom', executorType: 'dsh' }, deps)
-    expect(memory.project.executorType).toBe('dsh')
-    expect(memory.settings.blocks.executor.value.driver).toBe('embedded-dsh')
-    expect(memory.settings.blocks.executor.value.prepare).not.toContain('--executor')
+  it('下游失败仅补偿模板更新过的字段，保留操作期间选择的新默认目标', async () => {
+    memory.failMcp = true
+    memory.concurrentRoute = true
+    await expect(apply()).rejects.toThrow('隔离 MCP 失败')
+    expect(memory.settings.blocks.executor.value).toEqual({
+      prepare: '旧 prepare', reviewGate: false, routing: { ...remoteRouting, defaultTargetId: 'builtin-dsh' },
+    })
   })
 })

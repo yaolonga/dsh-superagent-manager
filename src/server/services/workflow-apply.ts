@@ -4,11 +4,16 @@ import type { ExecutorKind, WorkflowTemplate } from '../../shared/types.js'
 import { type ProjectMeta, management, readOverlay, readProject } from '../infra/dsh-client.js'
 import { PROJECTS, isPortListening } from '../infra/exec.js'
 import { rtWriteText } from '../infra/runtime.js'
-import { listMcps, syncProfileMcpsAndEnv } from './mcps.js'
+import { requireProfileExecutor } from './local-agents/index.js'
+import { syncProfileMcpsAndEnv } from './mcps/bindings.js'
+import { listMcps } from './mcps/definitions.js'
 import { writeReleaseProject } from './release/persistence.js'
 import { type DeliveryChange, rollbackDeliveryPrompt, syncDeliveryPrompt } from './release/prompt-sync.js'
 import { resolveReleaseWorkflow, withProfileWorkflowMutation } from './release/service.js'
-import { listSkills, syncProfileSkillsAndEnv } from './skills.js'
+import { requireProjectRepository } from './repositories/profile.js'
+import { requireRepositoryStrategy } from './repositories/registry.js'
+import { syncProfileSkillsAndEnv } from './skills/bindings.js'
+import { listSkills } from './skills/catalog.js'
 import {
   applyManagedDeliverySection,
   buildPrepareCommand,
@@ -21,57 +26,27 @@ export interface WorkflowApplyDeps {
   ensureRunningAndReady: (profileName: string, port: number) => Promise<void>
 }
 
-export function executorDriverFor(executorType: ExecutorKind): 'embedded-dsh' | 'codex' | 'claude-code' {
-  if (executorType === 'codex') return 'codex'
-  if (executorType === 'claude-code') return 'claude-code'
-  return 'embedded-dsh'
-}
-
 export function resolveProfileBaseBranch(project: ProjectMeta, template?: WorkflowTemplate | null): string {
   if (template) return template.workflow.baseBranch.trim()
-  const raw = String(project.repository?.branch ?? project.branch ?? '').trim()
+  const raw = String(project.repository?.branch ?? '').trim()
   return !raw || raw === 'HEAD' ? '' : raw
 }
 
-/** 只兼容读取已保存的仓库地址；不参与身份解析或仓库迁移。 */
 export function resolveProfileRepositoryUrl(project: ProjectMeta): string {
-  const stored = project.repository
-  const provider = stored?.provider ?? 'github'
-  if (provider !== 'github' && provider !== 'gitea') throw new Error(`不支持的仓库类型：${provider}`)
-  const repo = String(stored?.repo ?? project.repo ?? '').trim()
-  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) || repo.split('/').some(part => part === '.' || part === '..'))
-    throw new Error('项目缺少有效的 owner/repo 仓库地址')
-  const rawBase = String(stored?.baseUrl ?? (provider === 'github' ? 'https://github.com' : '')).trim()
-  if (!rawBase) throw new Error('Gitea 项目缺少已保存的 baseUrl，已停止同步工作区')
-  if (/[\\\0\r\n]/.test(rawBase)) throw new Error('仓库站点地址包含非法字符')
-  let base: URL
-  try {
-    base = new URL(rawBase)
-  } catch {
-    throw new Error('仓库站点地址不是有效 URL')
-  }
-  if (!['http:', 'https:'].includes(base.protocol) || !base.hostname || base.username || base.password || base.search || base.hash)
-    throw new Error('仓库站点只支持不含凭据、查询参数或片段的 HTTP(S) 地址')
-  return `${base.origin}${base.pathname.replace(/\/+$/, '')}/${repo}.git`
+  const repository = requireProjectRepository(project)
+  return requireRepositoryStrategy(repository.provider).cloneUrl(repository.baseUrl, repository.repo)
 }
 
 export function buildGithubSourceWithBaseBranch(
-  sourceEntry: { value?: Record<string, any>; fields?: Array<string | { key?: string }> } | undefined,
+  sourceEntry: { installed?: boolean; value?: Record<string, any> } | undefined,
   baseBranch: string,
 ): Record<string, any> | null {
   const value = sourceEntry?.value
-  if (!value?.config || typeof value.config !== 'object') return null
-  const fields = Array.isArray(sourceEntry?.fields) ? sourceEntry.fields : []
-  const supportsBaseBranch =
-    'baseBranch' in value.config ||
-    fields.some((f) => (typeof f === 'string' ? f === 'baseBranch' : f?.key === 'baseBranch'))
-  if (!supportsBaseBranch) return null
+  if (sourceEntry?.installed === false || !value?.config || typeof value.config !== 'object') return null
   const current = String(value.config.baseBranch ?? '').trim()
   const target = baseBranch.trim()
   if (current === target) return null
-  const next = JSON.parse(JSON.stringify(value))
-  next.config.baseBranch = target
-  return next
+  return { ...value, config: { ...value.config, baseBranch: target } }
 }
 
 async function putOrchestratorBlock(
@@ -128,28 +103,19 @@ export async function syncExecutorPrepareRuntime(
     baseBranch,
     branchPrefix: tpl?.workflow.branchPrefix ?? 'agent',
     linkNodeModules: Boolean(tpl?.workflow.linkNodeModules),
-    executorType,
+    workspace: requireProfileExecutor(executorType),
   })
 
   const settings = await client.get('settings')
   const execBlock = settings.blocks?.executor
   if (!execBlock) return false
-  const nextDriver = executorDriverFor(executorType)
-  const shouldIncludeDriver = executorType !== 'dsh' || 'driver' in (execBlock.value ?? {})
-  if (
-    execBlock.value?.prepare !== nextPrepare ||
-    (shouldIncludeDriver && execBlock.value?.driver !== nextDriver)
-  ) {
+  if (execBlock.value.prepare !== nextPrepare) {
     const res = await putOrchestratorBlock(
       client.base,
       client.cookie,
       '/orchestrator/api/settings/executor',
       {
-        value: {
-          ...(execBlock.value ?? {}),
-          prepare: nextPrepare,
-          ...(shouldIncludeDriver ? { driver: nextDriver } : {}),
-        },
+        value: { ...execBlock.value, prepare: nextPrepare },
         revision: execBlock.revision,
       },
     )
@@ -188,7 +154,6 @@ async function applyWorkflowTemplateUnlocked(
   profileName: string,
   options: {
     templateId?: string | null
-    executorType?: ExecutorKind
     reviewGate?: boolean
     baseBranch?: string
     branchPrefix?: string
@@ -244,7 +209,7 @@ async function applyWorkflowTemplateUnlocked(
     options.linkNodeModules !== undefined ? options.linkNodeModules : Boolean(tpl?.workflow.linkNodeModules)
   const reviewGate =
     options.reviewGate !== undefined ? options.reviewGate : Boolean(tpl?.executorDefaults.reviewGate)
-  const executorType: ExecutorKind = options.executorType ?? prevProject.executorType ?? 'dsh'
+  const executorType: ExecutorKind = prevProject.executorType ?? 'dsh'
 
   const prepare = buildPrepareCommand({
     profileName,
@@ -253,7 +218,7 @@ async function applyWorkflowTemplateUnlocked(
     baseBranch,
     branchPrefix,
     linkNodeModules,
-    executorType,
+    workspace: requireProfileExecutor(executorType),
   })
 
   await deps.ensureRunningAndReady(profileName, overlay.port)
@@ -264,7 +229,7 @@ async function applyWorkflowTemplateUnlocked(
   const settingsSnap = await client.get('settings')
   const execBlock = settingsSnap.blocks?.executor
   if (!execBlock) throw new Error('未找到 executor 配置块')
-  const prevExecutorValue = JSON.parse(JSON.stringify(execBlock.value ?? {}))
+  const prevExecutorValue = execBlock.value
   const githubSource = (settingsSnap.sources ?? []).find((item: any) => item.id === 'github')
   const prevGithubSourceValue = githubSource?.value ? JSON.parse(JSON.stringify(githubSource.value)) : null
 
@@ -277,27 +242,18 @@ async function applyWorkflowTemplateUnlocked(
   const prevMcpEnv = JSON.parse(JSON.stringify(prevProject.mcpEnv ?? {}))
 
   try {
-    // 1. Update executor (prepare + reviewGate + driver)
-    const nextDriver = executorDriverFor(executorType)
-    const shouldIncludeDriver = executorType !== 'dsh' || 'driver' in prevExecutorValue
     const execPut = await putOrchestratorBlock(
       client.base,
       client.cookie,
       '/orchestrator/api/settings/executor',
       {
-        value: {
-          ...prevExecutorValue,
-          prepare,
-          reviewGate,
-          ...(shouldIncludeDriver ? { driver: nextDriver } : {}),
-        },
+        value: { ...prevExecutorValue, prepare, reviewGate },
         revision: execBlock.revision,
       },
     )
     if (!execPut.ok) throw new Error(`更新 executor 配置失败：${execPut.error}`)
     executorMutated = true
 
-    // 1.5 Sync source:github config.baseBranch when supported by the installed bundle
     const nextGithubSource = buildGithubSourceWithBaseBranch(githubSource, baseBranch)
     if (nextGithubSource) {
       const ghPut = await putOrchestratorBlock(
@@ -352,9 +308,8 @@ async function applyWorkflowTemplateUnlocked(
       ...latest,
       templateId: tpl ? tpl.id : null,
       executorType,
-      branch: nextStoredBranch,
       pendingExecutorSync: false,
-      ...(latest.repository ? { repository: { ...latest.repository, branch: nextStoredBranch } } : {}),
+      repository: { ...requireProjectRepository(latest), branch: nextStoredBranch },
     }
     writeReleaseProject(profileName, updatedProject)
 
@@ -392,9 +347,9 @@ async function applyWorkflowTemplateUnlocked(
       const latest = readProject(profileName)
       writeReleaseProject(profileName,
         { ...latest, templateId: prevProject.templateId ?? null,
-          executorType: prevProject.executorType ?? 'dsh', branch: prevProject.branch,
+          executorType: prevProject.executorType ?? 'dsh',
           pendingExecutorSync: prevProject.pendingExecutorSync,
-          ...(latest.repository ? { repository: { ...latest.repository, branch: prevProject.repository?.branch } } : {}),
+          repository: { ...requireProjectRepository(latest), branch: prevProject.repository!.branch },
         },
       )
     } catch {
@@ -425,11 +380,16 @@ async function applyWorkflowTemplateUnlocked(
     if (executorMutated) {
       try {
         const latestSettings = await client.get('settings')
-        const rev = latestSettings?.blocks?.executor?.revision
-        if (typeof rev === 'number') {
+        const latestExecutor = latestSettings.blocks?.executor
+        if (latestExecutor) {
+          const { value, revision } = latestExecutor
           await putOrchestratorBlock(client.base, client.cookie, '/orchestrator/api/settings/executor', {
-            value: prevExecutorValue,
-            revision: rev,
+            value: {
+              ...value,
+              ...(value.prepare === prepare ? { prepare: prevExecutorValue.prepare } : {}),
+              ...(value.reviewGate === reviewGate ? { reviewGate: prevExecutorValue.reviewGate } : {}),
+            },
+            revision,
           })
         }
       } catch {

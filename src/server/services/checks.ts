@@ -73,16 +73,8 @@ async function collect(runtime: string, options: { perProfile: boolean; only?: s
     .filter(entry => entry.isDirectory())
     .some(entry => {
       const project = readJson<any>(posix.join(projectsDir, entry.name, 'project.json')) ?? {}
-      return (project.repository?.provider ?? 'github') === 'github'
+      return readRepositoryRef(project)?.provider === 'github'
     })
-  const usedExecutors = new Set(
-    listDir(projectsDir)
-      .filter(entry => entry.isDirectory())
-      .map(entry => {
-        const project = readJson<any>(posix.join(projectsDir, entry.name, 'project.json')) ?? {}
-        return typeof project.executorType === 'string' ? project.executorType : 'dsh'
-      }),
-  )
   const checks: CheckItem[] = []
   const add = (id: string, title: string, status: 'ok' | 'warn' | 'fail', detail: string, hint?: string) =>
     checks.push({ id, title, status, detail, hint })
@@ -187,31 +179,22 @@ async function collect(runtime: string, options: { perProfile: boolean; only?: s
     larkVersion || '未安装（只在启用飞书来源时需要）',
     '缺省可用 npm --global --prefix <运行根>/toolchain/lark 安装 @larksuite/cli',
   )
-  for (const agent of localAgentsRes?.agents ?? []) {
-    const inUse = usedExecutors.has(agent.id)
-    const sourceLabel =
-      agent.source === 'system' ? '系统路径' : agent.source === 'managed' ? 'Manager 托管' : '未安装'
-    const status = !agent.available ? (inUse ? 'fail' : 'warn') : agent.auth.status === 'logged_in' ? 'ok' : 'warn'
-    const authText =
-      agent.auth.status === 'logged_in'
-        ? agent.modelConfig.authMode === 'provider'
-          ? `已复用 Provider（${agent.modelConfig.providerDisplayName || agent.modelConfig.providerName || ''}）`
-          : '已登录'
-        : agent.auth.status === 'logged_out'
-          ? agent.modelConfig.authMode === 'provider'
-            ? 'Provider 配置未就绪'
-            : '未登录'
-          : '未知'
-    const detail = agent.available
-      ? `${agent.version ?? ''}（${sourceLabel}：${agent.binPath}）· 认证：${authText}`
-      : `未检测到可用的 ${agent.name}（仅切换对应执行驱动时需要）`
-    const hint = !agent.available
-      ? `前往「环境 → 本机智能体」托管安装到 ${agent.capabilities.managedSubdir}`
-      : agent.auth.status !== 'logged_in'
-        ? agent.modelConfig.compatibilityNote || `前往「环境 → 本机智能体」完成登录或配置公共 Provider 复用`
-        : undefined
-    add(`runtime-agent-${agent.id}`, `${agent.name}（本机智能体）`, status, detail, hint)
-  }
+  const localAgents = localAgentsRes?.agents ?? []
+  const failedAgentProbes = localAgents.filter((agent) => agent.probeFailed)
+  const installedAgents = localAgents.filter((agent) => agent.available)
+  const catalogStatus = failedAgentProbes.length ? 'warn' : 'ok'
+  const catalogDetail = failedAgentProbes.length
+    ? `${installedAgents.length} 款可用，${failedAgentProbes.length} 款检测失败（${failedAgentProbes
+        .map((agent) => agent.name)
+        .join('、')}）`
+    : `已检测 ${localAgents.length} 款智能体，其中 ${installedAgents.length} 款已安装；可在执行器页面查看与安装`
+  add(
+    'runtime-agent-catalog',
+    '本机智能体目录',
+    catalogStatus,
+    catalogDetail,
+    failedAgentProbes.length ? '前往「执行器 → 本机智能体」重试检测失败的条目' : '前往「执行器 → 本机智能体」管理本机 CLI',
+  )
 
   const loggedIn = /Logged in to \S+ account (\S+)/.exec(authRes.stdout + authRes.stderr)
   add(
@@ -343,11 +326,7 @@ async function collect(runtime: string, options: { perProfile: boolean; only?: s
     for (const name of profiles) {
       const project = readJson<any>(posix.join(projectsDir, name, 'project.json')) ?? {}
       const repository = readRepositoryRef(project)
-      push(
-        repos,
-        repository ? repositoryKey(repository.provider, repository.baseUrl, repository.repo) : project.repo,
-        name,
-      )
+      if (repository) push(repos, repositoryKey(repository.provider, repository.baseUrl, repository.repo), name)
       push(clones, project.clone, name)
       const overlay = posix.join(projectsDir, name, 'machine.patch.yml')
       const overlayText = rtExists(overlay) ? rtReadText(overlay) : ''
@@ -443,13 +422,17 @@ async function collect(runtime: string, options: { perProfile: boolean; only?: s
     const shims = workerBin ? listDir(workerBin).filter(e => e.isFile()).map(e => e.name) : []
     const project = readJson<any>(posix.join(projectDir, 'project.json')) ?? {}
     const repository = readRepositoryRef(project)
-    const expectedHelper = repository?.provider === 'gitea' ? 'gitea-api' : 'gh'
-    add(
-      `p:${name}:shims`,
-      `${name} · 命令垫片`,
-      shims.includes(expectedHelper) ? 'ok' : 'warn',
-      shims.length ? `${shims.join(', ')}（预期 ${expectedHelper}）` : '没有 worker-bin（首次启动后生成）',
-    )
+    if (repository) {
+      const expectedHelper = repository.provider === 'gitea' ? 'gitea-api' : 'gh'
+      add(
+        `p:${name}:shims`,
+        `${name} · 命令垫片`,
+        shims.includes(expectedHelper) ? 'ok' : 'warn',
+        shims.length ? `${shims.join(', ')}（预期 ${expectedHelper}）` : '没有 worker-bin（首次启动后生成）',
+      )
+    } else {
+      add(`p:${name}:repo`, `${name} · 仓库配置`, 'fail', '缺少有效的仓库平台、站点或仓库名称')
+    }
 
     const [diskUsed, client, access] = await Promise.all([
       stateDir ? du(stateDir, env) : Promise.resolve('?'),
@@ -485,7 +468,7 @@ async function collect(runtime: string, options: { perProfile: boolean; only?: s
         `p:${name}:service`,
         `${name} · 服务`,
         runtimeState === 'ready' ? 'ok' : 'warn',
-        `runtime=${runtimeState} · setup=${state.setup?.problem?.code ?? 'ok'} · ${repository?.provider ?? 'github'}=${state.health?.github?.state ?? '—'}${sourceSummary}`,
+        `runtime=${runtimeState} · setup=${state.setup?.problem?.code ?? 'ok'} · ${repository?.provider ?? '代码库'}=${state.health?.github?.state ?? '—'}${sourceSummary}`,
       )
       const errors = Object.entries(state.errors ?? {})
       if (errors.length)
@@ -493,14 +476,14 @@ async function collect(runtime: string, options: { perProfile: boolean; only?: s
       if (!state.masterId) add(`p:${name}:master`, `${name} · 主会话`, 'warn', '没有 masterId')
     }
 
-    if (project?.repo) {
+    if (repository) {
       if (access) {
         add(
           `p:${name}:repo`,
           `${name} · 仓库写权限`,
-            access.canPush ? 'ok' : 'fail',
-            `${repository?.provider ?? 'github'} ${repository?.baseUrl ?? ''} ${repository?.repo ?? project.repo} → ${access.detail}`,
-            '检查平台身份与仓库写权限',
+          access.canPush ? 'ok' : 'fail',
+          `${repository.provider} ${repository.baseUrl} ${repository.repo} → ${access.detail}`,
+          '检查平台身份与仓库写权限',
         )
       }
       const clone = project.clone

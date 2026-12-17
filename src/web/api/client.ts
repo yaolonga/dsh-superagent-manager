@@ -1,4 +1,6 @@
 import type { ReleaseWorkflow, ReleaseWorkflowView } from '@shared/release-workflow'
+import type { AgentDefaultsForm, AgentDefaultsSnapshot, AgentDefaultValues, ProfileAgentDefaultsPreview } from '@shared/agent-defaults'
+import type { NodeAgentConfigApply, NodeAgentConfigForm, NodeAgentConfigOperation, NodeAgentConfigReceipt } from '@shared/node-agent-config'
 export type { ReleaseWorkflowView } from '@shared/release-workflow'
 import type {
   BootstrapJobState,
@@ -24,6 +26,7 @@ import type {
   McpTestResult,
   OverviewResponse,
   PlatformInfoResponse,
+  ProfileExecutorOption,
   PluginUpdateApplyResponse,
   PluginUpdateCheckResponse,
   ProfileDetailResponse,
@@ -48,15 +51,16 @@ import type {
   ExecutionHubClient,
   ExecutionHubClientInput,
   ExecutionHubResponse,
-  ExecutionHubNode,
   WorkflowTemplate,
 } from '@shared/types'
+import type { AgentModelTestRequest, AgentModelTestResult } from '@shared/agent-model-test'
 import type { ManagerUpdateJob, ManagerUpdateStatus } from '@shared/updates/manager'
 
 export class ApiError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    readonly code?: string,
   ) {
     super(message)
     this.name = 'ApiError'
@@ -69,8 +73,12 @@ export async function api<T = any>(path: string, options?: RequestInit): Promise
     ...options,
   })
   const body = await response.json().catch(() => ({ error: `HTTP ${response.status}` }))
-  if (!response.ok) throw new ApiError(body.error || `HTTP ${response.status}`, response.status)
+  if (!response.ok) throw new ApiError(body.error || `HTTP ${response.status}`, response.status, typeof body.code === 'string' ? body.code : undefined)
   return body as T
+}
+
+function nodeAgentConfigPath(nodeId: string, providerId: string) {
+  return `/api/execution-hub/nodes/${encodeURIComponent(nodeId)}/agents/${encodeURIComponent(providerId)}/config`
 }
 
 export const client = {
@@ -86,7 +94,34 @@ export const client = {
   platform: () => api<PlatformInfoResponse>('/api/platform'),
   localAgents: (checkUpdates = false) =>
     api<LocalAgentsResponse>(`/api/local-agents${checkUpdates ? '?checkUpdates=1' : ''}`),
+  profileExecutors: () => api<{ executors: ProfileExecutorOption[] }>('/api/local-agents/profile-executors'),
+  agentExecutionDefaults: (id: string) =>
+    api<AgentDefaultsForm>(`/api/local-agents/${encodeURIComponent(id)}/execution-defaults`),
+  saveAgentExecutionDefaults: (id: string, revision: string, values: AgentDefaultValues) =>
+    api<AgentDefaultsSnapshot>(`/api/local-agents/${encodeURIComponent(id)}/execution-defaults`, {
+      method: 'PUT', body: JSON.stringify({ revision, values }),
+    }),
+  previewProfileAgentDefaults: (name: string) =>
+    api<ProfileAgentDefaultsPreview>(`/api/profile/${encodeURIComponent(name)}/agent-defaults`),
+  syncProfileAgentDefaults: (name: string, confirmation: string) =>
+    api<{ updated: boolean; unsupported: string[] }>(`/api/profile/${encodeURIComponent(name)}/agent-defaults`, {
+      method: 'PUT', body: JSON.stringify({ confirmation }),
+    }),
   executionHub: () => api<ExecutionHubResponse>('/api/execution-hub'),
+  testNodeAgentModel: (nodeId: string, executorClientId: string, nodeIncarnation: string, providerId: string,
+    input: AgentModelTestRequest, signal: AbortSignal) =>
+    api<AgentModelTestResult>(
+      `/api/execution-hub/nodes/${encodeURIComponent(nodeId)}/agents/${encodeURIComponent(providerId)}/model-test?${new URLSearchParams({ executorClientId, nodeIncarnation })}`,
+      { method: 'POST', body: JSON.stringify(input), signal },
+    ),
+  nodeAgentConfig: (nodeId: string, executorClientId: string, providerId: string) =>
+    api<NodeAgentConfigForm>(`${nodeAgentConfigPath(nodeId, providerId)}?${new URLSearchParams({ executorClientId })}`),
+  saveNodeAgentConfig: (nodeId: string, executorClientId: string, providerId: string, input: NodeAgentConfigApply) =>
+    api<NodeAgentConfigReceipt>(`${nodeAgentConfigPath(nodeId, providerId)}?${new URLSearchParams({ executorClientId })}`, {
+      method: 'PUT', body: JSON.stringify(input),
+    }),
+  nodeAgentConfigOperation: (nodeId: string, executorClientId: string, providerId: string, operationId: string, baseRevision: string) =>
+    api<NodeAgentConfigOperation>(`${nodeAgentConfigPath(nodeId, providerId)}/operations/${encodeURIComponent(operationId)}?${new URLSearchParams({ executorClientId, baseRevision })}`),
   createExecutionHubClient: (input: ExecutionHubClientInput) =>
     api<{ client: ExecutionHubClient }>('/api/execution-hub/clients', {
       method: 'POST',
@@ -109,6 +144,10 @@ export const client = {
     api<LocalAgentActionResult>(`/api/local-agents/${encodeURIComponent(id)}/probe`, {
       method: 'POST',
       body: JSON.stringify({ checkUpdate, restartIdle }),
+    }),
+  testLocalAgentModel: (id: LocalAgentId, input: AgentModelTestRequest, signal: AbortSignal) =>
+    api<AgentModelTestResult>(`/api/local-agents/${encodeURIComponent(id)}/model-test`, {
+      method: 'POST', body: JSON.stringify(input), signal,
     }),
   installLocalAgent: (id: LocalAgentId, restartIdle = true) =>
     api<LocalAgentActionResult>(`/api/local-agents/${encodeURIComponent(id)}/install`, {
@@ -390,10 +429,10 @@ export const client = {
       method: 'POST',
       body: JSON.stringify({}),
     }),
-  startBootstrap: (withLark = false) =>
+  startBootstrap: (options: { withLark?: boolean; upgradeNode?: boolean }) =>
     api<BootstrapJobState>('/api/bootstrap/init', {
       method: 'POST',
-      body: JSON.stringify({ withLark }),
+      body: JSON.stringify(options),
     }),
   readBootstrapJob: (id: string) => api<BootstrapJobState>(`/api/bootstrap/jobs/${id}`),
   latestBootstrapJob: () => api<{ job: BootstrapJobState | null }>('/api/bootstrap/latest'),
@@ -603,7 +642,6 @@ export const client = {
     name: string,
     payload: {
       templateId?: string | null
-      executorType?: ExecutorKind
       reviewGate?: boolean
       baseBranch?: string
       branchPrefix?: string

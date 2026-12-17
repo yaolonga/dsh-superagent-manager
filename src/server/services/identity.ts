@@ -205,14 +205,8 @@ export function identitySummary(): IdentityResponse {
     ...readNamedIndex(GITHUB_IDENTITIES_FILE).map((item) => resolveGithubTarget(item.id, item.label)),
   ]
   const githubList: GithubIdentitySummary[] = ghTargets.map((target) => {
-    const primaryHosts = posix.join(target.configDir, 'hosts.yml')
-    const legacyHosts = target.isDefault ? posix.join(PATHS.root, 'gh-agent-config', 'hosts.yml') : ''
-    const hostsFile = rtExists(primaryHosts)
-      ? primaryHosts
-      : legacyHosts && rtExists(legacyHosts)
-        ? legacyHosts
-        : ''
-    const hostsText = hostsFile ? rtReadText(hostsFile).trim() : ''
+    const hostsFile = posix.join(target.configDir, 'hosts.yml')
+    const hostsText = rtExists(hostsFile) ? rtReadText(hostsFile).trim() : ''
     const loggedIn = hostsText.length > 0
     const login = loggedIn ? (/^\s*user:\s*([^\s#]+)/m.exec(hostsText)?.[1] ?? null) : null
     return {
@@ -511,11 +505,15 @@ export async function checkRepositoryAccess(input: {
     ref.baseUrl === 'https://github.com' &&
     !String(input.token ?? '').trim()
   ) {
-    const checked = await checkGithubRepo(ref.repo)
+    const target = resolveGithubTarget(ref.identityRef)
+    const [checked, account] = await Promise.all([
+      checkGithubTarget(ref.repo, target),
+      collectSingleGithub(target),
+    ])
     return {
       ...ref,
       ok: checked.ok,
-      user: (await identity()).github.login,
+      user: account.login,
       repository: ref.repo,
       canPush: checked.push,
       detail: checked.detail,
@@ -642,11 +640,14 @@ export async function deleteGithubIdentity(identityRef: string) {
 }
 
 export async function checkGithubRepo(repo: string, identityRef?: string | null) {
+  return checkGithubTarget(repo, resolveGithubTarget(identityRef))
+}
+
+async function checkGithubTarget(repo: string, target: ReturnType<typeof resolveGithubTarget>) {
   const clean = String(repo ?? '').trim()
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(clean)) {
     return { ok: false, push: false, repo: clean, detail: '仓库要写成 owner/name' }
   }
-  const target = resolveGithubTarget(identityRef)
   if (!rtExists(target.cliPath)) return { ok: false, push: false, repo: clean, detail: 'gh-agent 未安装' }
   const result = await run(
     target.cliPath,

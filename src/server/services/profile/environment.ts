@@ -3,9 +3,12 @@ import type { ExecutorKind, ProfileSharedVar } from '../../../shared/types.js'
 import { readLiveSkillEnvFile, readOverlay, readProject } from '../../infra/dsh-client.js'
 import { PROJECTS, isPortListening } from '../../infra/exec.js'
 import { rtWriteText } from '../../infra/runtime.js'
-import { listMcps, syncProfileMcpsAndEnv } from '../mcps.js'
-import { mergeSharedEnv, redactSharedEnv, validateAndNormalizeEnvValue, writeProfileRuntimeEnv } from '../profile-env.js'
-import { listSkills, syncProfileSkillsAndEnv } from '../skills.js'
+import { syncProfileMcpsAndEnv } from '../mcps/bindings.js'
+import { listMcps } from '../mcps/definitions.js'
+import { writeProfileRuntimeEnv } from '../profile-env/runtime.js'
+import { mergeSharedEnv, redactSharedEnv, validateAndNormalizeEnvValue } from '../profile-env/values.js'
+import { syncProfileSkillsAndEnv } from '../skills/bindings.js'
+import { listSkills } from '../skills/catalog.js'
 import { applyWorkflowTemplateTransactional, syncExecutorPrepareRuntime } from '../workflow-apply.js'
 import { withProfileWorkflowMutation } from '../release/service.js'
 
@@ -19,17 +22,7 @@ export interface ProfileEnvironmentDeps {
 
 export async function applyWorkflowTemplateToProfile(
   profileName: string,
-  options: {
-    templateId?: string | null
-    executorType?: ExecutorKind
-    reviewGate?: boolean
-    baseBranch?: string
-    branchPrefix?: string
-    linkNodeModules?: boolean
-    deliveryPrompt?: string
-    applySkills?: boolean
-    applyMcps?: boolean
-  },
+  options: Parameters<typeof applyWorkflowTemplateTransactional>[1],
   deps: ProfileEnvironmentDeps,
 ) {
   return applyWorkflowTemplateTransactional(profileName, options, {

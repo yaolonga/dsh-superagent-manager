@@ -56,7 +56,7 @@ function assertProfile(profile: unknown): asserts profile is string {
   ) throw new Error('生命周期记录的 Profile 名不合法')
 }
 
-function assertIdentity(value: unknown): asserts value is LifecycleIdentity {
+export function assertIdentity(value: unknown): asserts value is LifecycleIdentity {
   const keys = ['profile', 'runtimeRoot', 'projectCreatedAt', 'stateDir', 'port']
   if (!isObject(value) || !hasOnlyKeys(value, keys) || !hasRequiredKeys(value, keys)) {
     throw new Error('生命周期记录的实例身份不合法')
@@ -69,7 +69,7 @@ function assertIdentity(value: unknown): asserts value is LifecycleIdentity {
   ) throw new Error('生命周期记录的实例身份不合法')
 }
 
-function sameIdentity(left: LifecycleIdentity, right: LifecycleIdentity): boolean {
+export function sameIdentity(left: LifecycleIdentity, right: LifecycleIdentity): boolean {
   return left.profile === right.profile && left.runtimeRoot === right.runtimeRoot &&
     left.projectCreatedAt === right.projectCreatedAt && left.stateDir === right.stateDir && left.port === right.port
 }
@@ -108,7 +108,11 @@ function processAlive(pid: number): boolean {
   }
 }
 
-export function createProfileLifecycleStore(filePath: string, options: ProfileLifecycleStoreOptions = {}) {
+/** 生命周期意图和巡检证据分文件保存，共用权限、独占写锁与原子替换。 */
+export function createAtomicProfileFile<Document>(
+  filePath: string, options: ProfileLifecycleStoreOptions, validate: (value: unknown) => Document,
+  empty: () => Document,
+) {
   if (!isPosixPath(filePath)) throw new Error('生命周期状态文件必须使用规范的 POSIX 绝对路径')
   const target = (options.toHostPath ?? ((path: string) => path))(filePath)
   const parent = dirname(target)
@@ -128,13 +132,13 @@ export function createProfileLifecycleStore(filePath: string, options: ProfileLi
     const file = inspect(target)
     if (file && (!file.isFile() || file.isSymbolicLink())) throw new Error('生命周期状态文件必须是普通文件')
   }
-  const readDocument = (): LifecycleDocument => {
+  const readDocument = (): Document => {
     assertPaths()
     try {
       if ((inspect(target)?.size ?? 0) > MAX_BYTES) throw new Error('状态文件超过大小限制')
-      return validateDocument(JSON.parse(readFileSync(target, 'utf8')))
+      return validate(JSON.parse(readFileSync(target, 'utf8')))
     } catch (error: any) {
-      if (error?.code === 'ENOENT') return { version: 1, revision: 0, profiles: Object.create(null) }
+      if (error?.code === 'ENOENT') return empty()
       throw new Error(`Profile 生命周期状态文件损坏，已保留原文件：${String(error?.message ?? error)}`)
     }
   }
@@ -206,7 +210,7 @@ export function createProfileLifecycleStore(filePath: string, options: ProfileLi
       throw error
     }
   }
-  const atomicWrite = (document: LifecycleDocument) => {
+  const atomicWrite = (document: Document) => {
     assertPaths()
     const temporary = `${target}.${randomUUID()}.tmp`
     try {
@@ -221,10 +225,18 @@ export function createProfileLifecycleStore(filePath: string, options: ProfileLi
       const flushed = openSync(temporary, 'r+')
       try { fsyncSync(flushed) }
       finally { closeSync(flushed) }
-      ;(options.replaceFile ?? renameSync)(temporary, target)
+      // Windows 上其他读者的短暂句柄会让原子替换返回 EPERM。持锁最多再等 30 毫秒，绝不先删除原文件。
+      const replace = options.replaceFile ?? renameSync
+      for (let attempt = 0; ; attempt++) {
+        try { replace(temporary, target); break }
+        catch (error: any) {
+          if (process.platform !== 'win32' || !['EPERM', 'EBUSY'].includes(error?.code) || attempt >= 4) throw error
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2 ** (attempt + 1))
+        }
+      }
     } finally { unlinkIfPresent(temporary) }
   }
-  const mutate = <T>(action: (document: LifecycleDocument) => { result: T; changed: boolean }): T => {
+  const mutate = <T>(action: (document: Document) => { result: T; changed: boolean }): T => {
     const release = acquireLock()
     try {
       const document = readDocument()
@@ -233,6 +245,13 @@ export function createProfileLifecycleStore(filePath: string, options: ProfileLi
       return mutation.result
     } finally { release() }
   }
+  return { readDocument, mutate }
+}
+
+export function createProfileLifecycleStore(filePath: string, options: ProfileLifecycleStoreOptions = {}) {
+  const now = options.now ?? (() => new Date())
+  const { readDocument, mutate } = createAtomicProfileFile<LifecycleDocument>(filePath, options, validateDocument,
+    () => ({ version: 1, revision: 0, profiles: Object.create(null) }))
   const matching = (document: LifecycleDocument, identity: LifecycleIdentity) => {
     const record = document.profiles[identity.profile]
     return record && sameIdentity(record.identity, identity) ? record : null

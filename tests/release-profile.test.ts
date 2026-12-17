@@ -83,7 +83,7 @@ const template = (): WorkflowTemplate => ({
 const snapshotRevision = async () => (await getProfileReleaseWorkflow('demo')).revision
 
 beforeEach(() => {
-  memory.project = { repo: 'test/repo', branch: 'dev', alias: '保留别名' }
+  memory.project = { repository: { provider: 'github', baseUrl: 'https://github.com', repo: 'test/repo', branch: 'dev' }, alias: '保留别名' }
   memory.template = null
   memory.online = true
   memory.clientAvailable = true
@@ -119,7 +119,7 @@ afterEach(() => vi.unstubAllGlobals())
 
 describe('项目发布配置继承与运行时状态', () => {
   it('旧项目无模板默认禁用并继承项目开发分支', async () => {
-    memory.project.branch = 'integration'
+    memory.project.repository!.branch = 'integration'
     const result = await getProfileReleaseWorkflow('demo')
     expect(result).toMatchObject({
       override: null,

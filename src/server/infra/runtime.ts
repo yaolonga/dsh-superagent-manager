@@ -7,6 +7,7 @@
  *     (rm/mv/cp) execute inside WSL natively so they stay fast and avoid 9P overhead.
  */
 import { type ChildProcess, execFile, execFileSync, spawn, spawnSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import {
   type Dirent,
   chmodSync,
@@ -16,6 +17,7 @@ import {
   readFileSync,
   readdirSync,
   readlinkSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -250,12 +252,75 @@ export function rtWriteText(p: string, content: string, mode?: number): void {
   else if (mode) rtChmod(p, mode)
 }
 
+/** Replace the old file only after the new contents and permissions are ready. */
+export function rtWriteTextAtomic(p: string, content: string, mode?: number): void {
+  const temporary = `${p}.${randomUUID()}.tmp`
+  try {
+    rtWriteText(temporary, content, mode)
+    renameSync(toHostPath(temporary), toHostPath(p))
+  } finally {
+    rtRemoveFileSync(temporary)
+  }
+}
+
 export function rtWriteBuffer(p: string, data: Buffer, mode?: number): void {
   rtMkdir(posix.dirname(p))
   const host = toHostPath(p)
   writeFileSync(host, data, !IS_WIN_HOST && mode ? { mode } : undefined)
   if (NEEDS_WSL_CHOWN) wslChownAndChmod(p, mode)
   else if (mode) rtChmod(p, mode)
+}
+
+const REPAIR_REPOSITORY_OWNERSHIP = `
+import os, pwd, stat, sys
+root, repository, user = sys.argv[1:]
+relative = os.path.relpath(repository, root)
+if (not os.path.isabs(root) or root == '/' or os.path.normpath(root) != root
+    or not os.path.isabs(repository) or os.path.normpath(repository) != repository
+    or relative == '.' or relative == '..' or relative.startswith('../')):
+    raise RuntimeError('repository path is outside the runtime root')
+actual_root = os.path.realpath(root)
+actual_repository = os.path.realpath(repository)
+if actual_root == '/' or actual_repository != os.path.join(actual_root, relative):
+    raise RuntimeError('repository path contains a symbolic link')
+git = os.path.join(repository, '.git')
+if os.path.islink(repository) or os.path.islink(git) or not os.path.isdir(git):
+    raise RuntimeError('repository and .git must be ordinary directories')
+account = pwd.getpwnam(user)
+device = os.lstat(repository).st_dev
+def fail(error):
+    raise error
+for parent, directories, files in os.walk(repository, followlinks=False, onerror=fail):
+    # 活跃日志不参与修复；不跨挂载点，也不沿 pnpm 等叶符号链接访问外部目录。
+    directories[:] = [name for name in directories
+                      if not (parent == repository and name == '.artifacts')
+                      and os.lstat(os.path.join(parent, name)).st_dev == device]
+    links = [name for name in directories if os.path.islink(os.path.join(parent, name))]
+    for path in [parent] + [os.path.join(parent, name) for name in files + links]:
+        entry = os.lstat(path)
+        if entry.st_dev != device or entry.st_uid != 0:
+            continue
+        # pnpm store 等可能在目录外共享 inode，避免通过硬链接修改外部所有者。
+        if stat.S_ISREG(entry.st_mode) and entry.st_nlink > 1:
+            continue
+        os.chown(path, account.pw_uid, account.pw_gid, follow_symlinks=False)
+`
+
+/** 仅修复 WSL 受管仓库内历史 root 文件；不更改全局 Git 配置或原生 Linux 权限。 */
+export async function rtEnsureWslRepositoryOwnership(runtimeRoot: string, repositoryDir: string): Promise<void> {
+  if (!IS_WIN_HOST || !WSL_INFO.available || !WSL_INFO.distro || !WSL_INFO.user || WSL_INFO.user === 'root') return
+  if (!posix.isAbsolute(runtimeRoot) || runtimeRoot === '/' || posix.resolve(runtimeRoot) !== runtimeRoot ||
+    !posix.isAbsolute(repositoryDir) || posix.resolve(repositoryDir) !== repositoryDir ||
+    !repositoryDir.startsWith(`${runtimeRoot}/`))
+    throw new Error(`插件权限修复路径越界：${repositoryDir}`)
+  await new Promise<void>((resolve, reject) => {
+    execFile('wsl.exe', ['-d', WSL_INFO.distro!, '-u', 'root', '--', 'python3', '-c',
+      REPAIR_REPOSITORY_OWNERSHIP, runtimeRoot, repositoryDir, WSL_INFO.user!],
+    { encoding: 'utf8', timeout: 60_000, maxBuffer: 128 * 1024, windowsHide: true }, (error, _stdout, stderr) => {
+      if (error) reject(new Error(`修复插件仓库权限失败（${repositoryDir}）：${sanitizeWslText(stderr) || error.message}`))
+      else resolve()
+    })
+  })
 }
 
 export function rtListDir(p: string): Dirent[] {
@@ -391,7 +456,9 @@ function buildWslCommand(cmd: string, args: string[], opts: RtExecOptions): { bi
   if (distro) argv.push('-d', distro)
   if (WSL_INFO.user) argv.push('-u', WSL_INFO.user)
   if (opts.cwd) argv.push('--cd', opts.cwd)
-  argv.push('--')
+  // `--` routes through the distro login shell, which rewrites backslashes in
+  // Python `-c` scripts. `--exec` preserves each argument verbatim.
+  argv.push('--exec')
   const envEntries = Object.entries(opts.env ?? {}).filter(
     (entry): entry is [string, string] => typeof entry[1] === 'string' && entry[0] !== 'ComSpec',
   )

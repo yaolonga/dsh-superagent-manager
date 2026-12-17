@@ -1,4 +1,4 @@
-import type { ExecutorKind, McpSummary, ProfileSharedVar } from '@shared/types'
+import type { McpSummary, ProfileSharedVar } from '@shared/types'
 import { useState } from 'react'
 import { EnvFieldInput } from '../resource-env/EnvFieldInput'
 import { McpDiscoveryModal } from './McpDiscoveryModal'
@@ -16,7 +16,6 @@ interface ProfileMcpsPickerProps {
   configuredSecrets?: Record<string, string[]>
   clearSecrets?: Record<string, string[]>
   onToggleClearSecret?: (mcpId: string, key: string, clear: boolean) => void
-  executorType: ExecutorKind
 }
 
 export function ProfileMcpsPicker({
@@ -32,7 +31,6 @@ export function ProfileMcpsPicker({
   configuredSecrets,
   clearSecrets,
   onToggleClearSecret,
-  executorType,
 }: ProfileMcpsPickerProps) {
   const selectedMeta = availableMcps.filter((m) => selectedMcps.includes(m.id))
 
@@ -195,9 +193,7 @@ export function ProfileMcpsPicker({
 
       {selectedMcps.length > 0 ? (
         <div className="hint" style={{ marginTop: 10 }}>
-          {executorType === 'dsh'
-            ? 'DSH 执行器会自动写入 machine.patch.yml（@deepseek-ai/dsh-mcp-client）并通过 skills.env 映射变量，不泄露明文秘钥；保存后将重启服务使 MCP 生效。'
-            : '非 DSH 执行器会生成 Profile 专属 mcp.json 并软链到 worktree/.mcp.json（已写入 git info/exclude）。'}
+          MCP 服务和变量绑定仅应用于当前 Profile。
         </div>
       ) : null}
 

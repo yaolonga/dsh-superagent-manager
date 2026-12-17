@@ -1,9 +1,17 @@
 import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, Server, ServerResponse } from 'node:http'
+import type { AgentModelTestRequest } from '../../../shared/agent-model-test.js'
+import type { AgentAuthTerminalEvent } from '../../../shared/agent-auth-terminal.js'
+import type { ExecutionHubClient, ExecutionHubNode } from '../../../shared/types.js'
 import { HOST, PORT } from '../../infra/exec.js'
 import { WebSocket, WebSocketServer, type RawData } from 'ws'
-import { authenticateHubToken, createHubClient, listHubClients, revokeHubClient, type HubClientType } from './store.js'
+import { authenticateHubToken, createHubClient, HubStoreError, listHubClients, revokeHubClient, type HubClientType } from './store.js'
 import { listHubConnectionAddresses } from './connection-addresses.js'
+import { readAgentAuthTerminalCapability, registrationInfo } from './registration.js'
+import { configRevisionPattern, HubAgentConfigError, readAgentConfigCapability, routeHubAgentConfig } from './agent-config.js'
+import { HubNodeRpc, HubNodeRpcError } from './node-rpc.js'
+import { AgentModelTestHttpError, MODEL_TEST_WAIT_MS, readModelTestCapability, readModelTestResult } from '../agent-model-test-protocol.js'
+import { routeHubModelTest } from './model-test.js'
 
 interface HubChannel {
   id: string
@@ -21,8 +29,8 @@ interface HubNode {
   node: WebSocket
   channels: Map<string, HubChannel>
   nodeSeenAt: string
-  controllerSeenAt?: string
-  nodeInfo?: { nodeIncarnation?: string; hostname?: string; platform?: string; arch?: string; agentHostVersion?: string; stateDir?: string; providers?: unknown[]; activeAttempts?: unknown[] }
+  nodeInfo: ExecutionHubNode['node']
+  rpc: HubNodeRpc
 }
 const MAX_BUFFERED_BYTES = 4 * 1024 * 1024
 const byteLength = (data: RawData) => Array.isArray(data) ? data.reduce((total, item) => total + item.byteLength, 0) : data.byteLength
@@ -35,14 +43,11 @@ const tokenOf = (req: IncomingMessage) => {
   const protocols = req.headers['sec-websocket-protocol']
   if (typeof protocols === 'string') return protocols.split(',').map(value => value.trim()).find(value => value.startsWith('bearer.'))?.slice(7)
 }
-const sendHttp = (res: ServerResponse, status: number, body: unknown) => {
-  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' })
-  res.end(JSON.stringify(body))
-}
 
 export class ExecutionHub {
   private readonly wss = new WebSocketServer({ noServer: true, maxPayload: 4 * 1024 * 1024, perMessageDeflate: false })
   private readonly nodes = new Map<string, HubNode>()
+  private readonly recentlyOffline = new Map<string, ExecutionHubNode>()
   private readonly pendingNodes = new Map<WebSocket, string>()
   private readonly heartbeat: ReturnType<typeof setInterval>
   constructor(private readonly server: Server) {
@@ -66,7 +71,13 @@ export class ExecutionHub {
     const route = url.pathname.slice('/ws/execution-hub/'.length)
     const type: HubClientType | undefined = route === 'node' || route === 'channel' ? 'executor' : route === 'controller' ? 'superagent' : undefined
     if (!type) { socket.end('HTTP/1.1 404 Not Found\r\n\r\n'); return }
-    const client = authenticateHubToken(tokenOf(req), type)
+    let client: ReturnType<typeof authenticateHubToken>
+    try {
+      client = authenticateHubToken(tokenOf(req), type)
+    } catch {
+      socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n')
+      return
+    }
     if (!client) { socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n'); socket.destroy(); return }
     const node = this.nodes.get(url.searchParams.get('nodeId')?.trim() ?? '')
     const channel = node?.channels.get(url.searchParams.get('channelId') ?? '')
@@ -97,16 +108,32 @@ export class ExecutionHub {
         if (node) {
           if (this.nodes.get(node.nodeId) !== node) return
           node.nodeSeenAt = new Date().toISOString()
+          node.rpc.receive(message, byteLength(data))
           if (message.method === 'hub.ping' && message.id != null) {
             socket.send(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { version: 2 } }))
+          } else if (message.method === 'node.agentConfig.changed' && message.id === undefined && message.jsonrpc === '2.0'
+            && byteLength(data) <= 64 * 1024) {
+            const { providerId, revision } = message.params ?? {}
+            if (node.nodeInfo.agentConfig?.providers.includes(providerId) && typeof revision === 'string' && configRevisionPattern.test(revision)) {
+              node.nodeInfo.agentConfigRevisions = { ...node.nodeInfo.agentConfigRevisions, [providerId]: revision }
+            }
           }
           return
         }
         if (message.method !== 'hub.register' || message.id == null || message.params?.version !== 2
-          || !message.params?.nodeId?.trim() || !message.params.nodeIncarnation?.trim()) {
+          || typeof message.params.nodeId !== 'string' || !message.params.nodeId.trim()) {
           return socket.close(4002, 'Expected hub.register v2')
         }
         const nodeId = message.params.nodeId.trim()
+        const nodeInfo = registrationInfo(message.params)
+        const agentConfig = readAgentConfigCapability(message.params.agentConfig, nodeInfo.providers.map(item => item.providerId))
+        if (agentConfig) nodeInfo.agentConfig = agentConfig
+        const agentModelTest = readModelTestCapability(message.params.agentModelTest,
+          new Set(nodeInfo.providers.filter(item => item.probe.state === 'available').map(item => item.providerId)))
+        if (agentModelTest) nodeInfo.agentModelTest = agentModelTest
+          const agentAuthTerminal = readAgentAuthTerminalCapability(message.params.agentAuthTerminal,
+            nodeInfo.providers.filter(item => item.probe.state === 'available').map(item => item.providerId))
+          if (agentAuthTerminal) nodeInfo.agentAuthTerminal = agentAuthTerminal
         const previous = this.nodes.get(nodeId)
         if (previous && previous.nodeCredentialId !== credentialId) return socket.close(4003, 'Node already registered')
         if (previous) this.disconnectNode(previous, 'Node reconnected')
@@ -114,9 +141,14 @@ export class ExecutionHub {
         this.pendingNodes.delete(socket)
         const now = new Date().toISOString()
         node = { nodeId, nodeCredentialId: credentialId, channels: new Map(), connectedAt: now,
-          node: socket, nodeSeenAt: now, nodeInfo: message.params }
+          node: socket, nodeSeenAt: now, nodeInfo, rpc: new HubNodeRpc(socket) }
         this.nodes.set(nodeId, node)
-        socket.send(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { version: 2 } }))
+        this.recentlyOffline.delete(nodeId)
+        socket.send(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { version: 2,
+          ...(agentConfig ? { agentConfigVersion: agentConfig.version } : {}),
+          ...(agentModelTest ? { agentModelTestVersion: agentModelTest.version } : {}),
+            ...(agentAuthTerminal ? { agentAuthTerminalVersion: agentAuthTerminal.version } : {}),
+        } }))
       } catch { socket.close(4002, 'Invalid registration') }
     })
     socket.on('close', () => {
@@ -128,7 +160,12 @@ export class ExecutionHub {
 
   private disconnectNode(node: HubNode, reason: string) {
     if (this.nodes.get(node.nodeId) !== node) return
+    if (node.nodeInfo.agentConfig && reason !== 'Hub client revoked' && reason !== 'Manager stopping') {
+      this.recentlyOffline.set(node.nodeId, { ...this.nodeView(node), nodeConnected: false, controllerConnected: false })
+      if (this.recentlyOffline.size > 128) this.recentlyOffline.delete(this.recentlyOffline.keys().next().value!)
+    }
     this.nodes.delete(node.nodeId)
+    node.rpc.close('执行器节点在确认操作前断开连接')
     for (const channel of node.channels.values()) this.disconnectChannel(node, channel, reason)
     node.node.close(4008, reason)
   }
@@ -138,7 +175,6 @@ export class ExecutionHub {
     clearTimeout(channel.deadline)
     channel.controller.close(4004, reason)
     channel.relay?.close(4004, reason)
-    node.controllerSeenAt = new Date().toISOString()
   }
 
   private connectController(socket: WebSocket, credentialId: string, node: HubNode): void {
@@ -149,10 +185,10 @@ export class ExecutionHub {
     socket.on('close', () => this.disconnectChannel(node, channel, 'Controller disconnected'))
     socket.on('message', (data: RawData, binary: boolean) => {
       if (!node.channels.has(id)) return
-      node.controllerSeenAt = new Date().toISOString()
       if (!channel.requested) {
-        let message
-        try { message = !binary && JSON.parse(rawText(data)) } catch { return socket.close(4002, 'Invalid hub.ready') }
+        if (binary) return socket.close(4002, 'Expected hub.ready v2')
+        let message: { method?: string; params?: { nodeId?: string; version?: number } }
+        try { message = JSON.parse(rawText(data)) } catch { return socket.close(4002, 'Invalid hub.ready') }
         if (message?.method !== 'hub.ready' || message.params?.nodeId !== node.nodeId || message.params.version !== 2) {
           return socket.close(4002, 'Expected hub.ready v2')
         }
@@ -177,7 +213,7 @@ export class ExecutionHub {
           const message = JSON.parse(rawText(data))
           if (message?.method === 'hub.bound') {
             const params = message.params
-            if (params?.nodeId !== node.nodeId || params.nodeIncarnation !== node.nodeInfo?.nodeIncarnation
+            if (params?.nodeId !== node.nodeId || params.nodeIncarnation !== node.nodeInfo.nodeIncarnation
               || typeof params.controlPlaneIncarnation !== 'string' || !params.controlPlaneIncarnation.trim()) {
               return this.disconnectChannel(node, channel, 'Invalid hub.bound identity')
             }
@@ -190,59 +226,158 @@ export class ExecutionHub {
     })
   }
   private forward(destination: WebSocket, data: RawData, binary: boolean, source: WebSocket): void {
-    if (destination.bufferedAmount + byteLength(data) > MAX_BUFFERED_BYTES) return source.close(4009, 'Hub relay backpressure limit exceeded')
+    if (destination.bufferedAmount + byteLength(data) > MAX_BUFFERED_BYTES) {
+      source.close(4009, 'Hub relay backpressure limit exceeded')
+      return
+    }
     destination.send(data, { binary })
   }
 
-  listNodes() {
-    return [...this.nodes.values()].map(node => ({
+  private nodeView(node: HubNode): ExecutionHubNode {
+    return {
       relayVersion: 2,
       nodeId: node.nodeId, createdAt: node.connectedAt,
-      nodeConnected: node.node?.readyState === WebSocket.OPEN,
+      nodeConnected: node.node.readyState === WebSocket.OPEN,
       controllerConnected: [...node.channels.values()].some(channel => channel.ready && channel.controller.readyState === WebSocket.OPEN),
-      nodeSeenAt: node.nodeSeenAt ?? null, controllerSeenAt: node.controllerSeenAt ?? null,
+      nodeSeenAt: node.nodeSeenAt,
       executorClientId: node.nodeCredentialId,
-      node: node.nodeInfo ? { nodeIncarnation: node.nodeInfo.nodeIncarnation, hostname: node.nodeInfo.hostname, platform: node.nodeInfo.platform, arch: node.nodeInfo.arch,
-        agentHostVersion: node.nodeInfo.agentHostVersion, stateDir: node.nodeInfo.stateDir, providers: node.nodeInfo.providers,
-        activeAttemptCount: Array.isArray(node.nodeInfo.activeAttempts) ? node.nodeInfo.activeAttempts.length : undefined } : null,
-    }))
+      node: node.nodeInfo,
+    }
+  }
+  listNodes(): ExecutionHubNode[] {
+    return [...this.nodes.values()].map(node => this.nodeView(node))
+  }
+  listManagementNodes(): ExecutionHubNode[] {
+    const cutoff = Date.now() - 24 * 60 * 60 * 1000
+    for (const [nodeId, node] of this.recentlyOffline) {
+      if (Date.parse(node.nodeSeenAt) < cutoff) this.recentlyOffline.delete(nodeId)
+    }
+    return [...this.listNodes(), ...this.recentlyOffline.values()]
   }
   attached(nodeId: string, clientId: string) {
     return [...(this.nodes.get(nodeId)?.channels.values() ?? [])].some(channel => channel.ready && channel.clientId === clientId)
   }
   discoverNodes(token: string | undefined) {
     if (!authenticateHubToken(token, 'superagent')) throw new Error('无效的 SuperAgent Hub 令牌')
-    return this.listNodes().filter(node => node.nodeConnected)
+    return this.listNodes().filter(node => node.nodeConnected).map(({ node, ...summary }) => {
+      const { agentConfig: _managementAccess, agentConfigRevisions: _managementRevisions,
+        agentModelTest: _modelTest, agentAuthTerminal: _authTerminal, ...visible } = node
+      return { ...summary, node: visible }
+    })
   }
+
+  async agentConfigRequest(nodeId: string, executorId: string, providerId: string,
+    method: 'get' | 'apply' | 'getOperation', params: Record<string, unknown>) {
+    const node = this.nodes.get(nodeId)
+    if (!node || node.node.readyState !== WebSocket.OPEN) throw new HubAgentConfigError(503, 'offline', '执行器节点当前未连接 Hub。')
+    if (node.nodeCredentialId !== executorId) throw new HubAgentConfigError(409, 'nodeChanged', '节点的执行器身份已变化，请重新打开配置。')
+    const capability = node.nodeInfo.agentConfig
+    if (!capability?.providers.includes(providerId)) throw new HubAgentConfigError(404, 'unsupportedProvider', '节点未开放该智能体的配置。')
+    if (method !== 'get' && capability.access !== 'manage') throw new HubAgentConfigError(403, 'forbidden', '该节点只允许 Manager 查看配置。')
+    const response = await node.rpc.request(`node.agentConfig.${method}`, params)
+    if (this.nodes.get(nodeId) !== node) throw new HubAgentConfigError(503, 'confirmationPending', '节点连接已变化，请查询本次保存结果。')
+    return response
+  }
+
+  async testAgentModel(nodeId: string, executorId: string, incarnation: string, providerId: string,
+    input: AgentModelTestRequest, signal: AbortSignal) {
+    const node = this.nodes.get(nodeId)
+    if (!node || node.node.readyState !== WebSocket.OPEN) throw new AgentModelTestHttpError(503, 'offline', '执行器节点当前未连接 Hub。')
+    const nodeChanged = () => new AgentModelTestHttpError(409, 'nodeChanged', '节点连接身份已变化，请重新打开模型测试。')
+    if (node.nodeCredentialId !== executorId || node.nodeInfo.nodeIncarnation !== incarnation) throw nodeChanged()
+    const capability = node.nodeInfo.agentModelTest?.providers.find(item => item.providerId === providerId)
+    if (!capability) throw new AgentModelTestHttpError(409, 'unsupportedProvider', '该节点未开放此智能体的模型测试，请检查 AgentHost 版本和设置。')
+    if (input.model && !capability.modelOverride) throw new AgentModelTestHttpError(400, 'modelOverrideUnsupported', '该智能体不支持临时指定模型。')
+    let reply: unknown
+    try {
+      reply = await node.rpc.request('node.agentModelTest.run', { ...input, providerId },
+        { timeoutMs: MODEL_TEST_WAIT_MS, signal, cancelOnTimeout: true })
+    } catch (error) {
+      if (this.nodes.get(nodeId) !== node) throw nodeChanged()
+      if (error instanceof HubNodeRpcError) {
+        throw new AgentModelTestHttpError(error.code === 'invalidReply' ? 502 : 503, error.code, error.message)
+      }
+      throw error
+    }
+    if (this.nodes.get(nodeId) !== node) throw nodeChanged()
+    return readModelTestResult(reply, providerId)
+  }
+
+  async openAgentAuthTerminal(nodeId: string, executorId: string, incarnation: string, providerId: string,
+    sessionId: string, onEvent: (event: AgentAuthTerminalEvent) => void, signal: AbortSignal) {
+    const node = this.nodes.get(nodeId)
+    if (!node || node.node.readyState !== WebSocket.OPEN) throw new AgentModelTestHttpError(503, 'offline', '执行器节点当前未连接 Hub。')
+    const changed = () => new AgentModelTestHttpError(409, 'nodeChanged', '节点连接身份已变化，请重新打开登录终端。')
+    if (node.nodeCredentialId !== executorId || node.nodeInfo.nodeIncarnation !== incarnation) throw changed()
+    const capability = node.nodeInfo.agentAuthTerminal?.providers.find(item => item.providerId === providerId)
+    if (!capability) throw new AgentModelTestHttpError(409, 'unsupportedProvider', '该节点未通过加密 Hub 通道开放此智能体登录。')
+    if (!/^[0-9a-f-]{36}$/i.test(sessionId)) throw new AgentModelTestHttpError(400, 'invalidRequest', '登录终端会话 ID 无效。')
+    let closed = false
+    let abortListener: (() => void) | undefined
+    const close = (reason = '登录终端已关闭') => {
+      if (closed) return
+      closed = true
+      if (abortListener) signal.removeEventListener('abort', abortListener)
+      offEvent()
+      offClose()
+      if (this.nodes.get(nodeId) === node) {
+        try { node.rpc.notify('hub.agentAuthTerminal.close', { sessionId, reason: reason.slice(0, 200) }) } catch { /* Node is already disconnected. */ }
+      }
+    }
+    const offEvent = node.rpc.onNotification('node.agentAuthTerminal.event', value => {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return
+      const event = value as Record<string, unknown>
+      if (event.sessionId !== sessionId) return
+      if (event.type === 'output' && typeof event.data === 'string' && Buffer.byteLength(event.data) <= 48 * 1024) {
+        onEvent({ type: 'output', data: event.data })
+      } else if (event.type === 'exit' && Number.isInteger(event.exitCode) && Number.isInteger(event.signal)) {
+        onEvent({ type: 'exit', exitCode: Number(event.exitCode), signal: Number(event.signal) })
+      } else if (event.type === 'error' && typeof event.message === 'string') {
+        onEvent({ type: 'error', message: event.message.slice(0, 500) })
+      }
+    })
+    const offClose = node.rpc.onClose(reason => onEvent({ type: 'error', message: reason.slice(0, 500) }))
+    abortListener = () => close('Manager 登录终端已断开')
+    signal.addEventListener('abort', abortListener, { once: true })
+    try {
+      const reply = await node.rpc.request('node.agentAuthTerminal.start', { sessionId, providerId },
+        { timeoutMs: 10_000, signal, cancelOnTimeout: true })
+      if (this.nodes.get(nodeId) !== node) throw changed()
+      if (!reply || typeof reply !== 'object' || Array.isArray(reply)
+        || (reply as Record<string, unknown>).sessionId !== sessionId
+        || typeof (reply as Record<string, unknown>).instructions !== 'string'
+        || ((reply as Record<string, unknown>).instructions as string).length > 2000) {
+        throw new AgentModelTestHttpError(502, 'invalidReply', 'AgentHost 返回了无效的登录终端响应。')
+      }
+      return {
+        sessionId,
+        instructions: (reply as { instructions: string }).instructions,
+        input: (data: string) => {
+          if (closed || this.nodes.get(nodeId) !== node || node.nodeCredentialId !== executorId
+            || node.nodeInfo.nodeIncarnation !== incarnation) throw changed()
+          node.rpc.notify('hub.agentAuthTerminal.input', { sessionId, data })
+        },
+        resize: (cols: number, rows: number) => {
+          if (closed || this.nodes.get(nodeId) !== node || node.nodeCredentialId !== executorId
+            || node.nodeInfo.nodeIncarnation !== incarnation) throw changed()
+          node.rpc.notify('hub.agentAuthTerminal.resize', { sessionId, cols, rows })
+        },
+        close,
+      }
+    } catch (error) {
+      close('登录终端启动失败')
+      if (this.nodes.get(nodeId) !== node) throw changed()
+      if (error instanceof HubNodeRpcError) throw new AgentModelTestHttpError(503, error.code, error.message)
+      throw error
+    }
+  }
+
   async lifecycleNode(nodeId: string, action: 'start' | 'restart' | 'stop'): Promise<unknown> {
     const node = this.nodes.get(nodeId)
     if (!node?.node || node.node.readyState !== WebSocket.OPEN) throw new Error('执行器节点当前未连接 Hub')
-    const id = `hub-${randomUUID()}`
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { cleanup(); reject(new Error('节点生命周期命令等待超时')) }, 10_000)
-      const disconnected = () => { cleanup(); reject(new Error('执行器节点在确认操作前断开连接')) }
-      const cleanup = () => {
-        clearTimeout(timer)
-        node.node.off('message', onMessage)
-        node.node.off('close', disconnected)
-      }
-      const onMessage = (data: RawData, binary: boolean) => {
-        if (binary) return
-        try {
-          const message = JSON.parse(rawText(data)) as { id?: string; result?: { accepted?: boolean; message?: string }; error?: { message?: string } }
-          if (message.id !== id) return
-          cleanup()
-          if (message.error) reject(new Error(message.error.message ?? '节点命令失败'))
-          else if (message.result?.accepted !== true) reject(new Error(message.result?.message ?? '执行器节点未接受操作'))
-          else resolve(message.result)
-        } catch { /* Other JSON-RPC traffic continues through the relay. */ }
-      }
-      node.node.on('message', onMessage)
-      node.node.once('close', disconnected)
-      node.node.send(JSON.stringify({ jsonrpc: '2.0', id, method: 'node.lifecycle', params: { action, requestId: id } }), error => {
-        if (error) { cleanup(); reject(error) }
-      })
-    })
+    const result = await node.rpc.request('node.lifecycle', { action, requestId: randomUUID() }) as { accepted?: boolean; message?: string } | null
+    if (result?.accepted !== true) throw new Error(result?.message ?? '执行器节点未接受操作')
+    return result
   }
   revokeClient(id: string): boolean {
     const client = revokeHubClient(id)
@@ -250,6 +385,9 @@ export class ExecutionHub {
     if (client.type === 'executor') {
       for (const [socket, credentialId] of this.pendingNodes) {
         if (credentialId === id) socket.close(4008, 'Hub client revoked')
+      }
+      for (const [nodeId, node] of this.recentlyOffline) {
+        if (node.executorClientId === id) this.recentlyOffline.delete(nodeId)
       }
     }
     for (const node of this.nodes.values()) {
@@ -270,15 +408,21 @@ export class ExecutionHub {
 }
 
 export function routeExecutionHub(req: IncomingMessage, res: ServerResponse, url: URL, hub: ExecutionHub,
-  context: { readBody(request: IncomingMessage): Promise<any>; json(res: ServerResponse, status: number, body: unknown): void }) {
+  context: { readBody(request: IncomingMessage, limit?: number): Promise<any>; json(res: ServerResponse, status: number, body: unknown): void; managerAuthorized?: boolean }) {
+  const fail = (error: unknown, status = 400) => {
+    context.json(res, error instanceof HubStoreError ? 503 : status, { error: error instanceof Error ? error.message : '执行器 Hub 操作失败' })
+    return true
+  }
   if (url.pathname === '/api/execution-hub/nodes' && req.method === 'GET') {
     try { context.json(res, 200, { nodes: hub.discoverNodes(tokenOf(req)) }) }
-    catch { sendHttp(res, 401, { error: '无效的 SuperAgent Hub 令牌' }) }
+    catch (error) { return fail(error, 401) }
     return true
   }
   if (url.pathname === '/api/execution-hub' && req.method === 'GET') {
-    const nodes = hub.listNodes()
-    const clients = listHubClients().map(client => {
+    let stored: ReturnType<typeof listHubClients>
+    try { stored = listHubClients() } catch (error) { return fail(error) }
+    const nodes = hub.listManagementNodes()
+    const clients = stored.map((client): ExecutionHubClient => {
       const nodeIds = client.type === 'executor'
         ? nodes.filter(node => node.executorClientId === client.id).map(node => node.nodeId)
         : nodes.filter(node => hub.attached(node.nodeId, client.id)).map(node => node.nodeId)
@@ -290,16 +434,24 @@ export function routeExecutionHub(req: IncomingMessage, res: ServerResponse, url
       || (req.socket as import('node:tls').TLSSocket).encrypted === true
     context.json(res, 200, { clients, nodes, connectionAddresses: listHubConnectionAddresses(HOST, PORT, secure ? 'wss' : 'ws') }); return true
   }
+  const modelTestRoute = routeHubModelTest(req, res, url, hub, context)
+  if (modelTestRoute) return modelTestRoute
+  const agentConfigRoute = routeHubAgentConfig(req, res, url, hub, context)
+  if (agentConfigRoute) return agentConfigRoute
   if (url.pathname === '/api/execution-hub/clients' && req.method === 'POST') {
     return context.readBody(req).then(body => {
-      try { context.json(res, 201, { client: createHubClient(body) }) }
-      catch (error) { context.json(res, 400, { error: String((error as Error).message ?? error) }) }
+      try {
+        const client: ExecutionHubClient = { ...createHubClient(body), connected: false, nodeIds: [] }
+        context.json(res, 201, { client })
+      }
+      catch (error) { return fail(error) }
       return true
     })
   }
   const revoke = /^\/api\/execution-hub\/clients\/([^/]+)\/revoke$/.exec(url.pathname)
   if (revoke && req.method === 'POST') {
-    const ok = hub.revokeClient(revoke[1]!)
+    let ok: boolean
+    try { ok = hub.revokeClient(revoke[1]!) } catch (error) { return fail(error) }
     context.json(res, ok ? 200 : 404, { ok }); return true
   }
   const action = /^\/api\/execution-hub\/nodes\/([^/]+)\/(start|restart|stop)$/.exec(url.pathname)

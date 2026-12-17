@@ -1,7 +1,17 @@
 import type { ReleaseWorkflow } from './release-workflow.js'
+import type { RepositoryRef } from './repositories.js'
 export type { ReleaseWorkflow } from './release-workflow.js'
 
 /** Shared API types between the Node control-plane server and the React web UI. */
+
+/** 插件工单巡检的只读摘要。无工单正文、诊断、执行参数或用户标识。 */
+export interface TicketWatchdogSummary {
+  intervalMinutes: number
+  lastPatrolAt: string | null
+  activeIncidents: number
+  pendingEffects: number
+  oldestPendingAt: string | null
+}
 
 export interface ProfileHealth {
   state: string
@@ -12,14 +22,53 @@ export interface ProfileHealth {
   dingtalk?: string | null
   sources?: Record<string, string | null>
   paused?: boolean
+  /** 仅代表当前插件进程已完整执行的调度轮次。旧插件可能不提供。 */
+  lastPassAt?: string | null
+  watchdog?: TicketWatchdogSummary
+  componentErrors?: string[]
   master?: string | null
   running?: number
   errors?: string[]
 }
 
+export const PROFILE_WATCHDOG_LABELS = {
+  healthy: '调度正常',
+  verifying: '等待新的调度心跳',
+  starting: '等待首轮调度',
+  paused: '业务已暂停',
+  setup: '等待完成配置',
+  component: '组件异常，请检查插件状态',
+  unavailable: '无法确认进程或插件状态',
+  missingHeartbeat: '未收到调度心跳，请检查插件版本和启动日志',
+  stalled: '主循环心跳停滞，请检查运行日志',
+  patrolStalled: '主循环有心跳，工单巡检已超期，请检查插件日志',
+  conflict: '存在多个进程或端口已被占用',
+  recovering: '进程已退出，正在恢复',
+  backoff: '进程未恢复，等待下次尝试',
+  exhausted: '自动恢复次数已用尽，请排查后手动启动',
+} as const
+export type ProfileWatchdogState = keyof typeof PROFILE_WATCHDOG_LABELS
+
+export interface ProfileWatchdogIncident {
+  id: string
+  cause: ProfileWatchdogState
+  openedAt: number
+}
+
+/** 仅公开运维事实，不透传原始脚本输出、面板地址、认证信息或内部锁。时间为毫秒。 */
+export interface ProfileWatchdogStatus {
+  state: ProfileWatchdogState
+  checkedAt: number
+  lastPassAt: number | null
+  attempts: number
+  nextAttemptAt: number | null
+  incident: ProfileWatchdogIncident | null
+  lastRecovery: (ProfileWatchdogIncident & { recoveredAt: number }) | null
+}
+
 export function isProfileUp(state?: string | null): boolean {
   if (!state) return false
-  return state === 'ready' || state === 'starting' || state === 'running' || state.startsWith('http ')
+  return state === 'ready' || state === 'paused' || state === 'starting' || state === 'running' || state.startsWith('http ')
 }
 
 export interface ProfileModel {
@@ -38,13 +87,7 @@ export interface ProfileSummary {
   dingtalk: boolean
   enabledSources?: Record<string, boolean>
   repo: string | null
-  repository?: {
-    provider: 'github' | 'gitea'
-    baseUrl: string
-    repo: string
-    identityRef?: string | null
-    branch: string
-  } | null
+  repository?: RepositoryRef | null
   branch: string | null
   allow: string | null
   baseClone: string | null
@@ -54,6 +97,10 @@ export interface ProfileSummary {
   plugins: number
   bundles: number
   health: ProfileHealth
+  watchdog?: ProfileWatchdogStatus
+  desired?: 'running' | 'stopped'
+  stopUnconfirmed?: boolean
+  watchdogUnavailable?: boolean
 }
 
 export interface SharedModelsInfo {
@@ -251,6 +298,7 @@ export interface PlatformInfoResponse {
   distro: string | null
   platform: string
   runtime: string
+  nodeRuntime: { installed: boolean; version: string | null; target: string | null; canUpgrade: boolean }
   steps: { id: string; title: string; done: boolean; hint: string }[]
   binaries: { bin: string; ok: boolean }[]
   checks: { id: string; label: string; value: string; ok: boolean }[]
@@ -269,6 +317,7 @@ export interface CreateJobState {
   steps?: CreateJobStep[]
   log?: string
   error?: string | null
+  warning?: string
   result?: unknown
   startedAt?: string
   finishedAt?: string | null
@@ -283,13 +332,7 @@ export interface ProfileDetailResponse {
   panelUrl: string | null
   directPanelUrl?: string | null
   repo: string | null
-  repository?: {
-    provider: 'github' | 'gitea'
-    baseUrl: string
-    repo: string
-    identityRef?: string | null
-    branch: string
-  } | null
+  repository?: RepositoryRef | null
   branch: string | null
   allow: string | null
   clone: string | null
@@ -324,45 +367,24 @@ export interface ProfileSourceSaveResponse {
   sources?: ProfileSourceResponse['sources']
 }
 
+export interface ProjectSourceMeta {
+  identityRef?: string | null
+  chats?: { chatId: string; name?: string; listen?: string }[]
+  directMessages?: boolean
+  otherChats?: string
+}
+
 export interface ProfileSourceResponse {
   sources: { id: string; enabled: boolean; revision: number }[]
   project: {
     alias?: string | null
-    repo?: string
-    branch?: string
     allow?: string
     clone?: string
-    repository?: {
-      provider?: 'github' | 'gitea'
-      baseUrl?: string
-      repo?: string
-      identityRef?: string | null
-      branch?: string
-    } | null
+    repository?: RepositoryRef | null
     model?: ProfileModel | null
     providers?: string[] | null
-    feishu?: {
-      identityRef?: string | null
-      chatId?: string | null
-      chatIds?: string[]
-      chats?: { chatId: string; name?: string; listen?: string }[]
-      name?: string
-      listen?: string
-      syncChat?: string | null
-      directMessages?: boolean
-      otherChats?: string
-    } | null
-    dingtalk?: {
-      cardTemplateId?: string
-      identityRef?: string | null
-      chatId?: string | null
-      chatIds?: string[]
-      chats?: { chatId: string; name?: string; listen?: string }[]
-      name?: string
-      listen?: string
-      directMessages?: boolean
-      otherChats?: string
-    } | null
+    feishu?: (ProjectSourceMeta & { syncChat?: string | null }) | null
+    dingtalk?: ProjectSourceMeta | null
   }
   reachable: boolean
 }
@@ -448,6 +470,7 @@ export interface BootstrapJobState {
   id: string
   status: 'running' | 'done' | 'failed'
   withLark: boolean
+  upgradeNode: boolean
   startedAt: string
   endedAt: string | null
   exitCode: number | string | null
@@ -469,7 +492,18 @@ export interface ProxyTestResponse {
   detail: string
 }
 
-export type ExecutorKind = 'dsh' | 'codex' | 'claude-code'
+/** ID from the Manager's registered Profile executors. */
+export type ExecutorKind = string
+
+export interface ProfileWorkspaceLayout {
+  skillDirectory: string
+  mcp: 'dsh-overlay' | 'workspace-json'
+}
+
+export interface ProfileExecutorOption extends ProfileWorkspaceLayout {
+  id: ExecutorKind
+  name: string
+}
 
 export type EnvFieldType = 'text' | 'secret' | 'number' | 'boolean'
 
@@ -644,7 +678,10 @@ export type LocalAgentSource = 'none' | 'system' | 'managed'
 
 export type LocalAgentAuthStatus = 'logged_in' | 'logged_out' | 'unknown'
 
+/** 旧版配置字段的兼容类型；新代码使用 modelSource。 */
 export type LocalAgentAuthMode = 'login' | 'provider'
+
+export type LocalAgentModelSource = 'cli' | 'provider'
 
 export interface LocalAgentCandidateProbe {
   path: string
@@ -654,14 +691,28 @@ export interface LocalAgentCandidateProbe {
 }
 
 export interface LocalAgentCapabilities {
-  supportedAuthModes: LocalAgentAuthMode[]
+  installSource?: string
+  executable?: string
+  /** 是否支持查询已发布的最新版本。 */
+  supportsUpdateCheck?: boolean
+  supportedModelSources?: LocalAgentModelSource[]
+  /** @deprecated 使用 supportedModelSources；保留用于读取旧适配器元数据。 */
+  supportedAuthModes?: LocalAgentAuthMode[]
   supportedProviderApis: string[]
   preferredProviderApis?: string[]
   supportsDefaultModel: boolean
   managedSubdir: string
   configHomeSubdir: string | null
   configFormatHint?: string
+  modelCatalogFilename?: string
   providerProtocolNote?: string
+  authentication?: {
+    /** Manager 可直接启动此 CLI 的原生登录流程。 */
+    managerTerminal: boolean
+    /** CLI 账号登录与 Provider API 凭据是否能并存，由具体适配器声明。 */
+    withProviderModel: 'independent' | 'conflicts' | 'unknown'
+    note?: string
+  }
 }
 
 export interface LocalAgentAuthInfo {
@@ -681,7 +732,9 @@ export interface LocalAgentEnvBinding {
 }
 
 export interface LocalAgentModelConfig {
-  authMode: LocalAgentAuthMode
+  modelSource: LocalAgentModelSource
+  /** @deprecated 使用 modelSource。 */
+  authMode?: LocalAgentAuthMode
   providerName: string | null
   providerDisplayName?: string | null
   providerApi?: string | null
@@ -691,6 +744,8 @@ export interface LocalAgentModelConfig {
   managedConfigDir: string | null
   configSyncedAt: string | null
   compatibilityNote?: string | null
+  /** Provider 模型配置就绪情况；与 CLI 账号登录状态分开呈现。 */
+  providerReady?: boolean | null
 }
 
 export interface LocalAgentBackupSummary {
@@ -698,7 +753,9 @@ export interface LocalAgentBackupSummary {
   createdAt: string
   origin: 'system-baseline' | 'before-switch'
   label: string
-  authMode: LocalAgentAuthMode
+  modelSource: LocalAgentModelSource
+  /** @deprecated 旧备份清单字段，仅用于读取历史数据。 */
+  authMode?: LocalAgentAuthMode
   providerName: string | null
   model: string | null
   files: string[]
@@ -708,6 +765,9 @@ export interface LocalAgentBackupSummary {
 
 export interface LocalAgentProbeOutcome {
   id: LocalAgentId
+  agentModelTest?: { modelOverride: boolean }
+  supportsExecutionDefaults?: boolean
+  probeFailed?: boolean
   name: string
   description: string
   npmPackage: string
@@ -724,29 +784,101 @@ export interface LocalAgentProbeOutcome {
   auth: LocalAgentAuthInfo
   backups?: LocalAgentBackupSummary[]
   envBindings: LocalAgentEnvBinding[]
+  /** Companion executables discovered outside the standard PATH, added to the runtime PATH. */
+  runtimePathDirs?: string[]
   env: Record<string, string | null>
   latestVersion: string | null
   hasUpdate: boolean
   updateError: string | null
   checkedAt: string
   error: string | null
+  /** 系统 CLI 存在，但不支持插件所需入口时仍可安装受管版本。 */
+  compatibilityWarning?: string
 }
 
 export interface LocalAgentsResponse {
   agents: LocalAgentProbeOutcome[]
+  runtime?: { root: string; label: string }
   availableProviders: ProviderConfig[]
   checkedAt: string
 }
 
+export interface ExecutionHubModel {
+  slug: string
+  displayName?: string
+  description?: string
+  defaultReasoningLevel?: string
+  supportedReasoningLevels?: readonly string[]
+  defaultEffortLevel?: string
+  supportedEffortLevels?: readonly string[]
+}
+
+export interface ExecutionHubCapabilities {
+  inputModes: Array<'next-turn' | 'live-queue' | 'live-steer' | 'context-inject'>
+  inputEvidence: Array<'host-queued' | 'process-started' | 'turn-observed' | 'provider-accepted' | 'consumed'>
+  resume: Array<'none' | 'host-context' | 'native-session'>
+  reattach: boolean
+  cancellation: 'native-with-owned-work' | 'process-tree' | 'none'
+  toolBridges: Array<'dsh-tools' | 'mcp' | 'native-callback'>
+  images: Array<'local-file' | 'content-block' | 'url'>
+  promptUpdate: 'next-model-request' | 'next-turn' | 'next-run'
+  background: 'none' | 'owned' | 'explicit-handoff'
+  subagents: 'none' | 'bounded' | 'uncontrolled'
+  usage: Array<'tokens' | 'estimated-cost'>
+}
+
+export interface ExecutionHubProbe {
+  runtimeId: string
+  state: 'available' | 'missing' | 'incompatible' | 'misconfigured' | 'unknown'
+  binaryVersion?: string
+  adapterVersion: string
+  configDigest: string
+  authentication: 'known-valid' | 'required' | 'unknown'
+  capabilities: ExecutionHubCapabilities
+  checkedAt: string
+}
+
+export interface ExecutionHubProvider {
+  providerId: string
+  adapterVersion: string
+  binaryPath?: string
+  source?: 'env-override' | 'system-path' | 'default-install' | 'none'
+  homeDir?: string
+  defaultModel?: string
+  defaultEffort?: string
+  models?: ExecutionHubModel[]
+  configuration?: {
+    model: boolean
+    sandbox: readonly string[]
+    approvalMode: readonly string[]
+    reasoningEffort?: readonly string[]
+    effort?: readonly string[]
+    permissionMode?: readonly string[]
+  }
+  probe: ExecutionHubProbe
+}
+
 export interface ExecutionHubNode {
+  relayVersion: 2
   nodeId: string
   createdAt: string
-  executorClientId?: string
+  executorClientId: string
   nodeConnected: boolean
   controllerConnected: boolean
-  nodeSeenAt: string | null
-  controllerSeenAt: string | null
-  node: { nodeIncarnation?: string; hostname?: string; platform?: string; arch?: string; agentHostVersion?: string; stateDir?: string; providers?: unknown[]; activeAttemptCount?: number } | null
+  nodeSeenAt: string
+  node: {
+    nodeIncarnation: string
+    hostname: string
+    platform: string
+    arch: string
+    agentHostVersion: string
+    stateDir?: string
+    providers: ExecutionHubProvider[]
+    agentConfig?: import('./node-agent-config.js').NodeAgentConfigCapability
+    agentConfigRevisions?: Record<string, string>
+    agentModelTest?: import('./agent-model-test.js').AgentModelTestCapability
+    agentAuthTerminal?: import('./agent-auth-terminal.js').AgentAuthTerminalCapability
+  }
 }
 
 export interface ExecutionHubClient {
@@ -757,7 +889,7 @@ export interface ExecutionHubClient {
   createdAt: string
   revokedAt?: string
   connected: boolean
-  nodeIds?: string[]
+  nodeIds: string[]
 }
 
 export interface ExecutionHubResponse {
@@ -793,7 +925,9 @@ export interface ManagerServerSettingsResponse {
 }
 
 export interface LocalAgentConfigInput {
-  authMode: LocalAgentAuthMode
+  modelSource?: LocalAgentModelSource
+  /** @deprecated 使用 modelSource。 */
+  authMode?: LocalAgentAuthMode
   providerName?: string | null
   model?: string | null
   catalogModels?: string[] | null

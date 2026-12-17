@@ -1,14 +1,18 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
+  getAgentRuntimeRegistry,
   listLocalAgents,
   previewLocalAgentConfig,
   runLocalAgentAction,
 } from '../services/local-agents/index.js'
+import { AgentDefaultsConflict } from '../services/local-agents/shared/execution-defaults.js'
 import { serviceAction } from '../services/profile.js'
+import { handleModelTest, MODEL_TEST_AGENT_ID } from '../services/agent-model-test-protocol.js'
+import { testLocalAgentModel } from '../services/local-agents/model-test.js'
 
 interface RouteContext {
   json: (response: ServerResponse, status: number, body: unknown) => void
-  readBody: (request: IncomingMessage) => Promise<any>
+  readBody: (request: IncomingMessage, limit?: number) => Promise<any>
 }
 
 const VALID_AGENT_ID_RE = /^[a-z0-9][a-z0-9-]{0,31}$/
@@ -20,9 +24,36 @@ export async function routeLocalAgents(
   url: URL,
   context: RouteContext,
 ): Promise<boolean> {
+  if (url.pathname === '/api/local-agents/profile-executors' && req.method === 'GET') {
+    context.json(res, 200, { executors: getAgentRuntimeRegistry().profileExecutors() })
+    return true
+  }
+
   if (url.pathname === '/api/local-agents' && req.method === 'GET') {
     const checkUpdates = url.searchParams.get('checkUpdates') === '1'
     context.json(res, 200, await listLocalAgents({ checkUpdates }))
+    return true
+  }
+
+  const modelTest = /^\/api\/local-agents\/([^/]+)\/model-test$/.exec(url.pathname)
+  if (modelTest && req.method === 'POST' && MODEL_TEST_AGENT_ID.test(modelTest[1]!)) {
+    return handleModelTest(req, res, context, (input, signal) => testLocalAgentModel(getAgentRuntimeRegistry(), modelTest[1]!, input, signal))
+  }
+
+  const defaults = /^\/api\/local-agents\/([a-z0-9][a-z0-9-]{0,31})\/execution-defaults$/.exec(url.pathname)
+  if (defaults && (req.method === 'GET' || req.method === 'PUT')) {
+    const registry = getAgentRuntimeRegistry()
+    const id = defaults[1]
+    try {
+      if (req.method === 'GET') context.json(res, 200, registry.executionDefaults(id))
+      else {
+        const input = await context.readBody(req)
+        context.json(res, 200, registry.saveExecutionDefaults(id, input?.revision, input?.values))
+      }
+    } catch (error) {
+      if (!(error instanceof AgentDefaultsConflict)) throw error
+      context.json(res, 409, { error: error.message })
+    }
     return true
   }
 
@@ -32,7 +63,7 @@ export async function routeLocalAgents(
     if (!VALID_AGENT_ID_RE.test(id)) throw new Error(`非法的智能体标识：${id}`)
     const input = await context.readBody(req)
     const preview = await previewLocalAgentConfig(id, {
-      authMode: input?.authMode === 'provider' ? 'provider' : 'login',
+      modelSource: input?.modelSource === 'provider' ? 'provider' : 'cli',
       providerName: typeof input?.providerName === 'string' ? input.providerName : null,
       model: typeof input?.model === 'string' ? input.model : null,
       catalogModels: Array.isArray(input?.catalogModels) ? input.catalogModels.map(String) : null,
@@ -72,7 +103,7 @@ export async function routeLocalAgents(
       restartIdle: input?.restartIdle !== false,
       restartDeps,
       configInput: {
-        authMode: input?.authMode === 'provider' ? 'provider' : 'login',
+        modelSource: input?.modelSource === 'provider' ? 'provider' : 'cli',
         providerName: typeof input?.providerName === 'string' ? input.providerName : null,
         model: typeof input?.model === 'string' ? input.model : null,
         catalogModels: Array.isArray(input?.catalogModels) ? input.catalogModels.map(String) : null,

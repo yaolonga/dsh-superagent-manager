@@ -32,7 +32,6 @@ export function parseManagerCliArguments(argv: string[]): ManagerCliArguments {
   const parsed: ManagerCliArguments = { command: 'start', source: 'release', open: false, printToken: false }
   const seen = new Set<string>()
   let explicitCommand = false
-  let legacyUpdate = false
   let help = false
   let version = false
 
@@ -59,15 +58,6 @@ export function parseManagerCliArguments(argv: string[]): ManagerCliArguments {
     if (argument === '-h' || argument === '--help') {
       mark('help', '--help')
       help = true
-      continue
-    }
-    if (argument === '--update') {
-      mark('update', '--update')
-      if (explicitCommand || version) throw new Error('--update 不能与子命令或 --version 混用')
-      legacyUpdate = true
-      parsed.command = 'update'
-      setTarget('tag', takeValue(index), argument)
-      index += 1
       continue
     }
     if (argument === '-v' || argument === '--version') {
@@ -106,7 +96,7 @@ export function parseManagerCliArguments(argv: string[]): ManagerCliArguments {
       continue
     }
     if (argument.startsWith('-')) throw new Error(`未知参数：${argument}`)
-    if (!explicitCommand && !legacyUpdate && !version) {
+    if (!explicitCommand && !version) {
       if (!commands.has(argument)) throw new Error(`未知命令：${argument}`)
       parsed.command = argument as ManagerCliArguments['command']
       explicitCommand = true
@@ -124,8 +114,6 @@ export function parseManagerCliArguments(argv: string[]): ManagerCliArguments {
   if (parsed.command === 'update') {
     if (parsed.open || parsed.printToken || version)
       throw new Error('update 不能与 --open、--print-token 或 -v 混用')
-    if (legacyUpdate && parsed.source !== 'release')
-      throw new Error('--update 仅兼容 Release 更新，请使用 update --source npm')
     if (parsed.source === 'npm' && (parsed.repo || parsed.tag))
       throw new Error('npm 更新请使用 --version；不能使用 --repo 或 --tag')
     if (parsed.source === 'release' && parsed.registry) throw new Error('--registry 只能用于 npm 更新')

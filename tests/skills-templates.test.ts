@@ -4,14 +4,14 @@ import { join } from 'node:path'
 import { crc32 } from 'node:zlib'
 import { describe, expect, it, vi } from 'vitest'
 import { extractArchive } from '../src/server/services/archive.js'
+import { redactProfileSkillEnv } from '../src/server/services/skills/bindings.js'
 import {
   assertValidSkillId,
   executorSkillSubdir,
   parseSkillFrontmatter,
-  redactProfileSkillEnv,
   rewriteFrontmatterName,
   validateSkillMetaJson,
-} from '../src/server/services/skills.js'
+} from '../src/server/services/skills/catalog.js'
 import {
   BUILTIN_TEMPLATES,
   applyManagedDeliverySection,
@@ -206,46 +206,44 @@ describe('workflow templates, controlled delivery, branch resolution & quoting',
   it('explicitly resolves HEAD default branch without falling back to stale template branch', () => {
     const tplDev = BUILTIN_TEMPLATES.find((t) => t.id === 'gitflow-dev')!
     const tplGithub = BUILTIN_TEMPLATES.find((t) => t.id === 'github-flow')!
-    expect(resolveProfileBaseBranch({ branch: 'HEAD' }, tplDev)).toBe('dev')
-    expect(resolveProfileBaseBranch({ branch: 'dev' }, tplGithub)).toBe('')
-    expect(resolveProfileBaseBranch({ branch: 'HEAD', repository: { branch: 'HEAD' } }, null)).toBe('')
-    expect(resolveProfileBaseBranch({ branch: 'dev' }, null)).toBe('dev')
+    const repository = { provider: 'github' as const, baseUrl: 'https://github.com', repo: 'acme/app', branch: 'dev' }
+    expect(resolveProfileBaseBranch({ repository: { ...repository, branch: 'HEAD' } }, tplDev)).toBe('dev')
+    expect(resolveProfileBaseBranch({ repository }, tplGithub)).toBe('')
+    expect(resolveProfileBaseBranch({ repository: { ...repository, branch: 'HEAD' } }, null)).toBe('')
+    expect(resolveProfileBaseBranch({ repository }, null)).toBe('dev')
   })
 
-  it('builds source:github config.baseBranch updates safely and skips unsupported bundles', () => {
-    const legacy = {
-      value: { enabled: true, config: { repository: 'acme/app', provider: 'github' } },
-      fields: [{ key: 'repository' }, { key: 'provider' }],
-    }
-    expect(buildGithubSourceWithBaseBranch(legacy, 'dev')).toBeNull()
-
-    const modern = {
-      value: { enabled: true, config: { repository: 'acme/app', provider: 'gitea', baseBranch: '' } },
-      fields: [{ key: 'repository' }, { key: 'provider' }, { key: 'baseBranch' }],
-    }
-    expect(buildGithubSourceWithBaseBranch(modern, '')).toBeNull()
-    const toDev = buildGithubSourceWithBaseBranch(modern, 'dev')
-    expect(toDev?.config?.baseBranch).toBe('dev')
-
-    const clearToDefault = buildGithubSourceWithBaseBranch({ value: toDev!, fields: modern.fields }, '')
-    expect(clearToDefault?.config?.baseBranch).toBe('')
+  it('按现行配置同步和清空基准分支，保留其他配置并跳过未安装或未变更的来源', () => {
+    const value = { enabled: true, config: { repository: 'acme/app', provider: 'gitea' } }
+    expect(buildGithubSourceWithBaseBranch(undefined, 'dev')).toBeNull()
+    expect(buildGithubSourceWithBaseBranch({ installed: false, value }, 'dev')).toBeNull()
+    expect(buildGithubSourceWithBaseBranch({ value: {} }, 'dev')).toBeNull()
+    const toDev = buildGithubSourceWithBaseBranch({ value }, ' dev ')
+    expect(toDev).toEqual({ enabled: true, config: { ...value.config, baseBranch: 'dev' } })
+    expect(value.config).not.toHaveProperty('baseBranch')
+    expect(buildGithubSourceWithBaseBranch({ value: toDev! }, 'dev')).toBeNull()
+    expect(buildGithubSourceWithBaseBranch({ value: toDev! }, '')?.config.baseBranch).toBe('')
   })
 
   it('按已保存的 GitHub/Gitea 地址生成 prepare URL，不把 Gitea 回退成 GitHub', () => {
-    expect(resolveProfileRepositoryUrl({ repo: 'acme/app' })).toBe('https://github.com/acme/app.git')
+    const flat = { alias: '旧实例', repo: 'acme/app', branch: 'stale' }
+    expect(() => resolveProfileRepositoryUrl(flat)).toThrow(/代码库平台/)
+    expect(resolveProfileBaseBranch(flat)).toBe('')
     expect(resolveProfileRepositoryUrl({
-      repo: 'team/demo',
-      repository: { provider: 'gitea', baseUrl: 'https://git.example.test:8443/code', repo: 'team/demo' },
+      repository: { provider: 'github', baseUrl: 'https://github.com', repo: 'acme/app', branch: 'HEAD' },
+    })).toBe('https://github.com/acme/app.git')
+    expect(resolveProfileRepositoryUrl({
+      repository: { provider: 'gitea', baseUrl: 'https://git.example.test:8443/code', repo: 'team/demo', branch: 'dev' },
     })).toBe('https://git.example.test:8443/code/team/demo.git')
     expect(() => resolveProfileRepositoryUrl({
-      repo: 'team/demo', repository: { provider: 'gitea', repo: 'team/demo' },
+      repository: { provider: 'gitea', baseUrl: '', repo: 'team/demo', branch: 'dev' },
     })).toThrow(/baseUrl/)
     for (const baseUrl of [
       'https://user:secret@git.example.test', 'https://git.example.test/?token=secret',
       'https://git.example.test/#fragment', 'file:///tmp/repo',
     ]) {
       expect(() => resolveProfileRepositoryUrl({
-        repo: 'team/demo', repository: { provider: 'gitea', baseUrl, repo: 'team/demo' },
+        repository: { provider: 'gitea', baseUrl, repo: 'team/demo', branch: 'dev' },
       })).toThrow()
     }
   })
@@ -270,14 +268,14 @@ describe('workflow templates, controlled delivery, branch resolution & quoting',
       baseBranch: 'dev',
       branchPrefix: 'feature',
       linkNodeModules: true,
-      executorType: 'claude-code',
+      workspace: { skillDirectory: '.claude/skills', mcp: 'workspace-json' },
     })
     expect(cmd).toContain(
       'git -C \'/opt/dsh/my repos/web-app\' worktree add -b "feature/$DSH_SUPERAGENT_NAME"',
     )
     expect(cmd).toContain('prepare-profile-workspace')
     expect(cmd).toContain("--profile 'web-app'")
-    expect(cmd).toContain("--executor 'claude-code'")
+    expect(cmd).toContain("--skill-dir '.claude/skills' --mcp-layout 'workspace-json'")
     expect(cmd).toContain('--link-node-modules')
   })
 
@@ -292,12 +290,12 @@ describe('workflow templates, controlled delivery, branch resolution & quoting',
     process.env.DSH_SA_BASE = isolatedBase
     vi.resetModules()
     try {
-      const skillsMod = await import('../src/server/services/skills.js')
+      const { importSkillArchive } = await import('../src/server/services/skills/archives.js')
       const zipBuf = buildMinimalStoredZip(
         'SKILL.md',
         '---\nname: imported-no-json\ndescription: "Imported without skill.json"\n---\n# Imported\n',
       )
-      const res = await skillsMod.importSkillArchive(zipBuf, 'imported-no-json.skill')
+      const res = await importSkillArchive(zipBuf, 'imported-no-json.skill')
       expect('ok' in res && res.ok).toBe(true)
       if ('ok' in res && res.ok) {
         expect(res.skill.id).toBe('imported-no-json')

@@ -1,7 +1,7 @@
 import type { McpServerDefinition, McpTestResult, ProfileSharedVar } from '../../../shared/types.js'
 import { readProject } from '../../infra/dsh-client.js'
 import { type McpProbeSpec, runMcpProbe } from '../mcp-probe.js'
-import { mergeSharedEnv, validateAndNormalizeEnvValue } from '../profile-env.js'
+import { mergeSharedEnv, validateAndNormalizeEnvValue } from '../profile-env/values.js'
 import { assertValidMcpId, normalizeMcpDefinition, getMcp } from './definitions.js'
 import { resolveMcpRuntimeEntry } from './render.js'
 

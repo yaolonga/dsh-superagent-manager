@@ -5,7 +5,7 @@ Manager 的执行器 Hub 让多个 SuperAgent / Profile 同时复用同一个 Ag
 | 接入方式 | 谁监听 | 谁主动连接 |
 | --- | --- | --- |
 | 直连，SuperAgent 作为服务端 | SuperAgent 的 `/ws/nodes` | AgentHost 的 `servers[]`，可配置多个 |
-| 直连，AgentHost 作为服务端 | AgentHost 的 `listen`，路径 `/ws/nodes` | SuperAgent 的 `remoteServer.endpointUrl` 和 `clientToken` |
+| 直连，AgentHost 作为服务端 | AgentHost 的 `listen`，路径 `/ws/nodes` | SuperAgent 启用 `remoteServer.clientEnabled`，在 `remoteServer.clients[]` 中配置 `url` 和 `token` |
 | Manager Hub | Manager 与管理页共用同一 HTTP/WebSocket 端口 | AgentHost 和 SuperAgent 都作为客户端连接 Manager |
 
 三种方式可分别启用。直连无需 Manager 中继。同一 Profile 访问同一执行节点时只保留一条有效路由。已有直连在线时，插件会跳过该节点的 Hub 附着。切换接入方式见下文的归属迁移。
@@ -33,7 +33,7 @@ Hub 连接地址取自运行中的监听。`127.0.0.1` 仅供本机。绑定 `0.
 }
 ```
 
-在执行机上通过 `dsh-agent-host ui` 保存配置，首次启动用 `dsh-agent-host start -d`，已有进程用 `dsh-agent-host restart -d`。非默认配置请给每个命令附加同一个 `--config <路径>`。AgentHost 本机管理页只监听回环地址。
+在执行机上运行 `dsh-agent-host start -d`，打开终端显示的本机管理页，默认地址是 `http://127.0.0.1:19831`。节点尚未配置连接时，保存配置后在页面点「启动」。已经接入的节点保存配置后可在页面点「重启」，也可以运行 `dsh-agent-host restart -d`。`dsh-agent-host stop` 会同时停止执行节点和管理页。使用非默认配置文件时，请给每个命令附加同一个 `--config <路径>`。管理页只监听本机回环地址。
 
 在插件「执行 → 远程节点接入与发现」中启用 Manager Hub，填入 SuperAgent 客户端配置中的 `/ws/execution-hub/controller` 地址和对应的 SuperAgent Token。Profile 的 `machine.profileId` 必须稳定且非空。Manager 按项目名称补齐受管配置中缺失的值，保留显式配置。Hub 页面不配置 Profile，也无需手填 `channelId`。保存后检查以下三层状态。
 
@@ -45,16 +45,20 @@ Hub 连接地址取自运行中的监听。`127.0.0.1` 仅供本机。绑定 `0.
 
 ## 注册、转发和身份
 
-1. AgentHost 使用执行器 Token 连接 `/ws/execution-hub/node`。首个请求 `hub.register` 使用 `version: 2`，包含 `nodeId`、本次进程的 `nodeIncarnation` 和执行器快照。相同凭据重连同一节点会替换旧注册，其他凭据不能抢占在线同名节点。
+1. AgentHost 使用执行器 Token 连接 `/ws/execution-hub/node`。首个请求 `hub.register` 使用 `version: 2`，包含 `nodeId`、本次进程的 `nodeIncarnation`、`hostname`、`platform`、`arch`、`agentHostVersion` 和 `providers` 数组，可选 `stateDir`。同一凭据重连且通过校验后，Hub 才会替换旧注册。其他凭据不能抢占在线同名节点。
 2. SuperAgent 通常每 5 秒通过 `GET /api/execution-hub/nodes` 发现 `relayVersion: 2` 节点，再连接 `/ws/execution-hub/controller?nodeId=...`，发送 `hub.ready`。Manager 给这次附着分配独立 `channelId`，经注册连接发送 `hub.attach`，携带由认证确定的 SuperAgent `clientId`。
 3. AgentHost 用原执行器 Token 另连 `/ws/execution-hub/channel?nodeId=...&channelId=...`。每个通道只配对一次。AgentHost 经通道发送执行协议 `node.hello`，其 `protocolVersion` 仍为 `1`。插件返回 `owner`，AgentHost 核对并持久化归属后发出 `hub.bound`。插件验证节点、节点进程和控制面进程身份后才开放派单。
 4. 每个 Profile 有独立数据通道，支持共用一个 SuperAgent 客户端。命令、回调和产物按通道双向转发。某个 Profile 断线不影响其他通道。注册连接断开会移除该节点及其所有通道。Hub 不离线排队。单消息上限 4 MiB，目标待发数据加新消息超过 4 MiB 时关闭该通道。大文件由两端的分块传输协议处理。
+
+节点按 `providerId` 唯一标识智能体，未发现可用智能体时上报空数组。每项包含适配器版本 `adapterVersion` 和探测结果 `probe`。探测结果包括认证状态、能力和探测时间。CLI 路径、默认模型、模型目录和推理强度仅在执行机上报时展示。重复标识、旧版字符串列表或不符合当前格式的快照会导致注册被拒绝。
+
+Hub 只保留注册时的智能体快照，重新注册后更新。执行中的任务数随 `node.hello` 和 `heartbeat` 经独立通道送达各 SuperAgent。注册连接不提供这项统计，Manager 的节点列表不显示实时任务数。
 
 ## 归属迁移与升级
 
 AgentHost 在本机账本绑定 `(controllerId, profileId)` 与接入路由。相同归属和相同 SuperAgent 客户端 UUID 仅换 Hub 地址或端口，更新地址并重连即可。旧版只记录 Hub 原始地址的绑定，首次升级应先在原地址完成握手。重建 SuperAgent 客户端会得到新的 UUID。撤销 SuperAgent 立即关闭其数据通道，撤销执行器会断开其节点及下属通道。撤销操作保留 AgentHost 本机绑定和工单历史。
 
-换客户端 UUID、直连改 Hub 或 Hub 改直连时，先让相关任务结束，在执行机上停止节点并保留原状态目录。保存新目标配置，再核对 `routes` 输出的 `controllerId`、`profileId` 和旧 `routeId`。将下面的占位符换成实际值。`--client` 填 Manager 的「SuperAgent → 查看连接配置」里的客户端 UUID。
+换客户端 UUID、直连改 Hub 或 Hub 改直连时，先让相关任务结束，在执行机的管理页保存新目标配置并保留原状态目录。保存后用 CLI 停止节点，再核对 `routes` 输出的 `controllerId`、`profileId` 和旧 `routeId`。将下面的占位符换成实际值。`--client` 填 Manager 的「SuperAgent → 查看连接配置」里的客户端 UUID。
 
 ```sh
 dsh-agent-host stop --config ./agent-host.config.json
@@ -75,6 +79,20 @@ Manager 只能向在线节点请求 `start`、`restart`、`stop`。返回 `accep
 
 工单启动 RPC 超时可能伴随远端已受理。此时控制面记录命令结果 `unknown`，保留已有 `ownedWork: active` 和工作区保护，按原 `commandId` 重试或对账。离线、RPC 失败或进程重启都不能证明原写入者已停。取消需确认 `terminal` 且 `confirmed-stopped`，未确认前禁止另起写入者。
 
+## 远程智能体配置
+
+在执行机的 AgentHost 管理页打开「连接 Manager Hub」，将「Hub 的智能体配置权限」设为「仅查看」或「允许修改」，保存后重启节点。Manager 的入口位于「执行器 → 远程执行器 → 节点 → Codex → 配置」。旧节点和未授权的节点仍可发现与使用，卡片仅展示已上报的能力。
+
+Manager 和 AgentHost 本机页使用同一份节点配置。保存模型、思考程度或沙箱权限后，新建会话立即生效。已有会话及原生恢复使用启动时的选项。启用该行为需要插件与 AgentHost 协商支持节点默认值，Profile 显式设置的值优先，并受执行机权限上限约束。
+
+节点在确认保存前断开时，弹窗会提示待确认。重连后可以查询原回执。回执保留七天。节点配置仍是原版本且查不到回执时，可以用原操作编号重试。两处同时编辑导致版本冲突时，先读取节点最新值再保存。执行机的登录状态可查看，登录操作仍在执行机完成。
+
+## 智能体模型测试
+
+在「执行器 → 本机智能体 → 管理」或「执行器 → 远程执行器 → 节点 → 智能体详情」打开「模型测试」。选一个题目开始测试。执行机会启动当前智能体，使用它已保存的认证和模型配置完成一轮调用。填写模型 ID 可以为本次测试临时选用其他模型。结果显示最终回复、耗时和失败原因。
+
+本机入口需要支持模型测试的 SuperAgent 插件。远程入口需要支持模型测试的 AgentHost 已连接 Manager Hub。AgentHost 的「连接 Manager Hub」区域可设置「允许 Manager 发起模型测试」，保存后重启节点生效。
+
 ## API
 
 | 请求 | 用途 |
@@ -84,12 +102,15 @@ Manager 只能向在线节点请求 `start`、`restart`、`stop`。返回 `accep
 | `POST /api/execution-hub/clients/:id/revoke` | 撤销指定客户端并断开它的连接 |
 | `GET /api/execution-hub/nodes` | 使用 `Authorization: Bearer <controller-token>` 发现在线节点 |
 | `POST /api/execution-hub/nodes/:nodeId/:action` | 向在线 AgentHost 发送 `start`、`restart` 或 `stop` 生命周期 RPC |
+| `GET /api/execution-hub/nodes/:nodeId/agents/:providerId/config` | 实时读取节点上的字段定义、默认值和当前版本 |
+| `PUT /api/execution-hub/nodes/:nodeId/agents/:providerId/config` | 提交单个智能体的默认值改动 |
+| `GET /api/execution-hub/nodes/:nodeId/agents/:providerId/config/operations/:id` | 带 `baseRevision` 查询原操作回执 |
 
-Manager 管理 API 仍由面板 Cookie/Token 认证。WebSocket 与节点发现 API 使用角色令牌，不复用面板凭据。
+Manager 管理 API 由面板 Cookie/Token 认证。智能体配置路由还需要 `executorClientId`，对应节点在 Hub 的执行器身份。WebSocket 与节点发现 API 使用角色令牌。
 
 ## 联调验证
 
-在 Manager 仓库使用能加载 `node:sqlite` 的 Node 版本，例如 Node 22.20。默认从同级 `dsh-superagent-prototype-verify` 导入插件源码。目录不同时将 `DSH_SUPERAGENT_SOURCE` 设为插件仓库根目录。
+在 Manager 仓库使用内置 Node 24.24.0 LTS，满足 `node:sqlite` 运行要求。默认从同级 `dsh-superagent-prototype-verify` 导入插件源码。目录不同时将 `DSH_SUPERAGENT_SOURCE` 设为插件仓库根目录。
 
 ```sh
 npm test -- tests/execution-hub-integration.test.ts

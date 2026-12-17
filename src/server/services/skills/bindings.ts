@@ -19,9 +19,9 @@ import {
   rtSymlink,
   rtWriteText,
 } from '../../infra/runtime.js'
+import { getAgentRuntimeRegistry } from '../local-agents/index.js'
+import { ensureGitExclude, writeProfileRuntimeEnv } from '../profile-env/runtime.js'
 import {
-  ensureGitExclude,
-  ensureProfileServiceLoadsSkillsEnv,
   mergeGroupedEnv,
   mergeGroupedEnvRefs,
   mergeSharedEnv,
@@ -29,9 +29,12 @@ import {
   redactGroupedEnvRefs,
   redactSharedEnv,
   sharedEnvToValueMap,
-  writeProfileRuntimeEnv,
-} from '../profile-env.js'
+} from '../profile-env/values.js'
 import { assertValidSkillId, executorSkillSubdir, listSkills } from './catalog.js'
+
+function managedSkillDirectories(): string[] {
+  return [...new Set(getAgentRuntimeRegistry().profileExecutors().map(option => option.skillDirectory))]
+}
 
 export function checkSkillConflicts(
   profileName: string | null | undefined,
@@ -48,17 +51,11 @@ export function checkSkillConflicts(
     repoDir = project.clone || posix.join(PROJECTS, profileName, 'repo')
   }
 
-  const repoRoots = repoDir
-    ? [
-        posix.join(repoDir, '.agents', 'skills'),
-        posix.join(repoDir, '.claude', 'skills'),
-        posix.join(repoDir, '.dsh', 'skills'),
-      ]
-    : []
+  const subdirs = managedSkillDirectories()
+  const repoRoots = repoDir ? [...new Set([...subdirs, '.dsh/skills'])].map(subdir => posix.join(repoDir, subdir)) : []
   const globalRoots = [
     posix.join(PATHS.dshHome, 'skills'),
-    posix.join(RUNTIME_HOME, '.agents', 'skills'),
-    posix.join(RUNTIME_HOME, '.claude', 'skills'),
+    ...subdirs.map(subdir => posix.join(RUNTIME_HOME, subdir)),
   ]
 
   for (const id of cleanIds) {
@@ -87,8 +84,6 @@ export function checkSkillConflicts(
   }
   return conflicts
 }
-
-export { ensureProfileServiceLoadsSkillsEnv }
 
 export function redactProfileSkillEnv(
   skillIds: string[],
@@ -135,6 +130,7 @@ export async function syncProfileSkillsAndEnv(
   const projectPath = posix.join(PROJECTS, profileName, 'project.json')
   const project = readProject(profileName)
   const executorType: ExecutorKind = options.executorType ?? project.executorType ?? 'dsh'
+  const targetSubdir = executorSkillSubdir(executorType)
   const nextSharedEnv =
     options.sharedEnvInput !== undefined
       ? mergeSharedEnv(project.sharedEnv, options.sharedEnvInput)
@@ -192,8 +188,8 @@ export async function syncProfileSkillsAndEnv(
   const skippedRepoLinks: string[] = []
   const repoDir = project.clone || posix.join(PROJECTS, profileName, 'repo')
   if (rtExists(repoDir)) {
-    const targetSubdir = executorSkillSubdir(executorType)
-    for (const subdir of ['.agents/skills', '.claude/skills']) {
+    const subdirs = managedSkillDirectories()
+    for (const subdir of subdirs) {
       const dirPath = posix.join(repoDir, subdir)
       if (!rtExists(dirPath)) continue
       for (const entry of rtListDir(dirPath)) {
@@ -219,7 +215,7 @@ export async function syncProfileSkillsAndEnv(
       }
       rtSymlink(posix.join(PATHS.skillsDir, id), linkPath)
     }
-    ensureGitExclude(repoDir, ['.agents/skills/', '.claude/skills/'])
+    ensureGitExclude(repoDir, subdirs.map(subdir => `${subdir}/`))
   }
 
   // 3. Write data/projects/<profile>/skills.env and skill-env.json (0600)

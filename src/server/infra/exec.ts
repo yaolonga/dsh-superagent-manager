@@ -316,15 +316,20 @@ export async function listeningPorts(
   return new Set([...lsof.stdout.matchAll(/:(\d{2,5})\s+\(LISTEN\)/g)].map((m) => Number(m[1])))
 }
 
-export function isPortListening(port: number): boolean {
+export function isPortListening(port: number, requireProof = false): boolean {
   try {
     const output = rtExecSync('ss', ['-ltn'], { timeout: 5000 })
     return new RegExp(`:${port}\\b`).test(output)
   } catch {
     try {
-      const output = rtExecSync('lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN'], { timeout: 5000 })
-      return output.includes('LISTEN')
+      if (!requireProof) {
+        return rtExecSync('lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN'], { timeout: 5000 }).includes('LISTEN')
+      }
+      // 单端口 lsof 无匹配也会非零退出。自动恢复需要成功枚举监听端口，区分空闲与探测失败。
+      const output = rtExecSync('lsof', ['-nP', '-iTCP', '-sTCP:LISTEN'], { timeout: 5000 })
+      return new RegExp(`:${port}\\s+\\(LISTEN\\)`).test(output)
     } catch {
+      if (requireProof) throw new Error('无法确认运行环境中端口是否空闲')
       return false
     }
   }

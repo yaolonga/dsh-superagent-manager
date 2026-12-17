@@ -262,13 +262,17 @@ export async function runManagerSupervisor(
         pending &&
         !isManagerProcessAlive(pending.ownerPid) &&
         ['downloading', 'verifying', 'restarting'].includes(pending.phase)
-      if (interrupted || staleReady || (active && !selectManagerActive(context, active))) {
+      const staleActive =
+        active && !selectManagerActive(context, active) && (Boolean(active.launcherVersion) || latest?.phase === 'ready')
+      if (interrupted || staleReady || staleActive) {
         releaseStartup = store.acquireLock(pending?.id ?? randomUUID())
         active = store.readActive()
         let currentJob = store.readJob()
         if (active && !selectManagerActive(context, active)) {
           const staleRoot = resolve(active.packageRoot)
-          store.clearActive()
+          const hasLauncher = Boolean(active.launcherVersion)
+          // 归属不明时保留原文件，仅取消指向它的待应用任务。
+          if (hasLauncher) store.clearActive()
           active = null
           if (
             currentJob?.phase === 'ready' &&
@@ -278,8 +282,8 @@ export async function runManagerSupervisor(
             currentJob = record(
               currentJob,
               'failed',
-              'CLI 安装版本已改变，旧的待应用版本已取消。',
-              '启动入口版本已更新，请重新检查更新',
+              '待应用版本与当前 CLI 入口不匹配，已取消。',
+              hasLauncher ? '启动入口版本已更新，请重新检查更新' : '缺少启动入口版本，请重新检查更新',
             )
           }
         }

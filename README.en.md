@@ -26,7 +26,7 @@ When running the SuperAgent prototype plugin in DeepSeek Harness (`dsh`), **each
 
 `dsh-superagent-manager` was built to solve exactly that: visually **creating and managing multiple per-project profiles**, dramatically **simplifying GitHub and Feishu/Lark configuration** (bot authentication, repository/chat bindings, allowlists, and scope-conflict checks), and **syncing plugins and model providers across multiple profiles** alongside health diagnostics and GitHub Releases updates.
 
-> **Scope**: `dsh-superagent-manager` is a single-user local operations console bound strictly to `127.0.0.1`. It handles orchestration, isolation, and visual configuration while delegating runtime semantics to DSH and the `ds-superagent` prototype.
+> `dsh-superagent-manager` is a single-user operations console. It shares a listening address and port with the executor Hub, defaulting to `127.0.0.1:3090`. It handles orchestration, isolation, and visual configuration while delegating runtime semantics to DSH and the `dsh-superagent` prototype.
 
 ---
 
@@ -38,11 +38,14 @@ When running the SuperAgent prototype plugin in DeepSeek Harness (`dsh`), **each
   - Automatic cross-profile scope-conflict detection across repositories, Feishu chats, clone paths, ports, and broad `@mention` policies.
 - **Simplified SuperAgent Configuration (GitHub & Feishu / Lark)**
   - **Streamlined GitHub setup**: Authenticate the global bot account via browser Device Flow OAuth or PAT (isolated in `gh-agent`), automatically verify repository push permissions, and configure repository, branch, and allowlist via forms.
-  - **Streamlined Feishu / Lark setup**: Manage global bot credentials with pre-validation and automatic `.enc` backup/rollback; enable Feishu per profile via forms to configure `chat_id`, listen mode (`@mentions` / all), and roster sync chat (`syncChat`) without hand-editing YAML patches.
+  - **Streamlined Feishu / Lark setup** includes credential validation and automatic `.enc` backup and rollback. Each profile lets you select chats, listen modes (`@mentions` / all), and a roster sync chat (`syncChat`) without editing YAML patches.
 - **Shared Plugin Library (Multi-Profile Sync)**
   - Search and download plugins from DSH market indexes (default built-in index with 7,000+ plugins).
   - Supports `npm` specs, local `link:` paths, and direct `.zip` / `.tar.gz` uploads extracted in pure Node.js with path-traversal and size-cap protection.
   - Download once into the shared library, select during profile creation, or **sync across multiple existing profiles** without auto-restarting running services.
+- **Executors & Local Agent Catalog**
+  - Manage the built-in DSH worker, Codex, Claude Code, and 24 ACP CLIs on the **Executors** page. Uninstalled CLIs show their installation source and can be installed individually under the active runtime root at `toolchain/agents/`.
+  - New runtime roots bundle Node.js 24.24.0 LTS. Existing roots can upgrade Node separately from **Environment → Setup Guide**.
 - **Shared Model & Provider Management (Multi-Profile Sync)**
   - Centrally configure `openai-completions`, `openai-responses`, and `anthropic-messages` providers in `models.patch.yml`, with API keys stored separately in `env.local` (`0600`).
   - Fetch remote model lists directly from provider `/models` endpoints; **configure once and sync across profiles**, while still allowing per-profile model overrides.
@@ -125,10 +128,12 @@ Track releases and collapsible changelogs for both `dsh-superagent-manager` and 
 |---|---|---|
 | `python3` | Yes | Shared from system `PATH` (used by `dsh-superagent` service scripts) |
 | `git` (`>= 2.32`) | Yes | Shared from system `PATH` |
-| `node` (`22.20.0`) | Yes | Isolated in `<root>/toolchain/node` (installed automatically by `scripts/init.sh`) |
+| `node` (`24.24.0` LTS) | Yes | Installed in `<root>/toolchain/node` during initial setup |
 | `dsh` (`0.2.1-rc.3`) | Yes | Isolated in `<root>/toolchain/dsh` (pinned to satisfy `engines.dsh`) |
 | `gh` (GitHub CLI) | For GitHub source | Binary placed/linked at `<root>/toolchain/gh/bin/gh`; auth isolated in `state/gh-agent-config` |
 | `@larksuite/cli` | Optional (Feishu) | Installed in `<root>/toolchain/lark`; config isolated in `~/.lark-cli-dsh-superagent` |
+
+Existing environments keep their current bundled Node version. Choose **环境与更新 → 安装引导 → 升级内置 Node** or run `bash scripts/init.sh --upgrade-node` on Linux, WSL2, or macOS. Append `--root <directory>` for a custom runtime root. The upgrade verifies the archive, backs up the old version under `<root>/_archive/`, and updates only the bundled Node and npm. Running services pick up the new version on their next start.
 
 ---
 
@@ -164,6 +169,8 @@ Open the URL in your browser, go to **Environment -> Setup Guide**, and click **
 ### 3. Configure Models & Bot Identities, Then Create Profiles
 
 Follow the Setup Guide checklist to configure your shared model provider, authenticate the GitHub / Feishu bot identities, and click **+ New profile** to spin up your first project.
+
+For existing profiles, check `data/projects/<profile>/project.json`. The `repository` object holds `provider`, `baseUrl`, `repo` (`owner/name`), and `branch`. Each entry in `feishu.chats` or `dingtalk.chats` includes `chatId` and optionally `name` and `listen`. Manager does not automatically migrate the old top-level `repo` and `branch` fields or the old `chatId` and `chatIds` fields on each source.
 
 ### CLI Options
 
@@ -217,7 +224,7 @@ npm run build      # Production build (tsup + Vite)
 
 ## Security Model
 
-- **Localhost only**: Strictly binds to `127.0.0.1`.
+- **Network access** defaults to localhost. For LAN access, set the host to a network interface IP or `0.0.0.0` under **System → Server settings**, save, and restart Manager. The CLI resolves each setting independently, checking command-line options, environment variables, `config/server.json`, then defaults. Clients connect to the actual interface IP.
 - **Authentication**: Constant-time token comparison (`timingSafeEqual`) exchanged for an `HttpOnly; SameSite=Strict` cookie.
 - **Secret isolation**: API keys (`config/env.local`) and access token (`state/token`) use `0600` permissions (synchronized via `chmod 600` inside WSL2 on Windows).
 - **Safe process execution**: All WSL and runtime subprocess calls use argument arrays (`execFile` / `spawn`), never shell string interpolation.

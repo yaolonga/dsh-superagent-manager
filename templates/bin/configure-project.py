@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Configures one dsh-superagent deployment through its management API.
 
-    configure-project.py <port> <owner/repo> <base-clone> [allowed-login] [base-branch] [provider] [base-url]
+    configure-project.py <port> <owner/repo> <base-clone> <allowed-login> <base-branch> <provider> <base-url> <profile> <initial-executor>
 
 Order follows SETUP.md: GitHub Source, then Policy, then Execution. Every save may
 restart the service, so the client re-reads the newest token for that profile.
@@ -28,21 +28,47 @@ DEFAULT_RULES = [
 ]
 
 
+def initial_executor_settings(executor, prepare, skill_directory="", mcp_layout=""):
+    if skill_directory and mcp_layout:
+        prepare += f" --skill-dir {shlex.quote(skill_directory)} --mcp-layout {shlex.quote(mcp_layout)}"
+    elif executor != "dsh":
+        prepare += f" --executor {shlex.quote(executor)}"
+    if executor == "dsh":
+        return {"prepare": prepare}
+    target = f"local-{executor}"
+    return {
+        "prepare": prepare,
+        "routing": {
+            "schemaVersion": 1,
+            "defaultTargetId": target,
+            "targets": [
+                {"id": "builtin-dsh", "kind": "embedded-dsh", "strategy": {"kind": "fixed"}},
+                {"id": target, "kind": "hosted-agent", "providerId": executor,
+                 "nodeId": "self", "strategy": {"kind": "fixed"}},
+            ],
+            "rules": [],
+        },
+    }
+
+
 def main() -> None:
-    if len(sys.argv) < 4:
+    if len(sys.argv) != 10:
         sys.exit(__doc__)
     port = int(sys.argv[1])
     repo = sys.argv[2]
     clone = sys.argv[3]
-    allowed = (sys.argv[4] if len(sys.argv) > 4 else "").strip()
-    branch = sys.argv[5] if len(sys.argv) > 5 else "HEAD"
+    allowed = sys.argv[4].strip()
+    branch = sys.argv[5]
     if not re.fullmatch(r"[A-Za-z0-9._/-]+", branch) or ".." in branch:
         raise SystemExit("invalid base branch")
-    profile = sys.argv[8] if len(sys.argv) > 8 else os.environ.get("DSH_SUPERAGENT_PROFILE", "")
-    if profile and not re.fullmatch(r"[a-z][a-z0-9-]*", profile):
+    profile = sys.argv[8]
+    if not re.fullmatch(r"[a-z][a-z0-9-]*", profile):
         raise SystemExit("invalid profile name")
-    provider = sys.argv[6] if len(sys.argv) > 6 else "github"
-    forge_base = (sys.argv[7] if len(sys.argv) > 7 else "https://github.com").rstrip("/")
+    executor = sys.argv[9]
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", executor):
+        raise SystemExit("unsupported initial executor")
+    provider = sys.argv[6]
+    forge_base = sys.argv[7].rstrip("/")
     token = os.environ.get("REPOSITORY_TOKEN", "").strip()
     if provider not in ("github", "gitea"):
         raise SystemExit("unsupported repository provider")
@@ -145,14 +171,16 @@ def main() -> None:
     print(f"== port {port}: {repo} ==")
     connect()
     settings_view = settings()
+    registered = settings_view.get("executionProviders")
+    if executor != "dsh" and isinstance(registered, list) and not any(item.get("id") == executor for item in registered):
+        raise SystemExit(f"installed dsh-superagent does not support executor {executor}")
     source_entry = next((item for item in settings_view.get("sources", []) if item.get("id") == "github"), None)
     if not source_entry or source_entry.get("installed") is False:
         raise SystemExit("repository Source is not installed; update dsh-superagent first")
-    source_fields = source_entry.get("fields", [])
-    field_keys = {item if isinstance(item, str) else item.get("key") for item in source_fields}
-    if provider == "gitea" and not {"provider", "baseUrl", "token"}.issubset(field_keys):
-        raise SystemExit("installed dsh-superagent does not support Gitea; update it before creating this profile")
-    if provider == "gitea" and "/" in forge_base.removeprefix("https://").removeprefix("http://"):
+    if provider == "gitea":
+        field_keys = {item.get("key") for item in source_entry.get("fields", []) if isinstance(item, dict)}
+        if not {"provider", "baseUrl", "token"}.issubset(field_keys):
+            raise SystemExit("installed dsh-superagent does not support Gitea; update it before creating this profile")
         path = forge_base.split("://", 1)[-1].partition("/")[2]
         if path:
             raise SystemExit("this dsh-superagent revision cannot use Gitea sites deployed under a URL path")
@@ -161,11 +189,10 @@ def main() -> None:
         "repository": repo, "cli": GH_WRAPPER,
         "provider": provider,
         "baseUrl": forge_base,
+        "baseBranch": base_branch,
         "pollSeconds": 60, "failuresBeforeError": 3,
         "observeIssues": False, "observePulls": False, "observeComments": False, "observeCi": False,
     }
-    if "baseBranch" in field_keys:
-        source_config["baseBranch"] = base_branch
     if provider == "gitea" and token:
         source_config["token"] = token
         source_config["cli"] = ""
@@ -180,9 +207,10 @@ def main() -> None:
                f'"${{DSH_SUPERAGENT_GITHUB_PR_HEAD:-{branch}}}:refs/dsh-superagent/$DSH_SUPERAGENT_TICKET" && '
                f'git -C {clone_arg} worktree add -b "agent/$DSH_SUPERAGENT_NAME" "$DSH_SUPERAGENT_DIR" '
                f'"refs/dsh-superagent/$DSH_SUPERAGENT_TICKET"')
-    if profile:
-        prepare += f' && {helper} --profile {shlex.quote(profile)} --dir "$DSH_SUPERAGENT_DIR"'
-    save("executor", {"model": None, "maxWorkers": 3, "directory": "", "prepare": prepare, "blockedCommands": []})
+    prepare += f' && {helper} --profile {shlex.quote(profile)} --dir "$DSH_SUPERAGENT_DIR"'
+    save("executor", initial_executor_settings(
+        executor, prepare, os.environ.get("PROFILE_SKILL_DIRECTORY", ""), os.environ.get("PROFILE_MCP_LAYOUT", ""),
+    ))
     wait_setup()
     print(f"  ready: allowlist=[{allowed}], base branch={branch}, clone={clone}")
 

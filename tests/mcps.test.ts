@@ -1,13 +1,11 @@
 import { describe, expect, it } from 'vitest'
+import { normalizeMcpDefinition, parseImportedMcps } from '../src/server/services/mcps/definitions.js'
+import { buildMcpProbeSpec, redactProbeResultSecrets } from '../src/server/services/mcps/probe.js'
 import {
   applyManagedMcpOverlay,
-  buildMcpProbeSpec,
-  normalizeMcpDefinition,
-  parseImportedMcps,
-  redactProbeResultSecrets,
   renderExecutorMcpJson,
   renderMcpOverlayBlock,
-} from '../src/server/services/mcps.js'
+} from '../src/server/services/mcps/render.js'
 import {
   mergeGroupedEnv,
   mergeGroupedEnvRefs,
@@ -16,8 +14,8 @@ import {
   redactSharedEnv,
   resolveEffectiveGroupValues,
   sharedEnvToValueMap,
-} from '../src/server/services/profile-env.js'
-import { validateSkillMetaJson } from '../src/server/services/skills.js'
+} from '../src/server/services/profile-env/values.js'
+import { validateSkillMetaJson } from '../src/server/services/skills/catalog.js'
 
 describe('MCP configuration & rendering', () => {
   it('parses Claude/Cursor mcpServers JSON with stdio and streamable-http transports', () => {

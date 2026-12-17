@@ -1,4 +1,16 @@
-import type { RouteState } from '../components/Sidebar'
+export type RouteState = { kind: 'g'; page: string } | { kind: 'p'; name: string; page: string }
+
+export const executionTabs = [
+  { page: 'agents', label: '本机智能体' },
+  { page: 'execution-hub', label: '远程执行器' },
+  { page: 'superagent-clients', label: 'SuperAgent 接入' },
+] as const
+
+export type ExecutionPage = (typeof executionTabs)[number]['page']
+
+export function isExecutionPage(page: string): page is ExecutionPage {
+  return executionTabs.some((tab) => tab.page === page)
+}
 
 export const globalPageTitles: Record<string, string> = {
   overview: '总览',
@@ -10,8 +22,7 @@ export const globalPageTitles: Record<string, string> = {
   doctor: '环境与更新',
   bootstrap: '环境与更新',
   updates: '环境与更新',
-  agents: '环境与更新',
-  'execution-hub': '执行器',
+  ...Object.fromEntries(executionTabs.map(({ page }) => [page, '执行器'])),
   'server-settings': '服务器配置',
   identity: '身份与渠道',
   faq: '帮助中心',

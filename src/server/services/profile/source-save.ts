@@ -23,7 +23,7 @@ export async function saveProfileSource(
   input: Record<string, unknown>,
 ): Promise<ProfileSourceSaveResponse> {
   const id = String(input.id ?? '')
-  const toggle = typeof input.enabledRow === 'boolean' ? input.enabledRow : input[`${id}Row`]
+  const toggle = input.enabledRow
   if (!id || toggle !== false) validateSourcePayload(name, input)
 
   const { port } = readOverlay(name)

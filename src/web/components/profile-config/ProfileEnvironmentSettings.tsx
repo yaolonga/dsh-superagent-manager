@@ -91,7 +91,6 @@ export function ProfileEnvironmentSettings({
   const [applyMcps, setApplyMcps] = useState(true)
   const templateId = templateSelection ?? skills.value.templateId ?? ''
   const executorPending = skills.loaded && skills.value.executorType !== skills.saved?.executorType
-  const persistedExecutor = skills.saved?.executorType ?? mcps.value.executorType
   const sharedReady = stores.shared.canSave && !shared.dirty
   const canSaveSkills = stores.skills.canSave && sharedReady
   const canSaveMcps = stores.mcps.canSave && sharedReady && !executorPending
@@ -210,7 +209,6 @@ export function ProfileEnvironmentSettings({
     void run('template', '应用模板', async () => {
       const result = await client.applyProfileTemplate(profileName, {
         templateId,
-        executorType: persistedExecutor,
         applySkills,
         applyMcps,
       })
@@ -378,11 +376,10 @@ export function ProfileEnvironmentSettings({
                 clearSecrets: toggleSecret(value.clearSecrets, id, key, clear),
               }))
             }
-            executorType={persistedExecutor}
           />
           {shared.dirty ? <p className="hint">共享变量有未保存修改，请先保存共享变量。</p> : null}
           {executorPending ? (
-            <p className="hint">执行器有未保存修改，请先保存技能与执行器配置，再保存 MCP。</p>
+            <p className="hint">挂载方式有未保存修改，请先保存技能配置，再保存 MCP。</p>
           ) : null}
           <button type="button" className="primary" disabled={!canSaveMcps} onClick={saveMcps}>
             {busy === 'mcps' ? '保存中…' : '保存 MCP 配置'}

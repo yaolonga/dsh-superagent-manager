@@ -21,12 +21,9 @@ import {
   rtWriteText,
   toHostPath,
 } from '../../infra/runtime.js'
-import {
-  ENV_KEY_RE,
-  parseEnvFieldType,
-  validateAndNormalizeEnvValue,
-  writeProfileRuntimeEnv,
-} from '../profile-env.js'
+import { requireProfileExecutor } from '../local-agents/index.js'
+import { writeProfileRuntimeEnv } from '../profile-env/runtime.js'
+import { ENV_KEY_RE, parseEnvFieldType, validateAndNormalizeEnvValue } from '../profile-env/values.js'
 
 const SKILL_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/
 const TEXT_EXTENSIONS = new Set([
@@ -61,7 +58,7 @@ export function assertValidSkillId(raw: string): string {
 }
 
 export function executorSkillSubdir(executorType?: ExecutorKind | null): string {
-  return executorType === 'claude-code' ? '.claude/skills' : '.agents/skills'
+  return requireProfileExecutor(executorType ?? 'dsh').skillDirectory
 }
 
 function unquoteYaml(raw: string): string {

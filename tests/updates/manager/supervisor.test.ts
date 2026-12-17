@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { readManagerContext } from '../../../src/server/services/updates/manager/context.js'
 import {
   createManagerStore,
@@ -94,6 +94,10 @@ function launch(context: ReturnType<typeof readManagerContext>) {
   return { controller, promise }
 }
 
+beforeEach(() => {
+  vi.stubEnv('PM_TOKEN', 'fixture-only-token')
+})
+
 afterEach(async () => {
   for (const instance of running.splice(0)) {
     instance.controller.abort()
@@ -107,7 +111,6 @@ afterEach(async () => {
 describe('原生子进程中的 Manager Release 切换', () => {
   it('新版本 ready 后才提交 active，保留启动环境并停止旧进程', async () => {
     const f = fixture()
-    vi.stubEnv('PM_TOKEN', 'fixture-only-token')
     vi.stubEnv('DSH_SAM_WSL_USER', 'fixture-user')
     const instance = launch(f.context)
     await until(() => existsSync(join(f.launcher, 'started')))
@@ -155,7 +158,7 @@ describe('原生子进程中的 Manager Release 切换', () => {
     const f = fixture()
     const old = join(f.context.storeDir, 'releases', randomUUID(), 'package')
     packageFixture(old, '0.3.1')
-    f.store.writeActive({ packageRoot: old, version: '0.3.1', previousRoot: f.launcher })
+    f.store.writeActive({ packageRoot: old, version: '0.3.1', launcherVersion: '0.3.0', previousRoot: f.launcher })
     f.store.writeJob({ ...f.job, phase: 'restarting', from: '0.3.1', ownerPid: 999_999_999 })
     launch(f.context)
     await until(() => f.store.readJob()?.phase === 'rolled-back')
@@ -166,7 +169,7 @@ describe('原生子进程中的 Manager Release 切换', () => {
 
   it('已提交目标active但结算前进程退出，下次确认实际目标就绪后完成记录', async () => {
     const f = fixture()
-    f.store.writeActive({ packageRoot: f.candidate, version: '0.4.0', previousRoot: f.launcher })
+    f.store.writeActive({ packageRoot: f.candidate, version: '0.4.0', launcherVersion: '0.3.0', previousRoot: f.launcher })
     f.store.writeJob({ ...f.job, phase: 'restarting', ownerPid: 999_999_999 })
     launch(f.context)
     await until(() => f.store.readJob()?.phase === 'done')
@@ -175,7 +178,7 @@ describe('原生子进程中的 Manager Release 切换', () => {
 
   it('正式升级命令预选的ready版本启动成功后结算done，避免永久阻止后续配置操作', async () => {
     const f = fixture()
-    f.store.writeActive({ packageRoot: f.candidate, version: '0.4.0', previousRoot: f.launcher })
+    f.store.writeActive({ packageRoot: f.candidate, version: '0.4.0', launcherVersion: '0.3.0', previousRoot: f.launcher })
     f.store.writeJob({ ...f.job, phase: 'ready', ownerPid: 999_999_999 })
     launch(f.context)
     await until(() => f.store.readJob()?.phase === 'done')
@@ -183,30 +186,48 @@ describe('原生子进程中的 Manager Release 切换', () => {
     expect(f.store.readActive()?.packageRoot).toBe(f.candidate)
   })
 
-  it.each(['tagged', 'legacy'])(
-    '通过npm升级入口后忽略%s旧active，并取消对应ready任务',
-    async (recordKind) => {
-      const f = fixture()
-      f.store.writeActive({
-        packageRoot: f.candidate,
-        version: '0.4.0',
-        previousRoot: f.launcher,
-        ...(recordKind === 'tagged' ? { launcherVersion: '0.3.0' } : {}),
-      })
-      f.store.writeJob(f.job)
-      packageFixture(f.launcher, '0.5.0')
-      const context = readManagerContext({ ...f.context, launcherVersion: '0.5.0' })
-      launch(context)
-      await until(() => existsSync(join(f.launcher, 'started')))
-      expect(f.store.readActive()).toBeNull()
-      expect(f.store.readJob()).toMatchObject({
-        phase: 'failed',
-        error: expect.stringContaining('入口版本已更新'),
-      })
-      expect(existsSync(join(f.candidate, 'started'))).toBe(false)
-      await until(() => !existsSync(join(f.context.storeDir, 'install.lock')))
-    },
-  )
+  it('通过npm升级入口后忽略旧active，并取消对应ready任务', async () => {
+    const f = fixture()
+    f.store.writeActive({ packageRoot: f.candidate, version: '0.4.0', launcherVersion: '0.3.0', previousRoot: f.launcher })
+    f.store.writeJob(f.job)
+    packageFixture(f.launcher, '0.5.0')
+    const context = readManagerContext({ ...f.context, launcherVersion: '0.5.0' })
+    launch(context)
+    await until(() => existsSync(join(f.launcher, 'started')))
+    expect(f.store.readActive()).toBeNull()
+    expect(f.store.readJob()).toMatchObject({
+      phase: 'failed',
+      error: expect.stringContaining('入口版本已更新'),
+    })
+    expect(existsSync(join(f.candidate, 'started'))).toBe(false)
+    await until(() => !existsSync(join(f.context.storeDir, 'install.lock')))
+  })
+
+  it.each([true, false])('缺少入口版本时保留原记录，跳过更高版本且不阻塞后续更新，存在待应用任务 %s', async ready => {
+    const f = fixture()
+    const path = join(f.context.storeDir, 'active.json')
+    const record = JSON.stringify({ packageRoot: f.candidate, version: '0.4.0', previousRoot: f.launcher })
+    writeFileSync(path, record)
+    if (ready) f.store.writeJob(f.job)
+    launch(f.context)
+    await until(() => existsSync(join(f.launcher, 'started')))
+    expect(readFileSync(path, 'utf8')).toBe(record)
+    expect(existsSync(join(f.candidate, 'started'))).toBe(false)
+    expect(f.store.readJob()?.phase).toBe(ready ? 'failed' : undefined)
+    await until(() => !existsSync(join(f.context.storeDir, 'install.lock')))
+  })
+
+  it('预选版本启动失败时回滚到已安装版本，并保留启动入口版本', async () => {
+    const f = fixture()
+    const previousRoot = join(f.context.storeDir, 'releases', randomUUID(), 'package')
+    packageFixture(previousRoot, '0.3.1')
+    f.store.writeActive({ packageRoot: f.candidate, version: '0.4.0', launcherVersion: '0.3.0', previousRoot })
+    f.store.writeJob(f.job)
+    writeFileSync(join(f.candidate, 'fail'), '')
+    launch(f.context)
+    await until(() => f.store.readJob()?.phase === 'rolled-back')
+    expect(f.store.readActive()).toMatchObject({ packageRoot: previousRoot, version: '0.3.1', launcherVersion: '0.3.0' })
+  })
 
   it('无active且入口已升级时取消旧ready，阻止旧版本锁住配置并降级重启', async () => {
     const f = fixture()

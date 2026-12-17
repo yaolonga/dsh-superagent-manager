@@ -1,14 +1,16 @@
 import { createServer } from 'node:http'
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { WebSocket } from 'ws'
+import type { ExecutionHubProvider } from '../src/shared/types.js'
 
 const dir = mkdtempSync(join(tmpdir(), 'dsh-execution-hub-'))
-vi.stubEnv('DSH_SAM_HUB_STATE_FILE', join(dir, 'hub.json'))
+const stateFile = join(dir, 'hub.json')
+vi.stubEnv('DSH_SAM_HUB_STATE_FILE', stateFile)
 const { createHubClient, authenticateHubToken } = await import('../src/server/services/execution-hub/store.js')
-const { ExecutionHub } = await import('../src/server/services/execution-hub/hub.js')
+const { ExecutionHub, routeExecutionHub } = await import('../src/server/services/execution-hub/hub.js')
 const { listHubConnectionAddresses } = await import('../src/server/services/execution-hub/connection-addresses.js')
 const connect = (url: string, token: string) => new Promise<WebSocket>((resolve, reject) => {
   const ws = new WebSocket(url, ['dsh-agent-v1', `bearer.${token}`])
@@ -17,9 +19,32 @@ const connect = (url: string, token: string) => new Promise<WebSocket>((resolve,
 const receive = (ws: WebSocket) => new Promise<{ data: Buffer; binary: boolean }>(resolve =>
   ws.once('message', (data, binary) => resolve({ data: Buffer.from(data as Buffer), binary })))
 const identity = { nodeId: 'worker-a', nodeIncarnation: 'inc-1', controlPlaneIncarnation: 'control-1' }
+const nodeRegistration = {
+  version: 2, nodeId: identity.nodeId, nodeIncarnation: identity.nodeIncarnation,
+  hostname: 'build-host', platform: 'linux', arch: 'x64', agentHostVersion: '1.2.3', stateDir: '/var/lib/agent-host', providers: [],
+}
+const providerSnapshot: ExecutionHubProvider = {
+  providerId: 'codex', adapterVersion: '1.0.0', binaryPath: '/usr/bin/codex', source: 'system-path',
+  defaultModel: 'gpt-5-codex', models: [{ slug: 'gpt-5-codex', supportedReasoningLevels: ['medium', 'high'] }],
+  probe: {
+    runtimeId: 'codex-default', state: 'available', adapterVersion: '1.0.0', configDigest: 'remote-default',
+    authentication: 'known-valid', checkedAt: '2026-01-01T00:00:00.000Z',
+    capabilities: {
+      inputModes: ['next-turn'], inputEvidence: ['host-queued', 'process-started', 'turn-observed', 'consumed'],
+      resume: ['native-session', 'host-context'], reattach: false, cancellation: 'process-tree', toolBridges: ['mcp'],
+      images: ['local-file'], promptUpdate: 'next-turn', background: 'none', subagents: 'uncontrolled', usage: ['tokens'],
+    },
+  },
+}
 
 async function withTestHub(run: (hub: InstanceType<typeof ExecutionHub>, root: string) => Promise<void>) {
-  const server = createServer()
+  const server = createServer((request, response) => {
+    const url = new URL(request.url!, 'http://localhost')
+    routeExecutionHub(request, response, url, hub, {
+      readBody: async () => ({ type: 'executor', name: 'test' }),
+      json: (res, status, body) => res.writeHead(status).end(JSON.stringify(body)),
+    })
+  })
   const hub = new ExecutionHub(server)
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
   try {
@@ -34,6 +59,36 @@ async function withTestHub(run: (hub: InstanceType<typeof ExecutionHub>, root: s
 
 beforeEach(() => mkdirSync(dir, { recursive: true }))
 afterEach(() => rmSync(dir, { recursive: true, force: true }))
+
+it('损坏或不支持的状态文件不会被创建和撤销操作覆盖，恢复后可以重新连接', async () => {
+  const client = createHubClient({ name: 'worker', type: 'executor' })
+  const valid = readFileSync(stateFile, 'utf8')
+  await withTestHub(async (hub, root) => {
+    const api = new URL('/api/execution-hub', root.replace('ws:', 'http:')).href
+    for (const content of [
+      '{', JSON.stringify({ version: 0, clients: [] }), JSON.stringify({ version: 1, clients: {} }),
+      JSON.stringify({ version: 1, clients: [null] }), JSON.stringify({ version: 1, clients: [client, client] }),
+      JSON.stringify({ version: 1, clients: [{ ...client, token: 42 }] }),
+    ]) {
+      writeFileSync(stateFile, content)
+      for (const [suffix, method] of [['', 'GET'], ['/clients', 'POST'], [`/clients/${client.id}/revoke`, 'POST'], ['/nodes', 'GET']]) {
+        const result = await fetch(api + suffix, { method, headers: { authorization: `Bearer ${client.token}` } })
+        expect(result.status).toBe(503)
+        const message = await result.text()
+        expect(message).toContain('Hub 状态文件')
+        expect(message).not.toContain(client.token)
+      }
+      await expect(connect(`${root}/node`, client.token)).rejects.toThrow('503')
+      expect(readFileSync(stateFile, 'utf8')).toBe(content)
+    }
+    writeFileSync(stateFile, valid)
+    const socket = await connect(`${root}/node`, client.token)
+    const ack = receive(socket)
+    socket.send(JSON.stringify({ jsonrpc: '2.0', id: 'register', method: 'hub.register', params: nodeRegistration }))
+    await ack
+    expect(hub.listNodes()).toMatchObject([{ executorClientId: client.id }])
+  })
+})
 
 it('creates named role-scoped clients with reusable tokens and revocation', () => {
   const executor = createHubClient({ name: 'worker-a', type: 'executor', token: 'executor-test-token-0001' })
@@ -73,28 +128,35 @@ it('lists normal interface addresses for wildcard listeners and excludes unusabl
   ])
 })
 
-it('区分节点未上报、无效任务列表和明确上报的任务数量', async () => {
+it('只公开注册快照中的约定字段，拒绝旧格式和无效的智能体数据且保留原连接', async () => {
   await withTestHub(async (hub, root) => {
     const executor = createHubClient({ name: 'worker', type: 'executor' })
-    const cases = [
-      { activeAttempts: undefined, count: undefined },
-      { activeAttempts: null, count: undefined },
-      { activeAttempts: 'invalid', count: undefined },
-      { activeAttempts: { length: 0 }, count: undefined },
-      { activeAttempts: [], count: 0 },
-      { activeAttempts: [{ attemptId: 'one' }, { attemptId: 'two' }], count: 2 },
-    ]
-    for (const [index, { activeAttempts, count }] of cases.entries()) {
-      const nodeId = `worker-${index}`
+    const controller = createHubClient({ name: 'controller', type: 'superagent' })
+    const request = (params: object) => JSON.stringify({ jsonrpc: '2.0', id: 'register', method: 'hub.register', params })
+    const online = await connect(`${root}/node`, executor.token)
+    const ack = receive(online)
+    const configuration = { model: true, sandbox: ['cli-default', 'enabled', 'disabled'],
+      approvalMode: ['cli-default', 'default', 'auto_edit', 'yolo', 'plan'] }
+    const plugin = { ...providerSnapshot, providerId: 'new-cli', configuration: { ...configuration, internal: 'private' }, internal: 'private' }
+    online.send(request({ ...nodeRegistration, activeAttempts: [{ attemptId: 'private' }], providers: [plugin] }))
+    await ack
+    const snapshot = hub.discoverNodes(controller.token)[0].node
+    expect(snapshot.providers).toEqual([{ ...providerSnapshot, providerId: 'new-cli', configuration }])
+    expect(snapshot).not.toHaveProperty('activeAttemptCount')
+    expect(snapshot).not.toHaveProperty('activeAttempts')
+    for (const providers of [
+      undefined, 'codex', ['codex'], [{ name: 'codex' }], [providerSnapshot, providerSnapshot],
+      [{ ...providerSnapshot, models: [{ slug: {} }] }],
+      [{ ...providerSnapshot, configuration: { model: true, sandbox: 'all', approvalMode: [] } }],
+      [{ ...providerSnapshot, probe: { ...providerSnapshot.probe, capabilities: {} } }],
+    ]) {
       const socket = await connect(`${root}/node`, executor.token)
-      const registration = receive(socket)
-      socket.send(JSON.stringify({ jsonrpc: '2.0', id: 'register', method: 'hub.register',
-        params: { version: 2, nodeId, nodeIncarnation: 'inc-1', activeAttempts } }))
-      await registration
-      const snapshot = hub.listNodes().find(item => item.nodeId === nodeId)?.node
-      expect(snapshot).toBeTruthy()
-      expect(snapshot?.activeAttemptCount).toBe(count)
+      const closed = new Promise<number>(resolve => socket.once('close', resolve))
+      socket.send(request({ ...nodeRegistration, providers }))
+      expect(await closed).toBe(4002)
     }
+    expect(hub.listNodes()).toMatchObject([{ nodeConnected: true, node: snapshot }])
+    expect(online.readyState).toBe(WebSocket.OPEN)
   })
 })
 
@@ -105,8 +167,7 @@ it('撤销执行器立即关闭该凭据下所有待注册连接，迟到的注�
     const pending = await connect(`${root}/node`, executor.token)
     const late = await connect(`${root}/node`, executor.token)
     const unaffected = await connect(`${root}/node`, other.token)
-    const register = JSON.stringify({ jsonrpc: '2.0', id: 'register', method: 'hub.register',
-      params: { version: 2, nodeId: 'worker-a', nodeIncarnation: 'inc-1' } })
+    const register = JSON.stringify({ jsonrpc: '2.0', id: 'register', method: 'hub.register', params: nodeRegistration })
     const acknowledgement = vi.fn()
     late.on('message', acknowledgement)
     expect(hub.revokeClient(executor.id)).toBe(true)
@@ -130,8 +191,7 @@ it('hub.bound 身份缺失或与本次注册不符时关闭该通道，保留节
     const owner = createHubClient({ name: 'controller', type: 'superagent' })
     const node = await connect(`${root}/node`, executor.token)
     const registration = receive(node)
-    node.send(JSON.stringify({ jsonrpc: '2.0', id: 'register', method: 'hub.register',
-      params: { version: 2, nodeId: identity.nodeId, nodeIncarnation: identity.nodeIncarnation } }))
+    node.send(JSON.stringify({ jsonrpc: '2.0', id: 'register', method: 'hub.register', params: nodeRegistration }))
     await registration
     const attach = async () => {
       const controller = await connect(`${root}/controller?nodeId=worker-a`, owner.token)
@@ -177,9 +237,8 @@ it('registers executor nodes and routes JSON-RPC and binary traffic through per-
   if (!address || typeof address === 'string') throw new Error('No test server address')
   const root = `ws://127.0.0.1:${address.port}`
   const node = await connect(`${root}/ws/execution-hub/node`, executor.token)
-  const providerSnapshot = { providerId: 'codex', adapterVersion: '1.0.0', defaultModel: 'gpt-5-codex', models: [{ slug: 'gpt-5-codex' }], probe: { runtimeId: 'codex', state: 'available', authentication: 'known-valid', capabilities: { images: [], subagents: 'supported', cancellation: 'supported' }, checkedAt: '2026-01-01T00:00:00.000Z' } }
   const registration = receive(node)
-  node.send(JSON.stringify({ jsonrpc: '2.0', id: 'register', method: 'hub.register', params: { version: 2, nodeId: 'worker-a', nodeIncarnation: 'inc-1', hostname: 'build-host', platform: 'linux', arch: 'x64', agentHostVersion: '1.2.3', stateDir: '/var/lib/agent-host', providers: [providerSnapshot], activeAttempts: [] } }))
+  node.send(JSON.stringify({ jsonrpc: '2.0', id: 'register', method: 'hub.register', params: { ...nodeRegistration, providers: [providerSnapshot] } }))
   expect(JSON.parse((await registration).data.toString())).toMatchObject({ id: 'register', result: { version: 2 } })
   const pong = receive(node)
   node.send(JSON.stringify({ jsonrpc: '2.0', id: 'heartbeat', method: 'hub.ping' }))
@@ -207,7 +266,7 @@ it('registers executor nodes and routes JSON-RPC and binary traffic through per-
     channel.send(Buffer.from([0, 255, 5]), { binary: true })
     expect(await binary).toMatchObject({ binary: true, data: Buffer.from([0, 255, 5]) })
     expect(hub.discoverNodes(superagent.token)).toMatchObject([{ nodeId: 'worker-a', nodeConnected: true, controllerConnected: true, node: {
-      nodeIncarnation: 'inc-1', hostname: 'build-host', platform: 'linux', arch: 'x64', agentHostVersion: '1.2.3', stateDir: '/var/lib/agent-host', providers: [providerSnapshot], activeAttemptCount: 0,
+      nodeIncarnation: 'inc-1', hostname: 'build-host', platform: 'linux', arch: 'x64', agentHostVersion: '1.2.3', stateDir: '/var/lib/agent-host', providers: [providerSnapshot],
     } }])
     expect(() => hub.discoverNodes(executor.token)).toThrow('无效的 SuperAgent Hub 令牌')
     const second = receive(other.controller)

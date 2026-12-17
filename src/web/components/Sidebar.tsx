@@ -1,13 +1,11 @@
 import type {
-  CatalogResponse,
   DoctorResponse,
   IdentityResponse,
   OverviewResponse,
   ProfileSummary,
 } from '@shared/types'
+import { type RouteState, isExecutionPage } from '../app/navigation'
 import { Icon, type IconName } from './Icons'
-
-export type RouteState = { kind: 'g'; page: string } | { kind: 'p'; name: string; page: string }
 
 export type ThemeMode = 'light' | 'dark' | 'system'
 
@@ -17,7 +15,7 @@ export const profileLabel = (p?: Pick<ProfileSummary, 'name' | 'alias'> | null) 
 interface SidebarProps {
   route: RouteState
   overview: OverviewResponse | null
-  catalog: CatalogResponse | null
+  onDismiss?: () => void
   doctor: DoctorResponse | null
   identities: IdentityResponse | null
   expanded: Set<string>
@@ -33,7 +31,7 @@ interface SidebarProps {
 export function Sidebar({
   route,
   overview,
-  catalog,
+  onDismiss,
   doctor,
   identities,
   expanded,
@@ -46,14 +44,11 @@ export function Sidebar({
   onThemeChange,
 }: SidebarProps) {
   const profiles = overview?.profiles ?? []
-  const canonicalPage =
-    route.kind === 'p'
-      ? route.page === 'manage'
-        ? 'overview'
-        : route.page === 'config'
-          ? 'source'
-          : route.page
-      : ''
+  const canonicalPage = route.page === 'config' ? 'source' : route.page
+  const navigate = (hash: string) => {
+    onDismiss?.()
+    onNavigate(hash)
+  }
 
   const globalItems: { section: string; label: string; icon: IconName; hash: string; active: boolean; meta?: string }[] = [
     {
@@ -102,8 +97,8 @@ export function Sidebar({
       section: '工作区',
       label: '执行器',
       icon: 'server',
-      hash: '#/g/execution-hub',
-      active: route.kind === 'g' && route.page === 'execution-hub',
+      hash: '#/g/agents',
+      active: route.kind === 'g' && isExecutionPage(route.page),
     },
     {
       section: '系统',
@@ -132,7 +127,7 @@ export function Sidebar({
       hash: '#/g/doctor',
       active:
         route.kind === 'g' &&
-        (route.page === 'doctor' || route.page === 'bootstrap' || route.page === 'updates' || route.page === 'agents'),
+        (route.page === 'doctor' || route.page === 'bootstrap' || route.page === 'updates'),
       meta: doctor
         ? doctor.summary.fail
           ? `${doctor.summary.fail} 失败`
@@ -154,7 +149,7 @@ export function Sidebar({
     <aside className="side">
       <div className="brand">
         <span className="logo" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="22" height="22">
+          <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
             <path
               fill="currentColor"
               d="M2.1 7.3c0-.5.5-.8.9-.7 2 .4 3.7 1.2 5 2.6h8.4A6.3 6.3 0 0 1 22.7 15v.9c0 .4-.3.7-.7.7H8a5.9 5.9 0 0 1-5.9-5.9V7.3z"
@@ -180,18 +175,24 @@ export function Sidebar({
           title="GitHub 仓库：yaolonga/dsh-superagent-manager"
           aria-label="GitHub 仓库"
         >
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
+            <title>GitHub 仓库</title>
             <path d="M12 2C6.48 2 2 6.59 2 12.25c0 4.53 2.87 8.37 6.84 9.73.5.09.68-.22.68-.49 0-.24-.01-.89-.01-1.74-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.5-1.11-1.5-.91-.64.07-.63.07-.63 1 .07 1.53 1.06 1.53 1.06.89 1.57 2.34 1.12 2.91.85.09-.66.35-1.12.63-1.38-2.22-.26-4.56-1.14-4.56-5.07 0-1.12.39-2.03 1.03-2.75-.1-.26-.45-1.3.1-2.71 0 0 .84-.28 2.75 1.05A9.38 9.38 0 0 1 12 6.84c.85 0 1.71.12 2.51.35 1.91-1.33 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.63 1.03 2.75 0 3.94-2.34 4.81-4.57 5.06.36.32.68.94.68 1.9 0 1.37-.01 2.47-.01 2.81 0 .27.18.59.69.49A10.26 10.26 0 0 0 22 12.25C22 6.59 17.52 2 12 2Z" />
           </svg>
         </a>
+        {onDismiss && (
+          <button type="button" className="nav-icon-button" aria-label="关闭导航菜单" onClick={onDismiss}>
+            <Icon name="close" size={20} />
+          </button>
+        )}
       </div>
 
-      <button type="button" className="primary-action" onClick={() => onNavigate('#/g/new')}>
+      <button type="button" className="primary-action" onClick={() => navigate('#/g/new')}>
         <Icon name="plus" size={16} />
         新建实例
       </button>
 
-      <div className="nav">
+      <nav className="nav" aria-label="主导航">
         {(['工作区', '资源', '系统'] as const).map((section) => (
           <div className="nav-group" key={section}>
             <div className="section">
@@ -212,7 +213,8 @@ export function Sidebar({
                 key={item.hash}
                 type="button"
                 className={`item${item.active ? ' active' : ''}`}
-                onClick={() => onNavigate(item.hash)}
+                aria-current={item.active ? 'page' : undefined}
+                onClick={() => navigate(item.hash)}
               >
                 <Icon name={item.icon} />
                 <span className="label">{item.label}</span>
@@ -222,14 +224,14 @@ export function Sidebar({
           </div>
         ))}
 
-        <div className="section profile-section-heading">
-          <span>运行实例</span>
-          <span className="section-count">{profiles.length}</span>
-        </div>
-
-        {!profiles.length ? (
-          <div className="profile-empty">暂无实例</div>
-        ) : null}
+        {profiles.length ? (
+          <div className="section">
+            <span>运行实例</span>
+            <span>{profiles.length}</span>
+          </div>
+        ) : (
+          <div className="profile-empty">暂无运行实例</div>
+        )}
 
         {profiles.map((profile) => {
           const open = expanded.has(profile.name)
@@ -241,13 +243,14 @@ export function Sidebar({
               <button
                 type="button"
                 disabled={Boolean(busyText)}
+                aria-expanded={open}
                 className={`item${isCurrent ? ' active' : ''}${open ? ' open' : ''}${busyText ? ' is-busy' : ''}`}
                 title={busyText
                   ? `${profileLabel(profile)} (${profile.name}) · ${busyText}`
                   : `${profileLabel(profile)} (${profile.name}) · :${profile.port ?? '?'} · ${state}`}
                 onClick={() => {
                   onToggleExpand(profile.name)
-                  if (!open) onNavigate(`#/p/${profile.name}/overview`)
+                  if (!open && !onDismiss) onNavigate(`#/p/${profile.name}/overview`)
                 }}
               >
                 <Icon name="folder" />
@@ -275,7 +278,8 @@ export function Sidebar({
                     type="button"
                     disabled={Boolean(busyText)}
                     className={`item${isCurrent && canonicalPage === page ? ' active' : ''}`}
-                    onClick={() => onNavigate(`#/p/${profile.name}/${page}`)}
+                    aria-current={isCurrent && canonicalPage === page ? 'page' : undefined}
+                    onClick={() => navigate(`#/p/${profile.name}/${page}`)}
                   >
                     <Icon name={iconName} size={14} />
                     <span className="label">{label}</span>
@@ -285,7 +289,10 @@ export function Sidebar({
                   type="button"
                   disabled={Boolean(busyText)}
                   className="item danger"
-                  onClick={() => onRemoveProfile(profile.name)}
+                  onClick={() => {
+                    onDismiss?.()
+                    onRemoveProfile(profile.name)
+                  }}
                 >
                   <Icon name="trash" size={14} />
                   <span className="label">删除实例</span>
@@ -294,7 +301,7 @@ export function Sidebar({
             </div>
           )
         })}
-      </div>
+      </nav>
 
       <div className="side-foot">
         <div className="footrow">

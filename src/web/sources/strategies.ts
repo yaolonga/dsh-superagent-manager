@@ -1,5 +1,5 @@
 import { SOURCE_BY_ID, type SourceDescriptor, type SourceId } from '@shared/sources'
-import type { FeishuChat, FeishuChatsResponse, ProfileDetailResponse } from '@shared/types'
+import type { FeishuChat, FeishuChatsResponse, ProfileDetailResponse, ProfileSourceResponse, ProjectSourceMeta } from '@shared/types'
 import { client } from '../api/client'
 
 export interface ProfileSourceState {
@@ -14,19 +14,34 @@ export interface ProfileSourceState {
   chats: { chatId: string; name: string; listen: string }[]
 }
 
-function savedChats(config: any, legacy?: { chatId?: string; name?: string; listen?: string }) {
-  if (Array.isArray(config?.chats) && config.chats.length) {
-    return config.chats
-      .map((chat: any) => ({
-        chatId: String(chat?.chatId ?? '').trim(),
-        name: String(chat?.name ?? '').trim(),
-        listen: String(chat?.listen ?? 'mentions'),
-      }))
-      .filter((chat: { chatId: string }) => chat.chatId)
+function sourceState(
+  id: SourceId,
+  project: ProfileSourceResponse['project'],
+  detail: ProfileDetailResponse | null,
+  enabledOnProfile: boolean,
+): ProfileSourceState {
+  const meta = project[id]
+  const entry = detail?.settings?.sources?.find((source: { id: string }) => source.id === id)
+  const config: ProjectSourceMeta = entry?.value?.config ?? meta ?? {}
+  const chats = (config.chats ?? []).map(chat => ({
+    chatId: String(chat.chatId ?? '').trim(),
+    name: String(chat.name ?? '').trim(),
+    listen: chat.listen ?? 'mentions',
+  })).filter(chat => chat.chatId)
+  const active = chats[0]
+  return {
+    enabled: Boolean(meta) || enabledOnProfile,
+    identityRef: meta?.identityRef || 'default',
+    chatId: active?.chatId ?? '',
+    chatName: active?.name ?? '',
+    listen: active?.listen ?? 'mentions',
+    directMessages: config.directMessages ?? id === 'dingtalk',
+    allGroups: config.otherChats === 'mentions',
+    syncChat: id === 'feishu'
+      ? detail?.settings?.blocks?.policy?.value?.sources?.feishu?.syncChat ?? (detail?.settings ? '' : project.feishu?.syncChat ?? '')
+      : '',
+    chats,
   }
-  return legacy?.chatId
-    ? [{ chatId: legacy.chatId, name: legacy.name ?? '', listen: legacy.listen ?? 'mentions' }]
-    : []
 }
 
 function currentChats(state: ProfileSourceState) {
@@ -55,7 +70,7 @@ export interface ProfileSourceStrategy {
   supportsDirectMessages: boolean
   defaultState: (enabledOnProfile: boolean) => ProfileSourceState
   fromSourceData: (
-    proj: any,
+    proj: ProfileSourceResponse['project'],
     detail: ProfileDetailResponse | null,
     enabledOnProfile: boolean,
   ) => ProfileSourceState
@@ -66,7 +81,6 @@ export interface ProfileSourceStrategy {
   ) => {
     extraPayload?: Record<string, any>
     config: Record<string, any>
-    meta: Record<string, any>
   }
 }
 
@@ -92,27 +106,12 @@ const feishuStrategy: ProfileSourceStrategy = {
     syncChat: '',
     chats: [],
   }),
-  fromSourceData: (proj, detail, enabledOnProfile) => {
-    const fs = proj?.feishu ?? null
-    const fsEntry = (detail?.settings?.sources ?? []).find((s: any) => s.id === 'feishu')
-    const fsCfg = fsEntry?.value?.config
-    return {
-      enabled: Boolean(fs) || enabledOnProfile,
-      identityRef: fs?.identityRef || 'default',
-      chatId: fs?.chatId ?? fsCfg?.chats?.[0]?.chatId ?? '',
-      chatName: fs?.name ?? fsCfg?.chats?.[0]?.name ?? '',
-      listen: fs?.listen ?? fsCfg?.chats?.[0]?.listen ?? 'mentions',
-      directMessages: fs?.directMessages ?? fsCfg?.directMessages ?? false,
-      allGroups: (fs?.otherChats ?? fsCfg?.otherChats) === 'mentions',
-      syncChat: detail?.settings?.blocks?.policy?.value?.sources?.feishu?.syncChat ?? (detail?.settings ? '' : fs?.syncChat ?? ''),
-      chats: savedChats(fsCfg, fs ?? undefined),
-    }
-  },
+  fromSourceData: (project, detail, enabled) => sourceState('feishu', project, detail, enabled),
   validate: (state) => {
-    if (state.enabled && !state.directMessages && !state.chatId.trim() && !state.allGroups) {
+    if (state.enabled && !state.directMessages && !currentChats(state).length && !state.allGroups) {
       return '飞书来源至少要开启私聊、选一个群或勾选「接收所有群的 @」'
     }
-    if (state.enabled && state.chatId.trim() && !/^oc_[A-Za-z0-9]+$/.test(state.chatId.trim())) {
+    if (state.enabled && currentChats(state).some(chat => !/^oc_[A-Za-z0-9]+$/.test(chat.chatId))) {
       return '群 chat id 要以 oc_ 开头'
     }
     if (state.syncChat.trim() && !/^oc_[A-Za-z0-9]+$/.test(state.syncChat.trim())) {
@@ -128,16 +127,6 @@ const feishuStrategy: ProfileSourceStrategy = {
       chats: state.enabled ? currentChats(state) : [],
       directMessages: state.enabled && state.directMessages,
       otherChats: state.enabled && state.allGroups ? 'mentions' : 'none',
-    },
-    meta: {
-      identityRef: state.identityRef || 'default',
-      chatId: state.chatId.trim() || null,
-      name: state.chatName.trim(),
-      listen: state.listen,
-      syncChat: state.syncChat.trim() || null,
-      directMessages: state.directMessages,
-      otherChats: state.allGroups ? 'mentions' : 'none',
-      chats: currentChats(state),
     },
   }),
 }
@@ -169,33 +158,9 @@ const dingtalkStrategy: ProfileSourceStrategy = {
     syncChat: '',
     chats: [],
   }),
-  fromSourceData: (proj, detail, enabledOnProfile) => {
-    const dt = proj?.dingtalk ?? null
-    const dtEntry = (detail?.settings?.sources ?? []).find((s: any) => s.id === 'dingtalk')
-    const dtCfg = dtEntry?.value?.config
-    return {
-      enabled: Boolean(dt) || enabledOnProfile,
-      identityRef: dt?.identityRef || 'default',
-      chatId: dt?.chatId ?? dtCfg?.chats?.[0]?.chatId ?? '',
-      chatName: dt?.name ?? dtCfg?.chats?.[0]?.name ?? '',
-      listen: dt?.listen ?? dtCfg?.chats?.[0]?.listen ?? 'mentions',
-      directMessages: dt?.directMessages ?? dtCfg?.directMessages ?? true,
-      allGroups: (dt?.otherChats ?? dtCfg?.otherChats) === 'mentions',
-      syncChat: '',
-      chats: savedChats(
-        dtCfg,
-        dt
-          ? {
-              chatId: dt.chatId ?? undefined,
-              name: dt.name,
-              listen: dt.listen,
-            }
-          : undefined,
-      ),
-    }
-  },
+  fromSourceData: (project, detail, enabled) => sourceState('dingtalk', project, detail, enabled),
   validate: (state) => {
-    if (state.enabled && !state.directMessages && !state.chatId.trim() && !state.allGroups) {
+    if (state.enabled && !state.directMessages && !currentChats(state).length && !state.allGroups) {
       return '钉钉来源至少要开启私聊、指定群或所有群的 @ 中的一项'
     }
     return null
@@ -206,15 +171,6 @@ const dingtalkStrategy: ProfileSourceStrategy = {
       chats: state.enabled ? currentChats(state) : [],
       directMessages: state.enabled && state.directMessages,
       otherChats: state.enabled && state.allGroups ? 'mentions' : 'none',
-    },
-    meta: {
-      identityRef: state.identityRef || 'default',
-      chatId: state.chatId.trim() || null,
-      name: state.chatName.trim(),
-      listen: state.listen,
-      directMessages: state.directMessages,
-      otherChats: state.allGroups ? 'mentions' : 'none',
-      chats: currentChats(state),
     },
   }),
 }

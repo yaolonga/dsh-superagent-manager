@@ -55,6 +55,7 @@ import {
   toHostPath,
 } from '../infra/runtime.js'
 import { extractArchive } from './archive.js'
+import { bootstrapNodeStatus } from './bootstrap.js'
 import {
   clearProfileModel,
   downloadPlugins,
@@ -69,14 +70,9 @@ import {
   resolveGithubCli,
   resolveRepositoryIdentity,
 } from './identity.js'
-import { listMcps, syncProfileMcpsAndEnv } from './mcps.js'
-import { resolveProfileAgentRuntimeEnv } from './local-agents/index.js'
-import {
-  mergeSharedEnv,
-  redactSharedEnv,
-  validateAndNormalizeEnvValue,
-  writeProfileRuntimeEnv,
-} from './profile-env.js'
+import { syncProfileMcpsAndEnv } from './mcps/bindings.js'
+import { listMcps } from './mcps/definitions.js'
+import { getAgentRuntimeRegistry, requireProfileExecutor, resolveProfileAgentRuntimeEnv } from './local-agents/index.js'
 import { detectRepositoryCapabilities } from './repositories/capabilities.js'
 import {
   type RepositoryMigrationInput,
@@ -86,18 +82,22 @@ import {
 import { repositoryKey } from './repositories/normalize.js'
 import { readRepositoryRef, redactRepositorySecrets } from './repositories/profile.js'
 import { normalizeRepositoryRef, requireRepositoryStrategy } from './repositories/registry.js'
-import { ensureProfileServiceLoadsSkillsEnv, listSkills, syncProfileSkillsAndEnv } from './skills.js'
+import { ensureProfileServiceLoadsSkillsEnv } from './profile-env/runtime.js'
+import { syncProfileSkillsAndEnv } from './skills/bindings.js'
+import { listSkills } from './skills/catalog.js'
 import { ALL_SOURCE_STRATEGIES, getSourceStrategy } from './sources/registry.js'
 import { assertSafeClonePath, getTemplate } from './templates.js'
-import { applyWorkflowTemplateTransactional, syncExecutorPrepareRuntime } from './workflow-apply.js'
+import { syncExecutorPrepareRuntime } from './workflow-apply.js'
 import { withProfileWorkflowMutation } from './release/service.js'
 import {
-  isProfileCreationPending, profileLifecycleController, recoverRuntimeProfiles, rememberCreatedProfile,
+  isProfileCreationPending, profileLifecycleController, profileWatchdogView, rememberCreatedProfile, superviseRuntimeProfiles,
   withProfileCreation,
 } from './profile/lifecycle/runtime.js'
 import type { ProfileServiceOptions } from './profile/lifecycle/controller.js'
+import { stopProfileService } from './profile/lifecycle/control.js'
 import type { ProfileServiceResult } from './profile/lifecycle/types.js'
 import { ensureProfileId } from './profile/machine-overlay.js'
+import { initializeProfileAgentDefaults } from './profile/agent-defaults.js'
 import { editSourcePolicy, normalizeSyncChat, putSetting, saveFeishuSettings } from './profile/source-settings.js'
 
 export function readModels(): SharedModelsInfo {
@@ -135,9 +135,9 @@ export async function detail(name: string, _panelHost = '127.0.0.1'): Promise<Pr
     dingtalk: overlay.dingtalk === true,
     panelUrl: client ? `/panel/${encodeURIComponent(name)}/?token=${client.token}` : null,
     directPanelUrl: client && overlay.port ? `http://127.0.0.1:${overlay.port}/?token=${client.token}` : null,
-    repo: project.repo ?? null,
+    repo: repository?.repo ?? null,
     repository,
-    branch: project.branch ?? null,
+    branch: repository?.branch ?? null,
     allow: project.allow ?? null,
     clone: project.clone ?? null,
     model: project.model ?? null,
@@ -227,7 +227,7 @@ export async function platformInfo(): Promise<PlatformInfoResponse> {
   const inWsl = USES_WSL
   const distro = IS_WIN_HOST ? WSL_INFO.distro : (process.env.WSL_DISTRO_NAME ?? null)
   const wslReady = IS_WIN_HOST ? WSL_INFO.available : inWsl
-  const nodeVersion = process.version
+  const nodeRuntime = await bootstrapNodeStatus()
   const checks: { id: string; label: string; value: string; ok: boolean }[] = [
     {
       id: 'platform',
@@ -249,10 +249,13 @@ export async function platformInfo(): Promise<PlatformInfoResponse> {
     })
   }
   checks.push({ id: 'zip', label: '压缩包解压', value: '内置（纯 Node，支持 zip / tar.gz）', ok: true })
-  checks.push({ id: 'node', label: 'Node', value: nodeVersion, ok: true })
+  checks.push({
+    id: 'node', label: '内置 Node', value: nodeRuntime.version ?? (nodeRuntime.installed ? '无法运行' : '未安装'),
+    ok: Boolean(nodeRuntime.version),
+  })
 
   const binaries = [
-    { bin: 'node', ok: rtExists(posix.join(PATHS.node, 'bin', 'node')) },
+    { bin: 'node', ok: Boolean(nodeRuntime.version) },
     { bin: 'dsh', ok: rtExists(posix.join(PATHS.dsh, 'bin', 'dsh')) },
     {
       bin: 'pnpm',
@@ -278,7 +281,7 @@ export async function platformInfo(): Promise<PlatformInfoResponse> {
     {
       id: 'node',
       title: '运行时（node / pnpm / dsh / gh）',
-      done: rtExists(posix.join(PATHS.dsh, 'bin', 'dsh')),
+      done: binaries.every((item) => item.bin === 'lark-cli' || item.ok),
       hint: '运行 bash scripts/init.sh 安装到 toolchain/，不污染系统',
     },
     {
@@ -294,6 +297,7 @@ export async function platformInfo(): Promise<PlatformInfoResponse> {
     distro,
     platform: process.platform,
     runtime: RUNTIME,
+    nodeRuntime,
     steps,
     binaries,
     checks,
@@ -450,7 +454,7 @@ export function assertNoSourceScopeConflict(
   }
 }
 
-export function validateSourcePayload(name: string, payload: any): void {
+export function validateSourcePayload(name: string, payload: any, creating = false): void {
   const id = String(payload?.id ?? '')
   if (!id) throw new Error('缺少来源 id')
   if (payload?.value?.enabled === false) return
@@ -458,6 +462,7 @@ export function validateSourcePayload(name: string, payload: any): void {
   const strategy = getSourceStrategy(id)
   if (strategy && payload?.value?.config) {
     const draft = JSON.parse(JSON.stringify(payload.value.config))
+    if (!creating) draft.identityRef ??= readProject(name)[strategy.descriptor.id]?.identityRef
     const scope = strategy.extractConfigScope(draft)
     strategy.prepareConfig(draft, { runtime: RUNTIME })
     assertNoSourceScopeConflict(name, id, scope)
@@ -465,28 +470,23 @@ export function validateSourcePayload(name: string, payload: any): void {
 }
 
 export async function profileSource(name: string, port: number | undefined, payload?: any, creating = false) {
-  const client = port ? await management(port) : undefined
-  if (!client) throw new Error('这个 profile 的管理 API 不可用，先启动服务')
   const project = readProject(name)
 
   if (!payload) {
-    const view = await client.get('settings').catch(() => undefined)
+    const view = port ? await management(port).then(client => client?.get('settings')).catch(() => undefined) : undefined
     const sources = (view?.sources ?? []).map((source: any) => ({
       id: source.id,
       enabled: source.enabled,
       revision: source.revision,
     }))
-    return { sources, project, reachable: Boolean(view), settings: redactRepositorySecrets(view) }
+    return { sources, project: { ...project, repository: readRepositoryRef(project) }, reachable: Boolean(view), settings: redactRepositorySecrets(view) }
   }
 
+  const client = port ? await management(port) : undefined
+  if (!client) throw new Error('这个 profile 的管理 API 不可用，先启动服务')
   const id = String(payload.id ?? '')
   if (!id) throw new Error('缺少来源 id')
   const strategy = getSourceStrategy(id)
-  if (strategy && payload.value?.enabled !== false && payload.value?.config) {
-    const scope = strategy.extractConfigScope(payload.value.config)
-    strategy.prepareConfig(payload.value.config, { runtime: RUNTIME })
-    assertNoSourceScopeConflict(name, id, scope)
-  }
   const view = await client.get('settings')
   const entry = (view.sources ?? []).find((source: any) => source.id === id)
   if (!entry) throw new Error(`这个 profile 里没有 ${id} 来源（插件未安装或已停用）`)
@@ -504,15 +504,24 @@ export async function profileSource(name: string, port: number | undefined, payl
       if (existingConfig[key] !== undefined) mergedConfig[key] = existingConfig[key]
     }
   }
+  if (strategy && incomingValue.enabled !== false) {
+    mergedConfig.identityRef ??= project[strategy.descriptor.id]?.identityRef
+  }
+  const scope = strategy?.extractConfigScope(mergedConfig)
+  if (strategy && scope && incomingValue.enabled !== false) {
+    strategy.prepareConfig(mergedConfig, { runtime: RUNTIME })
+    assertNoSourceScopeConflict(name, id, scope)
+  }
   const value = { ...existingValue, ...incomingValue, config: mergedConfig }
+  let nextRepository: ReturnType<typeof normalizeRepositoryRef> | undefined
   if (id === 'github') {
     const currentRepository = readRepositoryRef(project)
-    const nextRepository = normalizeRepositoryRef({
-      provider: value.config?.provider ?? 'github',
-      baseUrl: value.config?.baseUrl,
-      repo: value.config?.repository ?? project.repo ?? '',
-      branch: project.repository?.branch ?? project.branch,
-      identityRef: project.repository?.identityRef,
+    nextRepository = normalizeRepositoryRef({
+      provider: value.config.provider ?? currentRepository?.provider,
+      baseUrl: value.config.baseUrl ?? currentRepository?.baseUrl,
+      repo: value.config.repository ?? currentRepository?.repo ?? '',
+      branch: currentRepository?.branch ?? value.config.baseBranch,
+      identityRef: payload.meta?.repository?.identityRef ?? currentRepository?.identityRef,
     })
     if (
       currentRepository &&
@@ -533,10 +542,19 @@ export async function profileSource(name: string, port: number | undefined, payl
 
   const commitMetadata = () => {
     const next = { ...readProject(name) }
-    if (strategy && payload.meta) {
-      const meta = Object.hasOwn(payload.meta, id) ? payload.meta[id] : payload.meta
-      Object.assign(next, { [id]: meta })
-    } else if (payload.meta) Object.assign(next, payload.meta)
+    if (strategy && scope) {
+      const meta = {
+        identityRef: scope.identityRef,
+        chats: (mergedConfig.chats ?? []).map(({ chatId, name, listen }: { chatId: string; name?: string; listen?: string }) => ({ chatId, name, listen })),
+        directMessages: scope.directMessages,
+        otherChats: scope.broad ? 'mentions' : 'none',
+      }
+      if (id === 'feishu') next.feishu = { ...meta, syncChat: (payload.syncChat ?? view.blocks?.policy?.value?.sources?.feishu?.syncChat)?.trim() || null }
+      else if (id === 'dingtalk') next.dingtalk = meta
+    } else if (nextRepository) {
+      next.repository = { ...nextRepository, branch: next.repository?.branch ?? nextRepository.branch }
+      if (typeof payload.meta?.allow === 'string') next.allow = payload.meta.allow
+    }
     rtWriteText(posix.join(PROJECTS, name, 'project.json'), `${JSON.stringify(next, null, 2)}\n`)
   }
   if (id === 'feishu' && typeof payload.syncChat === 'string') {
@@ -695,11 +713,7 @@ export async function sourceConflicts(): Promise<ScopeConflict[]> {
     const project = readProject(name)
     const overlay = readOverlay(name)
     const repository = readRepositoryRef(project)
-    push(
-      'repo',
-      repository ? repositoryKey(repository.provider, repository.baseUrl, repository.repo) : project.repo,
-      name,
-    )
+    if (repository) push('repo', repositoryKey(repository.provider, repository.baseUrl, repository.repo), name)
     push('clone', project.clone, name)
     push('port', overlay.port, name)
     for (const strategy of ALL_SOURCE_STRATEGIES) {
@@ -779,6 +793,7 @@ export async function overview(_panelHost = '127.0.0.1'): Promise<OverviewRespon
     names.map(async (name) => {
       const overlay = readOverlay(name)
       const project = readProject(name)
+      const repository = readRepositoryRef(project)
       const pkg = readProfilePackage(name)
       const found = panelToken(overlay.port)
       const orphan = !rtExists(posix.join(PROJECTS, name, 'project.json'))
@@ -793,15 +808,16 @@ export async function overview(_panelHost = '127.0.0.1'): Promise<OverviewRespon
         feishu: overlay.feishu === true,
         dingtalk: overlay.dingtalk === true,
         enabledSources: overlay.sources,
-        repo: project.repo ?? null,
-        repository: readRepositoryRef(project),
-        branch: project.branch ?? null,
+        repo: repository?.repo ?? null,
+        repository,
+        branch: repository?.branch ?? null,
         allow: project.allow ?? null,
         baseClone: project.clone ?? null,
         model: project.model ?? null,
         providers: Array.isArray(project.providers) ? project.providers : null,
         plugins: Object.keys(pkg.dependencies).length,
         bundles: pkg.bundles.length,
+        ...(!orphan && overlay.port ? profileWatchdogView(name) : {}),
         health: orphan
           ? { state: 'orphan', detail: '缺少 project.json：像是删除只完成了一半，删掉它重新创建即可' }
           : await health(overlay.port, found),
@@ -829,6 +845,7 @@ interface InternalCreateJob {
   finishedAt?: string
   error: string | null
   result: unknown
+  warning?: string
 }
 
 const createJobs = new Map<string, InternalCreateJob>()
@@ -886,6 +903,7 @@ export function readCreateJob(id: string): CreateJobState {
     log: job.log.slice(-6000),
     error: job.error,
     result: job.result,
+    ...(job.warning ? { warning: job.warning } : {}),
     startedAt: job.startedAt,
     finishedAt: job.finishedAt ?? null,
   }
@@ -946,8 +964,9 @@ async function createProfileImpl(body: any, job?: InternalCreateJob) {
   const name = String(body.name ?? '').trim()
   const templateId = body.templateId ? String(body.templateId).trim() : null
   const selectedTemplate = templateId ? getTemplate(templateId) : null
-  const executorType: ExecutorKind =
-    body.executorType === 'claude-code' || body.executorType === 'codex' ? body.executorType : 'dsh'
+  const executor = requireProfileExecutor(body.executorType ?? 'dsh')
+  const executorType: ExecutorKind = executor.id
+  const agentConfigHomes = getAgentRuntimeRegistry().profileConfigHomes(body)
   const selectedSkills: string[] = Array.isArray(body.skills)
     ? body.skills.map(String)
     : selectedTemplate
@@ -983,12 +1002,10 @@ async function createProfileImpl(body: any, job?: InternalCreateJob) {
   const rawBranch = String(body.branch ?? '').trim() || selectedTemplate?.workflow.baseBranch || ''
   if (rawBranch && (!/^[A-Za-z0-9._/-]+$/.test(rawBranch) || rawBranch.includes('..'))) throw new Error('基准分支格式不合法')
   const repository = normalizeRepositoryRef({
-    provider: String(
-      body.repository?.provider ?? body.repositoryProvider ?? body.providerRepository ?? 'github',
-    ),
-    baseUrl: body.repository?.baseUrl ?? body.baseUrl,
+    provider: body.repository?.provider,
+    baseUrl: body.repository?.baseUrl,
     repo,
-    identityRef: body.repository?.identityRef ?? body.identityRef,
+    identityRef: body.repository?.identityRef,
     branch: rawBranch,
   })
   const repositoryIdentity = resolveRepositoryIdentity(
@@ -1037,7 +1054,7 @@ async function createProfileImpl(body: any, job?: InternalCreateJob) {
         plugins.push(neededSpec)
       }
     }
-    validateSourcePayload(name, initialSource)
+    validateSourcePayload(name, initialSource, true)
   }
   if (!/^[a-z][a-z0-9-]{0,127}$/.test(name))
     throw new Error('profile 名只能是「小写字母开头 + 小写字母/数字/横线」，最多 128 个字符')
@@ -1109,11 +1126,13 @@ async function createProfileImpl(body: any, job?: InternalCreateJob) {
     creationStarted = true
     const result = await runStreaming(
       posix.join(PATHS.bin, 'new-project'),
-      [name, String(port), repository.repo, branch],
+      [name, String(port), repository.repo, branch, executorType],
       15 * 60_000,
       {
         ...proxyEnv(),
         ...agentEnv,
+        PROFILE_SKILL_DIRECTORY: executor.skillDirectory,
+        PROFILE_MCP_LAYOUT: executor.mcp,
         MANAGER_CREATION_ID: creationId,
         PLUGINS: plugins.join(' '),
         CLONE_DIR: cloneDir,
@@ -1148,9 +1167,8 @@ async function createProfileImpl(body: any, job?: InternalCreateJob) {
       posix.join(PROJECTS, name, 'project.json'),
       JSON.stringify(
         {
+          ...agentConfigHomes,
           alias,
-          repo: repository.repo,
-          branch,
           repository,
           allow,
           clone: cloneDir,
@@ -1158,12 +1176,6 @@ async function createProfileImpl(body: any, job?: InternalCreateJob) {
           plugins,
           templateId,
           executorType,
-          ...(typeof body.codexHome === 'string' && body.codexHome.trim()
-            ? { codexHome: body.codexHome.trim() }
-            : {}),
-          ...(typeof body.claudeHome === 'string' && body.claudeHome.trim()
-            ? { claudeHome: body.claudeHome.trim() }
-            : {}),
           skills: selectedSkills,
           mcps: selectedMcps,
           model: provider && model ? { provider, model } : null,
@@ -1215,7 +1227,7 @@ async function createProfileImpl(body: any, job?: InternalCreateJob) {
     }
     const initialBaseBranch = branch === 'HEAD' ? '' : branch
     const applyExecutor = Boolean(selectedTemplate || selectedSkills.length || selectedMcps.length ||
-      executorType !== 'dsh' || body.reviewGate !== undefined)
+      body.reviewGate !== undefined)
     if (
       applyExecutor ||
       (Array.isArray(body.sharedEnv) && body.sharedEnv.length) ||
@@ -1229,7 +1241,6 @@ async function createProfileImpl(body: any, job?: InternalCreateJob) {
       if (applyExecutor) {
         await applyWorkflowTemplateToProfile(name, {
           templateId: selectedTemplate?.id ?? null,
-          executorType,
           baseBranch: initialBaseBranch,
           branchPrefix: selectedTemplate?.workflow.branchPrefix ?? 'agent',
           linkNodeModules: Boolean(selectedTemplate?.workflow.linkNodeModules),
@@ -1274,11 +1285,14 @@ async function createProfileImpl(body: any, job?: InternalCreateJob) {
       }
     }
     if (!ownsProject()) throw new Error('项目已更换，已停止登记自动恢复')
+    const warning = await initializeProfileAgentDefaults(name)
+    if (job && warning) job.warning = warning
+    if (!ownsProject()) throw new Error('项目已更换，已停止登记自动恢复')
     creationStarted = false
     rtRemoveFileSync(marker)
     await rememberCreatedProfile(name, profileLifecycle())
     reportStep(job, 'done', '完成')
-    return { name, plugins, model: provider && model ? { provider, model } : null, output: result.stdout }
+    return { name, plugins, model: provider && model ? { provider, model } : null, output: result.stdout, ...(warning ? { warning } : {}) }
   } catch (error) {
     if (creationStarted && ownsProject()) {
       try {
@@ -1302,15 +1316,13 @@ export function repositoryMigrationPreview(sourceName: string, input: Repository
 async function stopAndVerify(name: string, port: number | undefined): Promise<void> {
   if (!port) return
   const res = await runProfileService(name, 'stop')
+  if (!res.ok) throw new Error(res.error || `停止 ${name} 失败`)
   const deadline = Date.now() + 15_000
   while (isPortListening(port) && Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 1000))
   }
   if (isPortListening(port)) {
-    throw new Error(`停止 ${name} 失败，端口 ${port} 仍在监听${res.error ? `：${res.error}` : ''}`)
-  }
-  if (!res.ok) {
-    throw new Error(res.error || `停止 ${name} 失败`)
+    throw new Error(`停止 ${name} 失败，端口 ${port} 仍在监听`)
   }
 }
 
@@ -1399,16 +1411,15 @@ export function serviceAction(name: string, action: string, options?: ProfileSer
   return profileLifecycle().execute(name, action, options)
 }
 
-export function restoreRunningProfiles(signal: AbortSignal) {
-  return recoverRuntimeProfiles(
-    (identity, revision) => serviceAction(identity.profile, 'start', { origin: 'recovery', revision, signal }), signal,
-  )
+export function superviseRunningProfiles(signal: AbortSignal) {
+  return superviseRuntimeProfiles(profileLifecycle(), signal)
 }
 
 async function runProfileService(name: string, action: string, respectStop = false): Promise<ProfileServiceResult> {
   if (!['start', 'stop', 'restart', 'status'].includes(action)) throw new Error('unknown action')
   const overlay = readOverlay(name)
   if (!overlay.port) throw new Error('这台设备的 machine 覆盖层里没有端口')
+  if (action === 'stop') return stopProfileService({ profile: name, port: overlay.port })
   if (action === 'start') {
     if (isPortListening(overlay.port)) {
       throw new Error(`profile ${name} 已在运行中，请使用「重启」或「停止」`)
@@ -1476,10 +1487,9 @@ async function runProfileService(name: string, action: string, respectStop = fal
     }
   }
 
-  const desired = action === 'stop' ? ['down', 'stopped'] : ['ready']
   const deadline = Date.now() + 25_000
   let state = await health(overlay.port)
-  while (Date.now() < deadline && !desired.includes(state.state)) {
+  while (Date.now() < deadline && state.state !== 'ready') {
     if (action === 'start' || action === 'restart') {
       const fatal = readLatestStartupError(name, startedAt)
       if (fatal) return { action, ok: false, error: fatal, output, state: 'down' }
@@ -1487,7 +1497,7 @@ async function runProfileService(name: string, action: string, respectStop = fal
     await new Promise((resolve) => setTimeout(resolve, 2000))
     state = await health(overlay.port)
   }
-  if (desired.includes(state.state)) {
+  if (state.state === 'ready') {
     if (action === 'start' || action === 'restart') {
       panelToken(overlay.port)
       if (readProject(name).pendingExecutorSync) {
@@ -1498,7 +1508,7 @@ async function runProfileService(name: string, action: string, respectStop = fal
     }
     return { action, ok: true, output, verified: true, state: state.state }
   }
-  const latestErr = action === 'stop' ? null : readLatestStartupError(name, startedAt)
+  const latestErr = readLatestStartupError(name, startedAt)
   const error =
     latestErr || output.trim() || state.detail || `${action} 超时未就绪（当前状态：${state.state}）`
   return { action, ok: false, error, output, state: state.state }

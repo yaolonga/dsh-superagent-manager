@@ -1,22 +1,26 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ProjectMeta } from '../../src/server/infra/dsh-client.js'
+import type { AgentDefaultsForm, AgentDefaultsSnapshot } from '../../src/shared/agent-defaults.js'
 import type { WorkflowTemplate } from '../../src/shared/types.js'
 
 const memory = vi.hoisted(() => ({
   project: {} as ProjectMeta,
+  adjacentSource: null as ProjectMeta | null,
   template: null as WorkflowTemplate | null,
+  agentDefaults: [] as Array<AgentDefaultsForm & { name: string }>,
   files: new Map<string, string>(), running: false,
-  settings: {} as any, stream: vi.fn(), remove: vi.fn(),
+  settings: {} as any, stream: vi.fn(), remove: vi.fn(), health: vi.fn(),
   applyTemplate: vi.fn(), syncSkills: vi.fn(), syncMcps: vi.fn(), syncPrepare: vi.fn(), run: vi.fn(),
 }))
 vi.mock('../../src/server/infra/dsh-client.js', () => ({
-  health: async () => ({ state: 'ready' }), keyFromEnv: () => '', listDir: () => [], panelToken: () => undefined,
+  health: memory.health, keyFromEnv: () => '', panelToken: () => undefined,
+  listDir: () => memory.adjacentSource ? [{ name: 'other', isDirectory: () => true }] : [],
   removePersistedPanelToken: vi.fn(),
   readOverlay: () => ({ host: '127.0.0.1', port: 3456 }),
-  readProject: () => structuredClone(memory.project),
+  readProject: (name: string) => structuredClone(name === 'other' ? memory.adjacentSource : memory.project),
   readProfilePackage: () => ({ dependencies: {}, bundles: [] }),
   management: async () => ({
-    base: 'http://isolated', token: 'fake',
+    base: 'http://isolated', token: 'fake', cookie: 'session=fixture',
     get: async (path: string) => path === 'state' ? { health: { runtime: { state: 'ready' } } } : structuredClone(memory.settings),
   }),
 }))
@@ -43,16 +47,30 @@ vi.mock('../../src/server/services/catalog.js', () => ({
   clearProfileModel: vi.fn(), downloadPlugins: vi.fn(), writeProfileModel: vi.fn(), writeProfileProviders: vi.fn(),
 }))
 vi.mock('../../src/server/services/identity.js', () => ({
-  readDingtalkIdentity: () => undefined, resolveRepositoryIdentity: () => undefined,
+  readDingtalkIdentity: (id = 'default') => id === 'missing' ? null : { clientId: `app-${id}`, clientSecret: `fixture-${id}` },
+  resolveRepositoryIdentity: () => undefined,
   resolveGithubCli: () => '/isolated/gh', getRepositoryIdentityToken: () => '', resolveFeishuCli: () => '/isolated/lark',
 }))
-vi.mock('../../src/server/services/local-agents/index.js', () => ({ resolveProfileAgentRuntimeEnv: async () => ({}) }))
-vi.mock('../../src/server/services/skills.js', () => ({
-  listSkills: () => [{ id: 'skill-one' }], ensureProfileServiceLoadsSkillsEnv: vi.fn(),
+vi.mock('../../src/server/services/local-agents/index.js', () => ({
+  resolveProfileAgentRuntimeEnv: async () => ({}),
+  getAgentRuntimeRegistry: () => ({
+    listExecutionDefaults: () => memory.agentDefaults,
+    profileConfigHomes: (input: { fixtureHome?: string }) => input.fixtureHome ? { fixtureHome: input.fixtureHome } : {},
+  }),
+  requireProfileExecutor: (id: string) => {
+    const directory = new Map([['dsh', '.agents/skills'], ['codex', '.agents/skills'], ['claude-code', '.claude/skills'], ['fixture-agent', '.fixture/skills']]).get(id)
+    if (!directory) throw new Error('不支持的初始执行器')
+    return { id, skillDirectory: directory, mcp: id === 'dsh' ? 'dsh-overlay' : 'workspace-json' }
+  },
+}))
+vi.mock('../../src/server/services/profile-env/runtime.js', () => ({ ensureProfileServiceLoadsSkillsEnv: vi.fn() }))
+vi.mock('../../src/server/services/skills/catalog.js', () => ({ listSkills: () => [{ id: 'skill-one' }] }))
+vi.mock('../../src/server/services/skills/bindings.js', () => ({
   syncProfileSkillsAndEnv: (...args: unknown[]) => memory.syncSkills(...args),
 }))
-vi.mock('../../src/server/services/mcps.js', () => ({
-  listMcps: () => [{ id: 'mcp-one' }], syncProfileMcpsAndEnv: (...args: unknown[]) => memory.syncMcps(...args),
+vi.mock('../../src/server/services/mcps/definitions.js', () => ({ listMcps: () => [{ id: 'mcp-one' }] }))
+vi.mock('../../src/server/services/mcps/bindings.js', () => ({
+  syncProfileMcpsAndEnv: (...args: unknown[]) => memory.syncMcps(...args),
 }))
 vi.mock('../../src/server/services/templates.js', () => ({
   getTemplate: () => memory.template,
@@ -78,26 +96,34 @@ vi.mock('../../src/server/services/profile/lifecycle/runtime.js', () => ({
 }))
 
 import * as profile from '../../src/server/services/profile.js'
+import { previewProfileAgentDefaults, syncProfileAgentDefaults } from '../../src/server/services/profile/agent-defaults.js'
 import { saveProfileSource } from '../../src/server/services/profile/source-save.js'
 import { PROFILE_SOURCE_BY_ID } from '../../src/web/sources/strategies.js'
 
 const { createProfile, profileSource, serviceAction } = profile
-const demo = { name: 'demo', port: 3456, repo: 'team/app', allow: 'tester' }
+const demo = {
+  name: 'demo', port: 3456, repo: 'team/app', allow: 'tester',
+  repository: { provider: 'github' as const, baseUrl: 'https://github.com' },
+}
 const project = '/isolated/data/projects/demo'
 const marker = `${project}/.manager-creation`
 const overlay = `${project}/machine.patch.yml`
 afterEach(() => {
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
+  vi.useRealTimers()
 })
 
 beforeEach(() => {
   vi.clearAllMocks()
   memory.project = {}
+  memory.adjacentSource = null
   memory.template = null
+  memory.agentDefaults = []
   memory.files.clear()
   memory.running = false
   memory.settings = {}
+  memory.health.mockReset().mockResolvedValue({ state: 'ready' })
   memory.stream.mockImplementation(async (_command, _args, _timeout, env) => {
     memory.running = true
     memory.files.set(marker, env.MANAGER_CREATION_ID)
@@ -108,16 +134,119 @@ beforeEach(() => {
   memory.syncSkills.mockResolvedValue({ envChanged: false })
   memory.syncMcps.mockResolvedValue({ envChanged: false, overlayChanged: false, mcpJsonChanged: false })
   memory.syncPrepare.mockResolvedValue(true)
-  memory.run.mockResolvedValue({ ok: true, stdout: '', stderr: '' })
+  memory.run.mockReset().mockImplementation(async (command, args) => command === 'python3' && args.at(-1) === 'status'
+    ? { ok: false, code: 1, stdout: JSON.stringify({ pids: [], manually_stopped: true }), stderr: '' }
+    : { ok: true, code: 0, stdout: '', stderr: '' })
+})
+
+describe('Profile 停止与实际进程状态', () => {
+  const busy = { ok: false, code: 1, stdout: '', stderr: 'Another dsh-superagent control operation is in progress.\n' }
+  const timeout = { ok: false, code: 1, stdout: '', stderr: 'Graceful stop timed out; no forced kill was sent. Check status.' }
+  const success = { ok: true, code: 0, stdout: 'dsh-superagent stopped.', stderr: '' }
+  const status = (pids: number[], manual: boolean) => ({
+    ok: false, code: 1, stdout: JSON.stringify({ pids, manually_stopped: manual }), stderr: '',
+  })
+  const actions = () => memory.run.mock.calls.map(([, args]) => args.at(-1))
+
+  it.each([
+    [timeout, status([1456], true), '1456'],
+    [success, status([1456, 2456], false), '1456, 2456'],
+    [timeout, status([], false), '手动停止标记'],
+    [success, { ...busy, stderr: 'cannot inspect' }, '读取 demo 服务状态失败'],
+  ] as const)('即使 HTTP 已断开，缺少停服证据仍保留失败 %#', async (stop, check, reason) => {
+    memory.health.mockResolvedValue({ state: 'down' })
+    memory.run.mockResolvedValueOnce(stop).mockResolvedValueOnce(check)
+    await expect(serviceAction('demo', 'stop')).resolves.toMatchObject({
+      ok: false, verified: false, error: expect.stringContaining(reason),
+    })
+    expect(actions()).toEqual(['stop', 'status'])
+    expect(memory.health).not.toHaveBeenCalled()
+  })
+
+  it('停止超时后复查已无进程且有手停标记，不重复发送停止信号', async () => {
+    memory.run.mockResolvedValueOnce(timeout).mockResolvedValueOnce(status([], true))
+    await expect(serviceAction('demo', 'stop')).resolves.toMatchObject({ ok: true, verified: true, state: 'stopped' })
+    expect(actions()).toEqual(['stop', 'status'])
+  })
+
+  it('遇到其他 CLI 持有排他锁时，停止和核查分别重试被拒的命令', async () => {
+    vi.useFakeTimers()
+    memory.run.mockResolvedValueOnce(busy).mockResolvedValueOnce(success).mockResolvedValueOnce(busy)
+    const stopping = serviceAction('demo', 'stop')
+    await vi.advanceTimersByTimeAsync(500)
+    await expect(stopping).resolves.toMatchObject({ ok: true, verified: true })
+    expect(actions()).toEqual(['stop', 'stop', 'status', 'status'])
+  })
+
+  it('持续持锁会有限重试并明确报错', async () => {
+    vi.useFakeTimers()
+    memory.run.mockResolvedValue(busy)
+    const stopping = serviceAction('demo', 'stop')
+    await vi.advanceTimersByTimeAsync(6_000)
+    await expect(stopping).resolves.toMatchObject({ ok: false, verified: false, error: expect.stringContaining('未确认') })
+    expect(actions().filter(action => action === 'stop')).toHaveLength(5)
+    expect(memory.health).not.toHaveBeenCalled()
+  })
 })
 
 describe('Profile 创建装配与下次启动同步', () => {
+  it('创建实例时导入快照，已有实例只在确认有效的同步预览后更新', async () => {
+    const form: AgentDefaultsForm & { name: string } = { name: 'Codex',
+      schema: { agentId: 'codex', schemaVersion: 1, fields: [{ key: 'model', label: '默认模型', kind: 'model' }] },
+      snapshot: { agentId: 'codex', schemaVersion: 1, revision: '1'.repeat(64), values: { model: 'first-model' } },
+    }
+    memory.agentDefaults = [form]
+    const view = { revision: 3, supported: { codex: 1 }, overrides: { codex: [] as string[] }, defaults: [] as AgentDefaultsSnapshot[] }
+    const writes: Array<{ revision: number; defaults: AgentDefaultsSnapshot[] }> = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string, request: RequestInit) => {
+      expect(url).toBe('http://isolated/orchestrator/api/execution/agent-defaults')
+      if (request.method === 'GET') return Response.json(view)
+      expect(request.method).toBe('PUT')
+      const input = JSON.parse(String(request.body)) as (typeof writes)[number]
+      if (input.revision !== view.revision) return new Response(null, { status: 409 })
+      writes.push(input)
+      view.defaults = input.defaults
+      view.revision++
+      return Response.json({ revision: view.revision })
+    }))
+
+    const created = await createProfile(demo)
+    expect(created.warning).toBeUndefined()
+    expect(writes).toEqual([{ revision: 3, defaults: [form.snapshot] }])
+    const next = { ...form.snapshot, revision: '2'.repeat(64), values: { model: 'second-model' } }
+    memory.agentDefaults = [{ ...form, snapshot: next }]
+    const preview = await previewProfileAgentDefaults('demo')
+    expect(preview.changes).toMatchObject([{ field: 'model', before: 'first-model', after: 'second-model', overridden: false }])
+    expect(writes).toHaveLength(1)
+
+    view.overrides.codex = ['model']
+    view.revision++
+    await expect(syncProfileAgentDefaults('demo', preview.confirmation)).rejects.toThrow('重新预览')
+    expect(writes).toHaveLength(1)
+    const confirmed = await previewProfileAgentDefaults('demo')
+    expect(confirmed.changes).toMatchObject([{ field: 'model', overridden: true }])
+    await expect(syncProfileAgentDefaults('demo', confirmed.confirmation)).resolves.toMatchObject({ updated: true })
+    expect(writes.at(-1)).toEqual({ revision: 5, defaults: [next] })
+  })
+
+  it('创建时旧版插件缺少快照接口，仍保留已创建的实例并提示手动同步', async () => {
+    memory.agentDefaults = [{ name: 'Codex', schema: { agentId: 'codex', schemaVersion: 1, fields: [] },
+      snapshot: { agentId: 'codex', schemaVersion: 1, revision: '1'.repeat(64), values: { model: 'first-model' } } }]
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 404 })))
+
+    await expect(createProfile(demo)).resolves.toMatchObject({ name: 'demo', warning: expect.stringContaining('手动同步') })
+    expect(memory.files.has(`${project}/project.json`)).toBe(true)
+    expect(memory.remove).not.toHaveBeenCalled()
+  })
+
   it('仅显式 reviewGate 时也应用执行器规则，不依赖模板或技能非空', async () => {
     await createProfile({ ...demo, reviewGate: true })
     expect(memory.files.has(marker)).toBe(false)
     expect(memory.applyTemplate).toHaveBeenCalledWith('demo', expect.objectContaining({
-      templateId: null, reviewGate: true, executorType: 'dsh', baseBranch: '',
+      templateId: null, reviewGate: true, baseBranch: '',
     }), expect.any(Object))
+    expect(memory.stream.mock.calls[0][1].at(-1)).toBe('dsh')
+    expect(memory.applyTemplate.mock.calls[0][1]).not.toHaveProperty('executorType')
     expect(memory.files.get('/isolated/bin/dsh')).toContain('skills.env')
     const rendered = memory.files.get('/isolated/bin/new-project')!
     expect(rendered).toContain('BASE="/isolated"')
@@ -135,10 +264,37 @@ describe('Profile 创建装配与下次启动同步', () => {
       executorDefaults: { reviewGate: true }, promptOverrides: {}, skills: ['skill-one'], mcps: ['mcp-one'],
     }
     await createProfile({ ...demo, templateId: 'custom', branch: 'maintenance', executorType: 'codex' })
-    expect(memory.project).toMatchObject({ templateId: 'custom', executorType: 'codex', skills: ['skill-one'], mcps: ['mcp-one'], branch: 'maintenance' })
+    expect(memory.stream.mock.calls[0][1].at(-1)).toBe('codex')
+    expect(memory.applyTemplate.mock.calls[0][1]).not.toHaveProperty('executorType')
+    expect(memory.project).toMatchObject({ templateId: 'custom', executorType: 'codex', skills: ['skill-one'], mcps: ['mcp-one'],
+      repository: { ...demo.repository, repo: demo.repo, branch: 'maintenance' } })
+    expect(memory.project).not.toHaveProperty('repo')
+    expect(memory.project).not.toHaveProperty('branch')
+    expect(await profile.detail('demo')).toMatchObject({ repo: demo.repo, branch: 'maintenance', repository: memory.project.repository })
     expect(memory.applyTemplate).toHaveBeenCalledWith('demo', expect.objectContaining({ baseBranch: 'maintenance', reviewGate: true }), expect.any(Object))
     expect(memory.syncSkills).toHaveBeenCalledWith('demo', expect.objectContaining({ skills: ['skill-one'], strictDependencies: true, baseBranch: 'maintenance' }))
     expect(memory.syncMcps).toHaveBeenCalledWith('demo', expect.objectContaining({ mcps: ['mcp-one'], strictDependencies: true, executorType: 'codex' }))
+  })
+
+  it('只指定初始本机智能体时直接初始化，无需套用空模板', async () => {
+    await createProfile({ ...demo, executorType: 'claude-code' })
+    expect(memory.stream.mock.calls[0][1].at(-1)).toBe('claude-code')
+    expect(memory.applyTemplate).not.toHaveBeenCalled()
+    expect(memory.project.executorType).toBe('claude-code')
+  })
+
+  it('不支持的初始目标在创建前拒绝，避免无提示切换为内置 DSH', async () => {
+    await expect(createProfile({ ...demo, executorType: 'unknown' })).rejects.toThrow('初始执行器')
+    expect(memory.stream).not.toHaveBeenCalled()
+  })
+
+  it('根据注册策略保存新增智能体的 Profile 配置目录并选择挂载方式', async () => {
+    await createProfile({ ...demo, executorType: 'fixture-agent', fixtureHome: '/opt/fixture-config' })
+    const [, args, , env] = memory.stream.mock.calls[0]
+    expect(args.at(-1)).toBe('fixture-agent')
+    expect(env).toMatchObject({ PROFILE_SKILL_DIRECTORY: '.fixture/skills', PROFILE_MCP_LAYOUT: 'workspace-json' })
+    expect(memory.project.executorType).toBe('fixture-agent')
+    expect(memory.project).toHaveProperty('fixtureHome', '/opt/fixture-config')
   })
 
   it('缺失技能在运行创建脚本前即拒绝', async () => {
@@ -230,7 +386,7 @@ describe('Profile 创建装配与下次启动同步', () => {
   )
 
   it('停机保存留下的 pendingExecutorSync 在下次启动同步 prepare', async () => {
-    memory.project = { repo: 'team/app', pendingExecutorSync: true }
+    memory.project = { repository: { ...demo.repository, repo: demo.repo, branch: 'HEAD' }, pendingExecutorSync: true }
     await expect(serviceAction('demo', 'start')).resolves.toMatchObject({ ok: true })
     expect(memory.syncPrepare).toHaveBeenCalledWith('demo', expect.any(Function))
     const ensure = memory.syncPrepare.mock.calls[0][1]
@@ -240,14 +396,50 @@ describe('Profile 创建装配与下次启动同步', () => {
   })
 })
 
-describe('飞书来源和名单策略一起保存', () => {
+describe('仓库身份和分支', () => {
+  it('缺少平台时不创建实例，也不从旧字段推断迁移来源', async () => {
+    await expect(createProfile({ ...demo, repository: undefined })).rejects.toThrow('代码库平台')
+    expect(memory.stream).not.toHaveBeenCalled()
+    memory.project = JSON.parse('{"repo":"team/app","branch":"dev"}')
+    expect(await profile.detail('demo')).toMatchObject({ repo: null, branch: null, repository: null })
+    expect(() => profile.repositoryMigrationPreview('demo', demo)).toThrow('没有可迁移的代码库元数据')
+  })
+
+  it('迁移预览分开显示来源和目标的仓库平台、站点和分支', () => {
+    memory.project = { repository: { ...demo.repository, repo: demo.repo, branch: 'main' } }
+    const target = { provider: 'gitea' as const, baseUrl: 'https://git.example.test/code' }
+    const preview = profile.repositoryMigrationPreview('demo', {
+      name: 'next', port: 4444, repository: target, repo: 'team/next', branch: 'dev',
+    })
+    expect(preview.source).toMatchObject({ ...demo.repository, repo: demo.repo })
+    expect(preview.target).toMatchObject({ ...target, repo: 'team/next', branch: 'dev' })
+  })
+
+  it('保存仓库身份保留工作流最新分支，不从表单覆盖仓库或写入旧字段', async () => {
+    const repository = { ...demo.repository, repo: demo.repo, branch: 'main' }
+    memory.project = { repository }
+    const config = { ...demo.repository, repository: demo.repo }
+    memory.settings = { sources: [{ id: 'github', revision: 2, value: { config } }] }
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      memory.project.repository = { ...repository, branch: 'integration' }
+      return { ok: true, json: async () => ({ revision: 3 }) }
+    }))
+    await profileSource('demo', 3456, {
+      id: 'github', revision: 2, value: { config },
+      meta: { allow: 'tester', repo: 'wrong/app', branch: 'stale', repository: { identityRef: 'ci', branch: 'stale' } },
+    })
+    expect(memory.project).toEqual({ allow: 'tester', repository: { ...repository, branch: 'integration', identityRef: 'ci' } })
+  })
+})
+
+describe('消息来源和名单策略一起保存', () => {
   const writes: Array<{ block: string; revision: number; value: any }> = []
   const request = (syncChat: string, creating = false) => {
     const strategy = PROFILE_SOURCE_BY_ID.feishu
     const state = { ...strategy.defaultState(true), chatId: 'oc_Target', identityRef: 'robot', syncChat }
-    const { extraPayload, config, meta } = strategy.buildSaveArgs(state, '/isolated')
+    const { extraPayload, config } = strategy.buildSaveArgs(state, '/isolated')
     return {
-      id: 'feishu', enabledRow: true, ...extraPayload, value: { enabled: true, config }, meta: { feishu: meta },
+      id: 'feishu', enabledRow: true, ...extraPayload, value: { enabled: true, config },
       ...creating ? {} : { revision: 4, policyRevision: 9 },
     }
   }
@@ -277,6 +469,65 @@ describe('飞书来源和名单策略一起保存', () => {
     expect(writes[0]).toMatchObject({ block: 'policy', revision: 9, value: { sources: { feishu: { syncChat: 'oc_New' } } } })
     expect(memory.project.feishu?.identityRef).toBe('robot')
     expect(memory.project).not.toHaveProperty('identityRef')
+  })
+
+  it('按本次已保存的群列表写项目元数据，停机后仍可读取', async () => {
+    const source = request('oc_New')
+    const chats = [...source.value.config.chats, { chatId: 'oc_Second', name: '值班群', listen: 'all' }]
+    source.value.config.chats = chats
+    await profileSource('demo', 3456, source)
+    expect(memory.project.feishu).toEqual({ identityRef: 'robot', chats, directMessages: false, otherChats: 'none', syncChat: 'oc_New' })
+    const offline = await profileSource('demo', undefined)
+    expect(offline).toMatchObject({ reachable: false, project: { feishu: { chats } } })
+    await expect(profileSource('demo', undefined, source)).rejects.toThrow('管理 API 不可用')
+  })
+
+  it('保存钉钉清空的群列表时保留服务配置，项目只保存来源元数据', async () => {
+    const strategy = PROFILE_SOURCE_BY_ID.dingtalk
+    const { config } = strategy.buildSaveArgs({ ...strategy.defaultState(true), identityRef: 'work' })
+    memory.settings.sources = [{ id: 'dingtalk', revision: 4, value: { config: { chats: [{ chatId: 'cid-old' }], readPageSize: 20 } } }]
+    await profileSource('demo', 3456, { id: 'dingtalk', revision: 4, value: { enabled: true, config } })
+    expect(writes[0].value.config).toMatchObject({ chats: [], readPageSize: 20 })
+    expect(memory.project.dingtalk).toEqual({ identityRef: 'work', chats: [], directMessages: true, otherChats: 'none' })
+  })
+
+  it.each([undefined, '••••••'])('切换钉钉身份时成对更新应用和密钥，忽略表单占位值 %s', async clientSecret => {
+    memory.project.dingtalk = { identityRef: 'old' }
+    const existing = { clientId: 'app-old', clientSecret: 'fixture-old', directMessages: true }
+    memory.settings.sources = [{ id: 'dingtalk', revision: 4, value: { config: existing } }]
+    const config = { identityRef: 'work', clientSecret }
+    await profileSource('demo', 3456, { id: 'dingtalk', value: { config } })
+    expect(writes[0].value.config).toEqual({ clientId: 'app-work', clientSecret: 'fixture-work', directMessages: true })
+    expect(memory.project.dingtalk?.identityRef).toBe('work')
+  })
+
+  it('单独更改接收范围时校验和保存都沿用已选钉钉身份', async () => {
+    memory.project.dingtalk = { identityRef: 'work' }
+    memory.adjacentSource = { dingtalk: { identityRef: 'default', directMessages: true } }
+    const existing = { clientId: 'app-work', clientSecret: 'fixture-work' }
+    memory.settings.sources = [{ id: 'dingtalk', revision: 4, value: { config: existing } }]
+    const payload = { id: 'dingtalk', value: { config: { directMessages: true } } }
+    profile.validateSourcePayload('demo', payload)
+    await profileSource('demo', 3456, payload)
+    expect(writes[0].value.config).toEqual({ ...existing, directMessages: true })
+    expect(memory.project.dingtalk?.identityRef).toBe('work')
+  })
+
+  it('指定钉钉身份已不存在时不写入旧身份或默认身份', async () => {
+    memory.project.dingtalk = { identityRef: 'work' }
+    const existing = { clientId: 'app-work', clientSecret: 'fixture-work', directMessages: true }
+    memory.settings.sources = [{ id: 'dingtalk', revision: 4, value: { config: existing } }]
+    const payload = { id: 'dingtalk', value: { config: { identityRef: 'missing' } } }
+    await expect(profileSource('demo', 3456, payload)).rejects.toThrow('钉钉应用')
+    expect(writes).toEqual([])
+    expect(memory.project.dingtalk?.identityRef).toBe('work')
+  })
+
+  it('同一机器人其他项目占用的第二个群也会阻止保存', async () => {
+    memory.adjacentSource = { feishu: { identityRef: 'robot', chats: [{ chatId: 'oc_Other' }, { chatId: 'oc_Target' }] } }
+    await expect(profileSource('demo', 3456, request('oc_New'))).rejects.toThrow('oc_Target 已被 other 使用')
+    expect(writes).toEqual([])
+    expect(memory.project.feishu).toBeUndefined()
   })
 
   it.each([undefined, 8])('策略版本 %s 无效时任何配置都不写入', async policyRevision => {
@@ -380,7 +631,7 @@ describe('飞书来源和名单策略一起保存', () => {
       memory.files.set(overlay, active)
       memory.project = { feishu: { identityRef: 'robot' } }
       ready.mockResolvedValueOnce(false)
-      await expect(saveProfileSource('demo', { id: 'feishu', feishuRow: false })).resolves.toMatchObject({
+      await expect(saveProfileSource('demo', { id: 'feishu', enabledRow: false })).resolves.toMatchObject({
         saved: true, disabled: true, pendingRestart: running, restarted: false,
       })
       expect(service.mock.calls.map(([, action]) => action)).toEqual(running ? ['restart'] : [])

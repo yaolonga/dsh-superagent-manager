@@ -25,7 +25,7 @@ export interface InternalManagerJob extends ManagerUpdateJob {
 export interface ActiveManagerRelease {
   packageRoot: string
   version: string
-  launcherVersion?: string
+  launcherVersion: string
   previousRoot?: string
   previousVersion?: string
 }
@@ -105,6 +105,7 @@ export function createManagerStore(directory: string) {
     return active
   }
   const writeActive = (active: ActiveManagerRelease) => {
+    if (!active.launcherVersion?.trim()) throw new Error('管理台更新记录缺少启动入口版本')
     assertCandidate(active.packageRoot)
     atomicWrite(activeFile, active)
   }

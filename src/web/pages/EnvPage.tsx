@@ -13,10 +13,9 @@ import { useEffect, useRef, useState } from 'react'
 import { client, copyToClipboard } from '../api/client'
 import { EnvUpdates } from './env-updates/EnvUpdates'
 import { EnvDoctor } from './environment/EnvDoctor'
-import { EnvLocalAgents } from './environment/EnvLocalAgents'
 
 interface EnvPageProps {
-  initialTab: 'doctor' | 'bootstrap' | 'updates' | 'agents'
+  initialTab: 'doctor' | 'bootstrap' | 'updates'
   doctor: DoctorResponse | null
   platform: PlatformInfoResponse | null
   overview: OverviewResponse | null
@@ -29,7 +28,6 @@ interface EnvPageProps {
   onUpdatesLoaded: (u: UpdatesResponse) => void
   onMarkPendingRestart: (names: string[], reason: string) => void
   onRemoveProfile: (name: string) => void
-  onReloadOverview: () => void
   onToast: (msg: string, err?: boolean) => void
   onConfirm: (opts: {
     title: string
@@ -53,11 +51,10 @@ export function EnvPage({
   onUpdatesLoaded,
   onMarkPendingRestart,
   onRemoveProfile,
-  onReloadOverview,
   onToast,
   onConfirm,
 }: EnvPageProps) {
-  const [tab, setTab] = useState<'doctor' | 'bootstrap' | 'updates' | 'agents'>(initialTab)
+  const [tab, setTab] = useState(initialTab)
   const [bootJob, setBootJob] = useState<BootstrapJobState | null>(null)
   const [bootWithLark, setBootWithLark] = useState(true)
   const [startingBoot, setStartingBoot] = useState(false)
@@ -80,11 +77,10 @@ export function EnvPage({
         .catch((e) => onToast(e.message, true))
     }
     if (tab === 'bootstrap') {
-      if (!platform)
-        client
-          .platform()
-          .then(onPlatformLoaded)
-          .catch((e) => onToast(e.message, true))
+      client
+        .platform()
+        .then(onPlatformLoaded)
+        .catch((e) => onToast(e.message, true))
       if (!identities)
         client
           .identity()
@@ -118,12 +114,12 @@ export function EnvPage({
         if (next.status !== 'running') {
           clearInterval(timer)
           if (next.status === 'done') {
-            onToast('运行环境初始化完成')
+            onToast(next.upgradeNode ? '内置 Node 升级完成，新启动的进程将使用新版本' : '运行环境初始化完成')
             client.platform().then(onPlatformLoaded).catch(() => {})
             client.doctor().then(onDoctorLoaded).catch(() => {})
-            client.updates(true).then(onUpdatesLoaded).catch(() => {})
+            if (!next.upgradeNode) client.updates(true).then(onUpdatesLoaded).catch(() => {})
           } else {
-            onToast('初始化过程中出现错误，请查看下方日志', true)
+            onToast(`${next.upgradeNode ? '内置 Node 升级' : '初始化'}失败，请查看下方日志`, true)
           }
         }
       } catch {
@@ -162,12 +158,22 @@ export function EnvPage({
     }
   }
 
-  const handleStartBootstrap = async () => {
+  const handleStartBootstrap = async (upgradeNode = false) => {
+    if (upgradeNode) {
+      const target = platform?.nodeRuntime.target
+      if (!target) return
+      const confirmed = await onConfirm({
+        title: `升级内置 Node 至 ${target}`,
+        message: '仅更新当前运行根的 Node 和 npm，保留旧版备份。已运行的服务会在下次启动时使用新版本。',
+        confirmLabel: '升级内置 Node',
+      })
+      if (!confirmed) return
+    }
     setStartingBoot(true)
     try {
-      const job = await client.startBootstrap(bootWithLark)
+      const job = await client.startBootstrap(upgradeNode ? { upgradeNode } : { withLark: bootWithLark })
       setBootJob(job)
-      onToast('已启动环境初始化，请查看实时日志…')
+      onToast(upgradeNode ? '正在升级内置 Node，请查看实时日志…' : '已启动环境初始化，请查看实时日志…')
     } catch (error: any) {
       onToast(error.message, true)
     } finally {
@@ -184,6 +190,9 @@ export function EnvPage({
     const profCount = (overview?.profiles ?? []).length
     const dlCount = catalog?.downloaded?.length ?? 0
     const root = platform.runtime || '~/.dsh-superagent-manager'
+    const node = platform.nodeRuntime
+    const running = bootJob?.status === 'running'
+    const disabled = startingBoot || running || (platform.platform === 'win32' && !platform.distro)
 
     const guideSteps = [
       {
@@ -310,9 +319,9 @@ export function EnvPage({
             <div className="d">{platform.inWsl ? 'Windows 宿主机 + WSL 运行时' : '原生运行'}</div>
           </div>
           <div className="tile">
-            <div className="k">Node</div>
+            <div className="k">内置 Node</div>
             <div className="v">{platform.checks.find((c) => c.id === 'node')?.value ?? '—'}</div>
-            <div className="d">工具链自带</div>
+            <div className="d">{node.target ? `推荐版本 ${node.target} LTS` : '缺少版本校验清单'}</div>
           </div>
           <div className="tile">
             <div className="k">解压能力</div>
@@ -371,7 +380,7 @@ export function EnvPage({
 
         <div className="card">
           <div className="row" style={{ marginBottom: 8 }}>
-            <h2 style={{ margin: 0 }}>一键初始化运行环境</h2>
+            <h2 style={{ margin: 0 }}>运行环境与工具链</h2>
             {bootJob?.status === 'running' ? (
               <span className="tag warn">
                 <span className="spinner" style={{ marginRight: 6 }} />
@@ -387,17 +396,18 @@ export function EnvPage({
               <span className="tag warn">有缺失项</span>
             )}
             <span style={{ flex: 1 }} />
+            {node.canUpgrade ? (
+              <button type="button" className="primary" disabled={disabled} onClick={() => handleStartBootstrap(true)}>
+                {running && bootJob.upgradeNode ? '升级中…' : `升级内置 Node 至 ${node.target}`}
+              </button>
+            ) : null}
             <button
               type="button"
-              className={platform.binaries.every((b) => b.ok) ? '' : 'primary'}
-              disabled={
-                startingBoot ||
-                bootJob?.status === 'running' ||
-                (platform.platform === 'win32' && !platform.distro)
-              }
-              onClick={handleStartBootstrap}
+              className={node.canUpgrade || platform.binaries.every((b) => b.ok) ? '' : 'primary'}
+              disabled={disabled}
+              onClick={() => handleStartBootstrap()}
             >
-              {bootJob?.status === 'running'
+              {running && !bootJob.upgradeNode
                 ? '初始化中…'
                 : platform.binaries.every((b) => b.ok)
                   ? '检查并补齐运行环境（幂等）'
@@ -435,7 +445,7 @@ export function EnvPage({
                 fontSize: 12,
               }}
             >
-              {bootJob.log || '正在启动初始化脚本…'}
+              {bootJob.log || (bootJob.upgradeNode ? '正在准备升级内置 Node…' : '正在启动初始化脚本…')}
             </pre>
           ) : null}
         </div>
@@ -539,9 +549,6 @@ export function EnvPage({
         >
           安装引导
         </button>
-        <button type="button" className={tab === 'agents' ? 'active' : ''} onClick={() => setTab('agents')}>
-          本机智能体
-        </button>
         <button type="button" className={tab === 'updates' ? 'active' : ''} onClick={() => setTab('updates')}>
           版本与更新
           {updates && (updates.manager.hasUpdate || updates.superagent.hasUpdate) ? (
@@ -560,21 +567,10 @@ export function EnvPage({
             onRemoveProfile={onRemoveProfile}
             onToast={onToast}
             onBootstrap={() => setTab('bootstrap')}
-            onLocalAgents={() => setTab('agents')}
             onConfirm={onConfirm}
           />
         ) : tab === 'bootstrap' ? (
           renderBootstrapBody()
-        ) : tab === 'agents' ? (
-          <EnvLocalAgents
-            onToast={onToast}
-            onMarkPendingRestart={onMarkPendingRestart}
-            onReloadOverview={onReloadOverview}
-            onRefreshDoctor={() => {
-              client.doctor().then(onDoctorLoaded).catch(() => {})
-            }}
-            onConfirm={onConfirm}
-          />
         ) : (
           <EnvUpdates
             updates={updates}

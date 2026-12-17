@@ -1,4 +1,5 @@
 import type { SourceDescriptor } from '../../../shared/sources.js'
+import type { ProjectSourceMeta } from '../../../shared/types.js'
 import type { ProjectMeta } from '../../infra/dsh-client.js'
 
 export interface DoctorCheckContext {
@@ -14,39 +15,10 @@ export interface SourceScope {
   broad: boolean
 }
 
-export function extractStandardScopeFromMeta(
-  meta:
-    | {
-        identityRef?: string | null
-        chatId?: string | null
-        chatIds?: string[]
-        chats?: { chatId: string }[]
-        directMessages?: boolean
-        otherChats?: string
-      }
-    | null
-    | undefined,
-): SourceScope {
-  if (!meta) return { identityRef: 'default', chatIds: [], directMessages: false, broad: false }
-  const chatIds = [
-    ...(Array.isArray(meta.chatIds) ? meta.chatIds : []),
-    ...(Array.isArray(meta.chats) ? meta.chats.map((chat) => chat.chatId) : []),
-    ...(meta.chatId ? [meta.chatId] : []),
-  ]
-    .map((chatId) => String(chatId ?? '').trim())
-    .filter(Boolean)
-  return {
-    identityRef: String(meta.identityRef || '').trim() || 'default',
-    chatIds: [...new Set(chatIds)],
-    directMessages: Boolean(meta.directMessages),
-    broad: meta.otherChats === 'mentions',
-  }
-}
-
-export function extractStandardScopeFromConfig(config: Record<string, any> | undefined): SourceScope {
+export function extractStandardScope(config: ProjectSourceMeta | null | undefined): SourceScope {
   if (!config) return { identityRef: 'default', chatIds: [], directMessages: false, broad: false }
   const chatIds = Array.isArray(config.chats)
-    ? [...new Set(config.chats.map((c: any) => String(c?.chatId ?? '').trim()).filter(Boolean))]
+    ? [...new Set(config.chats.map(chat => String(chat?.chatId ?? '').trim()).filter(Boolean))]
     : []
   return {
     identityRef: String(config.identityRef || '').trim() || 'default',

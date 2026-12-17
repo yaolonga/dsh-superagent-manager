@@ -23,10 +23,15 @@ import {
   setPanelProxyEnabled,
   testProxyConnection,
 } from './infra/exec.js'
+import { ROOT_DIR_NAME } from './infra/config.js'
 import { parsePanelRoute, proxyPanelHttp, proxyPanelUpgrade } from './infra/panel-proxy.js'
-import { rtReadText, rtStat } from './infra/runtime.js'
+import { RUNTIME_HOME, rtReadText, rtStat } from './infra/runtime.js'
 import { routeLocalAgents } from './routes/local-agents.js'
+import { attachLocalAgentAuthTerminal, createLocalAgentAuthTerminalManager } from './services/local-agents/auth-terminal.js'
+import { AgentDefaultsConflict } from './services/local-agents/shared/execution-defaults.js'
+import { previewProfileAgentDefaults, syncProfileAgentDefaults } from './services/profile/agent-defaults.js'
 import { ExecutionHub, routeExecutionHub } from './services/execution-hub/hub.js'
+import { createRemoteAgentAuthTerminalManager } from './services/execution-hub/auth-terminal.js'
 import { syncLocalAgentsFromProviders } from './services/local-agents/index.js'
 import { routeManagerUpdates } from './routes/manager-updates.js'
 import { routeProfileResources } from './routes/profile-resources.js'
@@ -79,23 +84,11 @@ import {
   hasPendingDeviceLogin,
 } from './services/identity.js'
 import {
-  batchDeleteMcps,
-  deleteMcp,
-  getMcp,
-  getProfileMcpsState,
-  importMcpsJson,
-  listMcps,
-  saveMcp,
-  testMcpConnection,
-} from './services/mcps.js'
-import {
-  applyWorkflowTemplateToProfile,
   createProfile,
   detail,
   fetchProviderModels,
   listAffectedRunningProfiles,
   overview,
-  getProfileSharedEnvState,
   platformInfo,
   profileSource,
   pruneArchive,
@@ -105,14 +98,11 @@ import {
   removeProfile,
   repositoryMigrationPreview,
   restartIdleProfiles,
-  restoreRunningProfiles,
+  superviseRunningProfiles,
   saveFeishuSyncChat,
   saveProfileAlias,
-  saveProfileMcpsConfig,
   saveProfileModel,
   saveProfileProviders,
-  saveProfileSharedEnv,
-  saveProfileSkillsConfig,
   saveSourceAllowed,
   serviceAction,
   sourceConflicts,
@@ -127,22 +117,6 @@ import { detectRepositoryCapabilities } from './services/repositories/capabiliti
 import { describeServerSettings, readServerSettings, saveServerSettings } from './services/server-settings.js'
 import { ReleaseWorkflowConflict, getProfileReleaseWorkflow, saveProfileReleaseWorkflow } from './services/release/service.js'
 import {
-  batchDeleteSkills,
-  checkSkillConflicts,
-  createSkillDir,
-  createSkillScaffold,
-  createSkillWithFiles,
-  deleteSkill,
-  deleteSkillEntry,
-  getProfileSkillsState,
-  getSkillDetail,
-  importSkillArchive,
-  listSkills,
-  readSkillFile,
-  saveSkillFile,
-} from './services/skills.js'
-import { batchDeleteTemplates, deleteTemplate, listTemplates, saveTemplate } from './services/templates.js'
-import {
   applySuperagentSourceUpdate,
   applySuperagentUpdate,
   checkUpdates,
@@ -150,7 +124,7 @@ import {
   rollbackSuperagent,
   saveUpdateConfig,
 } from './services/updates.js'
-import { managerCommand, readManagerContext } from './services/updates/manager/context.js'
+import { portableStartCommand, readManagerContext } from './services/updates/manager/context.js'
 import { configureManagerUpdateGuard, managerUpdateInProgress } from './services/updates/manager/service.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -404,7 +378,7 @@ const server = createServer(async (req, res) => {
       ownsMutation = true
     }
     if (await routeManagerUpdates(req, res, url, { json, readBody })) return
-    if (await routeExecutionHub(req, res, url, executionHub, { json, readBody })) return
+    if (await routeExecutionHub(req, res, url, executionHub, { json, readBody, managerAuthorized: true })) return
     if (await routeLocalAgents(req, res, url, { json, readBody })) return
 
     /* ---------- System & Overview ---------- */
@@ -414,7 +388,10 @@ const server = createServer(async (req, res) => {
     }
     if (url.pathname === '/api/server-settings' && (req.method === 'GET' || req.method === 'PUT')) {
       const context = readManagerContext({ runtimeRoot: RUNTIME })
-      const startCommand = managerCommand(context, undefined, { useSavedListener: true })
+      const startCommand = portableStartCommand(context, {
+        defaultRoot: posix.join(RUNTIME_HOME, ROOT_DIR_NAME),
+        explicitWslDistro: process.env.DSH_SAM_WSL_DISTRO_EXPLICIT === '1',
+      })
       const settings = req.method === 'PUT'
         ? saveServerSettings(PATHS.configDir, await readBody(req))
         : readServerSettings(PATHS.configDir)
@@ -470,7 +447,7 @@ const server = createServer(async (req, res) => {
     }
     if (req.method === 'POST' && url.pathname === '/api/bootstrap/init') {
       const input = await readBody(req)
-      json(res, 200, startBootstrapJob({ withLark: Boolean(input.withLark) }))
+      json(res, 200, startBootstrapJob({ withLark: Boolean(input.withLark), upgradeNode: input.upgradeNode === true }))
       return
     }
     if (req.method === 'GET' && url.pathname === '/api/bootstrap/latest') {
@@ -715,143 +692,9 @@ const server = createServer(async (req, res) => {
       return
     }
 
-    /* ---------- Unified Skills Library & Workflow Templates ---------- */
-    if (req.method === 'GET' && url.pathname === '/api/skills') {
-      json(res, 200, { skills: listSkills() })
-      return
-    }
-    if (req.method === 'POST' && url.pathname === '/api/skills/scaffold') {
-      const input = await readBody(req)
-      json(res, 200, { skill: createSkillScaffold(input) })
-      return
-    }
-    if (req.method === 'POST' && url.pathname === '/api/skills/create') {
-      const input = await readBody(req)
-      json(res, 200, { skill: createSkillWithFiles(input) })
-      return
-    }
-    if (req.method === 'POST' && url.pathname === '/api/skills/batch-delete') {
-      const input = await readBody(req)
-      json(res, 200, await batchDeleteSkills(Array.isArray(input.ids) ? input.ids.map(String) : []))
-      return
-    }
-    if (req.method === 'POST' && url.pathname === '/api/skills/upload') {
-      const buffer = await readRawBody(req)
-      const filename = url.searchParams.get('filename') ?? 'skill.zip'
-      const conflictPolicy = (url.searchParams.get('conflictPolicy') || 'error') as
-        | 'error'
-        | 'overwrite'
-        | 'rename'
-      const newId = url.searchParams.get('newId') || undefined
-      json(res, 200, await importSkillArchive(buffer, filename, { conflictPolicy, newId }))
-      return
-    }
-    if (req.method === 'POST' && url.pathname === '/api/skills/check-conflicts') {
-      const input = await readBody(req)
-      json(res, 200, {
-        conflicts: checkSkillConflicts(
-          input.profileName ? assertProfileName(String(input.profileName)) : null,
-          Array.isArray(input.skills) ? input.skills.map(String) : [],
-          input.cloneDir ? String(input.cloneDir) : null,
-        ),
-      })
-      return
-    }
-    const skillMkdirMatch = /^\/api\/skills\/([^/]+)\/mkdir$/.exec(url.pathname)
-    if (skillMkdirMatch && req.method === 'POST') {
-      const skillId = decodeURIComponent(skillMkdirMatch[1])
-      const input = await readBody(req)
-      json(res, 200, createSkillDir(skillId, String(input.path ?? '')))
-      return
-    }
-    const skillFileMatch = /^\/api\/skills\/([^/]+)\/file$/.exec(url.pathname)
-    if (skillFileMatch) {
-      const skillId = decodeURIComponent(skillFileMatch[1])
-      if (req.method === 'GET') {
-        json(res, 200, readSkillFile(skillId, url.searchParams.get('path') ?? ''))
-        return
-      }
-      if (req.method === 'PUT' || req.method === 'POST') {
-        const input = await readBody(req)
-        json(res, 200, saveSkillFile(skillId, String(input.path ?? ''), String(input.content ?? '')))
-        return
-      }
-      if (req.method === 'DELETE') {
-        json(res, 200, await deleteSkillEntry(skillId, url.searchParams.get('path') ?? ''))
-        return
-      }
-    }
-    const skillItemMatch = /^\/api\/skills\/([^/]+)$/.exec(url.pathname)
-    if (skillItemMatch) {
-      const skillId = decodeURIComponent(skillItemMatch[1])
-      if (req.method === 'GET') {
-        json(res, 200, { skill: getSkillDetail(skillId) })
-        return
-      }
-      if (req.method === 'DELETE') {
-        json(res, 200, await deleteSkill(skillId))
-        return
-      }
-    }
+    const resources = { req, res, url, readBody, readRawBody, json, assertProfileName }
+    if (await routeResourceLibraries(resources)) return
 
-    if (req.method === 'GET' && url.pathname === '/api/mcps') {
-      json(res, 200, { mcps: listMcps() })
-      return
-    }
-    if (req.method === 'POST' && url.pathname === '/api/mcps/save') {
-      const input = await readBody(req)
-      json(res, 200, await saveMcp(input))
-      return
-    }
-    if (req.method === 'POST' && url.pathname === '/api/mcps/import') {
-      const input = await readBody(req)
-      json(res, 200, await importMcpsJson(input.raw ?? input))
-      return
-    }
-    if (req.method === 'POST' && url.pathname === '/api/mcps/batch-delete') {
-      const input = await readBody(req)
-      json(res, 200, await batchDeleteMcps(Array.isArray(input.ids) ? input.ids.map(String) : []))
-      return
-    }
-    if (req.method === 'POST' && url.pathname === '/api/mcps/test') {
-      const input = await readBody(req)
-      json(res, 200, await testMcpConnection(input))
-      return
-    }
-    const mcpItemMatch = /^\/api\/mcps\/([^/]+)$/.exec(url.pathname)
-    if (mcpItemMatch) {
-      const mcpId = decodeURIComponent(mcpItemMatch[1])
-      if (req.method === 'GET') {
-        json(res, 200, { mcp: getMcp(mcpId) })
-        return
-      }
-      if (req.method === 'DELETE') {
-        json(res, 200, await deleteMcp(mcpId))
-        return
-      }
-    }
-
-    if (req.method === 'GET' && url.pathname === '/api/templates') {
-      json(res, 200, { templates: listTemplates() })
-      return
-    }
-    if (req.method === 'POST' && url.pathname === '/api/templates') {
-      const input = await readBody(req)
-      const knownSkillIds = listSkills().map((s) => s.id)
-      const knownMcpIds = listMcps().map((m) => m.id)
-      json(res, 200, { template: saveTemplate(input, { knownSkillIds, knownMcpIds }) })
-      return
-    }
-    if (req.method === 'POST' && url.pathname === '/api/templates/batch-delete') {
-      const input = await readBody(req)
-      json(res, 200, batchDeleteTemplates(Array.isArray(input.ids) ? input.ids.map(String) : []))
-      return
-    }
-    const templateItemMatch = /^\/api\/templates\/([^/]+)$/.exec(url.pathname)
-    if (templateItemMatch && req.method === 'DELETE') {
-      json(res, 200, deleteTemplate(decodeURIComponent(templateItemMatch[1])))
-      return
-    }
     if (req.method === 'POST' && url.pathname === '/api/provider') {
       const input = await readBody(req)
       const provider = { ...(input.provider ?? {}) }
@@ -993,6 +836,20 @@ const server = createServer(async (req, res) => {
       )
       return
     }
+    const agentDefaults = /^\/api\/profile\/([^/]+)\/agent-defaults$/.exec(url.pathname)
+    if (agentDefaults && (req.method === 'GET' || req.method === 'PUT')) {
+      const name = assertProfileName(agentDefaults[1])
+      try {
+        const result = req.method === 'GET'
+          ? await previewProfileAgentDefaults(name)
+          : await syncProfileAgentDefaults(name, (await readBody(req))?.confirmation)
+        json(res, 200, result)
+      } catch (error) {
+        if (!(error instanceof AgentDefaultsConflict)) throw error
+        json(res, 409, { error: error.message })
+      }
+      return
+    }
     const releaseWorkflow = /^\/api\/profile\/([^/]+)\/release-workflow$/.exec(url.pathname)
     if (releaseWorkflow && (req.method === 'GET' || req.method === 'PUT')) {
       const name = assertProfileName(releaseWorkflow[1])
@@ -1018,14 +875,8 @@ const server = createServer(async (req, res) => {
         return
       }
       if (action[2] === 'repository-capabilities' && req.method === 'GET') {
-        const project = readProject(name)
-        const requestedProvider = url.searchParams.get('provider')
-        const provider =
-          requestedProvider === 'gitea'
-            ? 'gitea'
-            : requestedProvider === 'github'
-              ? 'github'
-              : (project.repository?.provider ?? 'github')
+        const provider = url.searchParams.get('provider') ?? readProject(name).repository?.provider
+        if (provider !== 'github' && provider !== 'gitea') throw new Error('请指定有效的代码库平台')
         const overlay = readOverlay(name)
         const settings = overlay.port
           ? await detail(name)
@@ -1050,41 +901,7 @@ const server = createServer(async (req, res) => {
         json(res, 200, saveProfileAlias(name, input.alias))
         return
       }
-      if (action[2] === 'skills') {
-        if (req.method === 'GET') {
-          json(res, 200, getProfileSkillsState(name))
-          return
-        }
-        if (req.method === 'POST') {
-          json(res, 200, await saveProfileSkillsConfig(name, input))
-          return
-        }
-      }
-      if (action[2] === 'mcps') {
-        if (req.method === 'GET') {
-          json(res, 200, getProfileMcpsState(name))
-          return
-        }
-        if (req.method === 'POST') {
-          json(res, 200, await saveProfileMcpsConfig(name, input))
-          return
-        }
-      }
-      if (action[2] === 'shared-env') {
-        if (req.method === 'GET') {
-          json(res, 200, getProfileSharedEnvState(name))
-          return
-        }
-        if (req.method === 'POST' || req.method === 'PUT') {
-          const bodyInput = req.method === 'PUT' ? await readBody(req) : input
-          json(res, 200, await saveProfileSharedEnv(name, bodyInput))
-          return
-        }
-      }
-      if (action[2] === 'apply-template' && req.method === 'POST') {
-        json(res, 200, await applyWorkflowTemplateToProfile(name, input))
-        return
-      }
+      if (await routeProfileResources(resources, name, action[2], input)) return
       if (action[2] === 'source') {
         const result = req.method === 'POST'
           ? await saveProfileSource(name, input)
@@ -1129,9 +946,14 @@ const server = createServer(async (req, res) => {
 })
 
 const executionHub = new ExecutionHub(server)
+const localAgentAuthTerminal = createLocalAgentAuthTerminalManager({ isAuthenticated: authed })
+const remoteAgentAuthTerminal = createRemoteAgentAuthTerminalManager(server, executionHub, { isAuthenticated: authed })
+attachLocalAgentAuthTerminal(server, localAgentAuthTerminal)
 
 server.on('upgrade', (req, socket, head) => {
   if (req.url?.startsWith('/ws/execution-hub/')) return
+  if (req.url?.startsWith('/ws/remote-agent-auth/')) return
+  if (req.url?.startsWith('/ws/local-agent-auth/')) return
   if (!authed(req)) {
     socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n')
     socket.destroy()
@@ -1170,6 +992,8 @@ const stopManager = () => {
   if (shuttingDown) return
   shuttingDown = true
   profileRecovery.abort()
+  localAgentAuthTerminal.close()
+  remoteAgentAuthTerminal.close()
   executionHub.close()
   const forced = setTimeout(() => { server.closeAllConnections(); process.exit(0) }, 3_000)
   forced.unref()
@@ -1213,12 +1037,11 @@ server.listen(PORT, HOST, () => {
   if (process.send && process.env.DSH_SAM_SUPERVISED === '1') {
     process.send({ type: 'manager-ready', bootId: process.env.DSH_SAM_BOOT_ID, version: readManagerContext().version })
   }
-  // 启动恢复不阻塞 Manager 就绪，也不受跳过日志清理的调试开关影响。
+  // 启动与定时恢复共享同一预算，不阻塞 Manager 就绪。
   if (process.env.NODE_ENV !== 'test') {
     setImmediate(() => {
-      void restoreRunningProfiles(profileRecovery.signal)
-        .then(result => console.log('[profile-recovery]', JSON.stringify(result)))
-        .catch(error => console.error('[profile-recovery]', error instanceof Error ? error.message : error))
+      try { superviseRunningProfiles(profileRecovery.signal) }
+      catch { console.error('[profile-watchdog] 启动巡检失败，请检查运行目录及权限') }
     })
   }
 })

@@ -4,7 +4,6 @@ import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { ManagerInstallation } from '../../../../shared/updates/manager.js'
-import { compareSemver } from '../semver.js'
 import type { ActiveManagerRelease } from './store.js'
 
 export interface ManagerContext {
@@ -85,16 +84,17 @@ export function selectManagerActive(
   context: ManagerContext,
   active: ActiveManagerRelease | null,
 ): ActiveManagerRelease | null {
-  if (!active) return null
-  if (active.launcherVersion !== undefined)
-    return active.launcherVersion === context.launcherVersion ? active : null
-  return compareSemver(active.version, context.launcherVersion) >= 0 ? active : null
+  return active?.launcherVersion && active.launcherVersion === context.launcherVersion ? active : null
 }
 
 function quote(value: string): string {
   return process.platform === 'win32'
     ? `'${value.replace(/'/g, "''")}'`
     : "'" + value.replace(/'/g, "'\\''") + "'"
+}
+
+function formatShellArg(value: string): string {
+  return /^[a-zA-Z0-9_./:@%+=,-]+$/.test(value) ? value : quote(value)
 }
 
 export type ManagerCommandTarget =
@@ -122,6 +122,27 @@ export function managerCommand(
   if (!options.useSavedListener) args.push('--port', String(context.port), '--host', context.host)
   if (context.wslDistro) args.push('--wsl-distro', context.wslDistro)
   return `${process.platform === 'win32' ? '& ' : ''}${args.map(quote).join(' ')}`
+}
+
+/** 生成面向用户终端显示的通用启动命令（npm/npx 直接使用包命令，避免暴露本机绝对路径）。 */
+export function portableStartCommand(
+  context: ManagerContext,
+  options: { defaultRoot?: string; explicitWslDistro?: boolean } = {},
+): string {
+  const { kind } = describeManagerInstallation(context)
+  const args =
+    kind === 'npx'
+      ? ['npx', 'dsh-superagent-manager', 'start']
+      : kind === 'npm'
+        ? ['dsh-superagent-manager', 'start']
+        : ['node', 'dist/server/cli.mjs', 'start']
+  if (context.runtimeRoot && context.runtimeRoot !== options.defaultRoot) {
+    args.push('--root', context.runtimeRoot)
+  }
+  if (context.wslDistro && options.explicitWslDistro) {
+    args.push('--wsl-distro', context.wslDistro)
+  }
+  return args.map(formatShellArg).join(' ')
 }
 
 export function describeManagerInstallation(

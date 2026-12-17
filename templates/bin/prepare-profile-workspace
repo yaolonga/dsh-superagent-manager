@@ -6,6 +6,8 @@ BASE="@ROOT@"
 PROFILE=""
 DIR=""
 EXECUTOR="dsh"
+TARGET_SUBDIR=""
+MCP_LAYOUT=""
 LINK_NODE_MODULES="0"
 
 while [ $# -gt 0 ]; do
@@ -13,6 +15,8 @@ while [ $# -gt 0 ]; do
     --profile) PROFILE="${2:-}"; shift 2 ;;
     --dir) DIR="${2:-}"; shift 2 ;;
     --executor) EXECUTOR="${2:-dsh}"; shift 2 ;;
+    --skill-dir) TARGET_SUBDIR="$2"; shift 2 ;;
+    --mcp-layout) MCP_LAYOUT="$2"; shift 2 ;;
     --link-node-modules) LINK_NODE_MODULES="1"; shift ;;
     *) echo "[WARN] ignore unknown arg: $1" >&2; shift ;;
   esac
@@ -23,10 +27,21 @@ if [ -z "$PROFILE" ] || [ -z "$DIR" ] || [ ! -d "$DIR" ]; then
   exit 0
 fi
 
-case "$EXECUTOR" in
-  claude-code) TARGET_SUBDIR=".claude/skills" ;;
-  *) TARGET_SUBDIR=".agents/skills" ;;
-esac
+# Old Profile prepare commands still pass --executor.
+if [ -z "$TARGET_SUBDIR" ]; then
+  case "$EXECUTOR" in
+    claude-code) TARGET_SUBDIR=".claude/skills" ;;
+    *) TARGET_SUBDIR=".agents/skills" ;;
+  esac
+fi
+if [ -z "$MCP_LAYOUT" ]; then
+  if [ "$EXECUTOR" = "dsh" ]; then MCP_LAYOUT="dsh-overlay"; else MCP_LAYOUT="workspace-json"; fi
+fi
+if ! [[ "$TARGET_SUBDIR" =~ ^\.[a-z0-9_-]+/skills$ ]] || [ "$TARGET_SUBDIR" = ".git/skills" ]; then
+  echo "[ERROR] invalid skill directory" >&2
+  exit 2
+fi
+case "$MCP_LAYOUT" in dsh-overlay|workspace-json) ;; *) echo "[ERROR] invalid MCP layout" >&2; exit 2 ;; esac
 
 ensure_git_exclude() {
   local rule="$1"
@@ -69,7 +84,7 @@ if [ -d "$PROFILE_SKILLS_DIR" ]; then
 fi
 
 PROFILE_MCP_JSON="$BASE/data/projects/$PROFILE/mcp.json"
-if [ "$EXECUTOR" != "dsh" ] && [ -f "$PROFILE_MCP_JSON" ]; then
+if [ "$MCP_LAYOUT" = "workspace-json" ] && [ -f "$PROFILE_MCP_JSON" ]; then
   dest_mcp="$DIR/.mcp.json"
   if [ -e "$dest_mcp" ] && [ ! -L "$dest_mcp" ]; then
     echo "[WARN] $PROFILE: skip mounting .mcp.json — non-symlink file already exists ($dest_mcp)" >&2

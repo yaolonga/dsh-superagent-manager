@@ -23,16 +23,19 @@ vi.mock('../../src/server/infra/runtime.js', () => ({
     state.project = JSON.parse(text)
   },
 }))
-vi.mock('../../src/server/services/skills.js', () => ({
+vi.mock('../../src/server/services/skills/catalog.js', () => ({
   listSkills: () => [{ id: 'skill-one', env: [{ key: 'TOKEN', type: 'secret', required: true }] }],
+}))
+vi.mock('../../src/server/services/skills/bindings.js', () => ({
   syncProfileSkillsAndEnv: (...args: unknown[]) => state.syncSkills(...args),
 }))
-vi.mock('../../src/server/services/mcps.js', () => ({
+vi.mock('../../src/server/services/mcps/definitions.js', () => ({
   listMcps: () => [{ id: 'mcp-one', env: [] }],
+}))
+vi.mock('../../src/server/services/mcps/bindings.js', () => ({
   syncProfileMcpsAndEnv: (...args: unknown[]) => state.syncMcps(...args),
 }))
-vi.mock('../../src/server/services/profile-env.js', async () => ({
-  ...(await import('../../src/server/services/profile-env/values.js')),
+vi.mock('../../src/server/services/profile-env/runtime.js', () => ({
   writeProfileRuntimeEnv: (...args: unknown[]) => state.writeEnv(...args),
 }))
 vi.mock('../../src/server/services/workflow-apply.js', () => ({
@@ -57,7 +60,8 @@ function dependencies() {
 
 beforeEach(() => {
   vi.clearAllMocks()
-  state.project = { repo: 'team/app', executorType: 'dsh', skills: ['skill-one'], mcps: [] }
+  state.project = { repository: { provider: 'github', baseUrl: 'https://github.com', repo: 'team/app', branch: 'HEAD' },
+    executorType: 'dsh', skills: ['skill-one'], mcps: [] }
   state.running = false
   state.written = []
   state.syncSkills.mockResolvedValue({ envChanged: false })

@@ -1,5 +1,5 @@
-import type { createProfileLifecycleStore } from './store.js'
-import type { LifecycleIdentity, ProfileServiceOrigin, ProfileServiceResult } from './types.js'
+import { sameIdentity, type createProfileLifecycleStore } from './store.js'
+import type { LifecycleIdentity, ProfileServiceOrigin, ProfileServiceResult, RecoveryServiceState } from './types.js'
 
 export interface ProfileServiceOptions {
   origin?: ProfileServiceOrigin
@@ -26,8 +26,7 @@ export function createProfileLifecycleController(deps: ControllerDependencies) {
   const skipped = (action: string): ProfileServiceResult => ({
     action, ok: true, skipped: true, output: '项目运行意图已变化，跳过过期操作',
   })
-  const sameIdentity = (identity: LifecycleIdentity) =>
-    JSON.stringify(deps.identity(identity.profile)) === JSON.stringify(identity)
+  const isCurrent = (identity: LifecycleIdentity) => sameIdentity(deps.identity(identity.profile), identity)
 
   const execute = async (name: string, action: string, options: ProfileServiceOptions = {}) => {
     if (!['start', 'stop', 'restart', 'status'].includes(action)) throw new Error('unknown action')
@@ -41,7 +40,7 @@ export function createProfileLifecycleController(deps: ControllerDependencies) {
       : before
     return enqueue(name, async () => {
       if (options.signal?.aborted) return skipped(action)
-      if (!sameIdentity(identity)) return skipped(action)
+      if (!isCurrent(identity)) return skipped(action)
       const current = deps.store.read(identity)
       if (action !== 'stop') {
         if (origin === 'user' && current?.revision !== operation?.revision) return skipped(action)
@@ -84,7 +83,7 @@ export function createProfileLifecycleController(deps: ControllerDependencies) {
     removing.add(name)
     try {
       return await enqueue(name, async () => {
-        if (identity && !sameIdentity(identity)) throw new Error('项目实例已变化，请重新确认删除')
+        if (identity && !isCurrent(identity)) throw new Error('项目实例已变化，请重新确认删除')
         const result = await action()
         deps.store.remove(name)
         return result
@@ -98,5 +97,15 @@ export function createProfileLifecycleController(deps: ControllerDependencies) {
     // 创建完成时不能覆盖创建期间用户已经提交的停止请求。
     if (!deps.store.read(identity)) deps.store.begin(identity, 'running')
   }
-  return { execute, remove, rememberRunning }
+  const isBusy = (name: string) => pending.has(name) || removing.has(name)
+  // status 同样持有脚本的排他锁。仅让单次进程查询入队，释放后才允许后续恢复进入 execute。
+  const inspect = async (identity: LifecycleIdentity, probe: () => Promise<RecoveryServiceState>) => {
+    const name = identity.profile
+    if (isBusy(name)) throw new Error('项目正在执行服务操作，暂缓检查')
+    return enqueue(name, async () => {
+      if (removing.has(name) || !isCurrent(identity)) throw new Error('项目实例已变化，取消检查')
+      return probe()
+    })
+  }
+  return { execute, remove, rememberRunning, isBusy, inspect }
 }

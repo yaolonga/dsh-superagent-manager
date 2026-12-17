@@ -252,7 +252,7 @@ describe('Manager CLI 到真实隔离安装器的集成', () => {
   })
 
   it.each([
-    ['旧--update', ['--update', 'v0.4.0', '--repo', repo], 2],
+    ['指定Release', ['update', '--tag', 'v0.4.0', '--repo', repo], 2],
     ['最新Release', ['update', '--repo', repo], 3],
   ])('%s沿用同一隔离安装和active协议', async (_label, argv, requests) => {
     const assetUrl = `https://github.com/${repo}/releases/download/v0.4.0/${packageName}-0.4.0.tgz`

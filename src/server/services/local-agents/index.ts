@@ -11,6 +11,7 @@ import { PATHS, PROFILES, RUNTIME, isPortListening, proxyEnv, run } from '../../
 import {
   RUNTIME_HOME,
   USES_WSL,
+  WSL_INFO,
   rtChmod,
   rtExists,
   rtListDir,
@@ -19,11 +20,12 @@ import {
   rtReadText,
   rtRemoveTree,
   rtWriteText,
+  rtWriteTextAtomic,
 } from '../../infra/runtime.js'
 import { envHasKey, readProviderKey, readProviders } from '../catalog.js'
-import { CLAUDE_ENV_HOME, createClaudeCodeAgentAdapter } from './claude-code.js'
-import { CODEX_ENV_HOME, createCodexAgentAdapter } from './codex.js'
+import { createLocalAgentStrategies } from './adapters/index.js'
 import { buildActionMessage, createAgentRuntimeRegistry } from './registry.js'
+import { withLocalModelTestCapability } from './model-test.js'
 import type { LocalAgentRuntimeDeps } from './types.js'
 
 function createDefaultRuntimeDeps(): LocalAgentRuntimeDeps {
@@ -36,6 +38,7 @@ function createDefaultRuntimeDeps(): LocalAgentRuntimeDeps {
     readJson: rtReadJson,
     readText: rtReadText,
     writeText: rtWriteText,
+    writeTextAtomic: rtWriteTextAtomic,
     chmod: rtChmod,
     mkdir: rtMkdir,
     moveDir: async (from, to) => {
@@ -64,16 +67,23 @@ let defaultRegistry: ReturnType<typeof createAgentRuntimeRegistry> | undefined
 export function getAgentRuntimeRegistry() {
   if (!defaultRegistry) {
     const deps = createDefaultRuntimeDeps()
-    defaultRegistry = createAgentRuntimeRegistry(deps, [
-      createCodexAgentAdapter(deps),
-      createClaudeCodeAgentAdapter(deps),
-    ])
+    defaultRegistry = createAgentRuntimeRegistry(deps, createLocalAgentStrategies(deps))
   }
   return defaultRegistry
 }
 
+export function requireProfileExecutor(id = 'dsh') {
+  const executor = getAgentRuntimeRegistry().profileExecutors().find(option => option.id === id)
+  if (!executor) throw new Error('初始执行器或 Profile 挂载方式不受支持')
+  return executor
+}
+
 export async function listLocalAgents(options?: { checkUpdates?: boolean }): Promise<LocalAgentsResponse> {
-  return getAgentRuntimeRegistry().list({ checkUpdate: Boolean(options?.checkUpdates) })
+  const result = await getAgentRuntimeRegistry().list({ checkUpdate: Boolean(options?.checkUpdates) })
+  const label = USES_WSL
+    ? ['WSL', WSL_INFO.distro || process.env.WSL_DISTRO_NAME, WSL_INFO.user].filter(Boolean).join(' · ')
+    : process.platform === 'darwin' ? 'macOS' : 'Linux'
+  return { ...result, agents: await Promise.all(result.agents.map(withLocalModelTestCapability)), runtime: { label, root: PATHS.root } }
 }
 
 export async function probeLocalAgent(
@@ -96,18 +106,9 @@ export async function previewLocalAgentConfig(
 
 export async function resolveProfileAgentRuntimeEnv(profileName: string): Promise<Record<string, string>> {
   const project = readProject(profileName)
-  const overrides: Record<string, string> = {}
-  const codexHome =
-    typeof project.codexHome === 'string' && project.codexHome.trim() ? project.codexHome.trim() : ''
-  if (codexHome) {
-    overrides[CODEX_ENV_HOME] = codexHome
-  }
-  const claudeHome =
-    typeof project.claudeHome === 'string' && project.claudeHome.trim() ? project.claudeHome.trim() : ''
-  if (claudeHome) {
-    overrides[CLAUDE_ENV_HOME] = claudeHome
-  }
-  return getAgentRuntimeRegistry().resolveProfileEnv(Object.keys(overrides).length ? overrides : null, {
+  const registry = getAgentRuntimeRegistry()
+  const overrides = registry.profileEnvOverrides({ ...project })
+  return registry.resolveProfileEnv(Object.keys(overrides).length ? overrides : null, {
     syncFile: true,
   })
 }
@@ -216,8 +217,9 @@ export async function runLocalAgentAction(
   }
 
   const nextAgentsEnv = rtExists(PATHS.agentsEnvFile) ? rtReadText(PATHS.agentsEnvFile) : ''
-  const shouldReload =
+  const shouldReload = action !== 'probe' && (
     action === 'upgrade' || action === 'configure' || action === 'restore' || prevAgentsEnv !== nextAgentsEnv
+  )
   const restartSummary = !shouldReload
     ? { restartedProfiles: [], skippedProfiles: [], pendingRestartProfiles: [] }
     : options?.restartIdle === false
@@ -227,7 +229,7 @@ export async function runLocalAgentAction(
   return {
     ok: true,
     action,
-    agent,
+    agent: await withLocalModelTestCapability(agent),
     ...restartSummary,
     message: buildActionMessage(
       action,

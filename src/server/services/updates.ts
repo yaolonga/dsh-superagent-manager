@@ -10,9 +10,11 @@ import type {
 } from '../../shared/types.js'
 import { readJson } from '../infra/dsh-client.js'
 import { PATHS, getProxyConfig, proxyEnv, run } from '../infra/exec.js'
-import { rtExists, rtReadJson, rtWriteText } from '../infra/runtime.js'
+import { rtEnsureWslRepositoryOwnership, rtExists, rtReadJson, rtWriteText } from '../infra/runtime.js'
 import { overview } from './profile.js'
 import { deployBundle, type BundleDeploymentOptions, type UpdateStateRecord } from './updates/deployment.js'
+import { createBundleRunner, ensureBundleWritable } from './updates/repository.js'
+import { fetchPrebuiltBundle } from './updates/release/network.js'
 import { compareSemver } from './updates/semver.js'
 
 export { compareSemver, isDshCompatible } from './updates/semver.js'
@@ -42,6 +44,10 @@ const managerChecks = new Map<string, Promise<UpdateTargetState>>()
 
 const BUNDLE_DIR = posix.join(PATHS.root, 'bundles', 'dsh-superagent')
 const UPDATE_STATE_FILE = posix.join(PATHS.state, 'superagent-update.json')
+const runBundle = createBundleRunner(BUNDLE_DIR, run)
+const ensureWritableBundle = () => ensureBundleWritable(BUNDLE_DIR, {
+  exists: rtExists, run: runBundle, repairOwnership: rtEnsureWslRepositoryOwnership,
+})
 
 function readManagerPackage(): { version: string; repo: string | null } {
   const here = dirname(fileURLToPath(import.meta.url))
@@ -266,11 +272,11 @@ async function detectSuperagentLocal() {
   const version = String(pkg?.version || '0.0.0')
   const enginesDsh = pkg?.engines?.dsh ? String(pkg.engines.dsh) : null
   const [headRes, tagRes, remoteRes, dshRes] = await Promise.all([
-    rtExists(BUNDLE_DIR) ? run('git', ['-C', BUNDLE_DIR, 'rev-parse', '--short', 'HEAD'], 10_000) : null,
+    rtExists(BUNDLE_DIR) ? runBundle('git', ['-C', BUNDLE_DIR, 'rev-parse', '--short', 'HEAD'], 10_000) : null,
     rtExists(BUNDLE_DIR)
-      ? run('git', ['-C', BUNDLE_DIR, 'describe', '--tags', '--exact-match'], 10_000)
+      ? runBundle('git', ['-C', BUNDLE_DIR, 'describe', '--tags', '--exact-match'], 10_000)
       : null,
-    rtExists(BUNDLE_DIR) ? run('git', ['-C', BUNDLE_DIR, 'remote', 'get-url', 'origin'], 10_000) : null,
+    rtExists(BUNDLE_DIR) ? runBundle('git', ['-C', BUNDLE_DIR, 'remote', 'get-url', 'origin'], 10_000) : null,
     run(posix.join(PATHS.dsh, 'bin', 'dsh'), ['--version'], 10_000),
   ])
   const dshVersion = dshRes.ok ? (dshRes.stdout.split('\n').pop()?.trim() ?? null) : null
@@ -288,8 +294,8 @@ async function fetchRemoteBranchHead(repo: string | null, branch: string): Promi
   if (!repo || !rtExists(BUNDLE_DIR)) return null
   const remoteUrl = `https://github.com/${repo}.git`
   const args = ['-C', BUNDLE_DIR, 'ls-remote', '--heads', remoteUrl, `refs/heads/${branch}`]
-  let res = await run('git', args, 15_000)
-  if (!res.ok) res = await run('git', args, 15_000, proxyEnv())
+  let res = await runBundle('git', args, 15_000)
+  if (!res.ok) res = await runBundle('git', args, 15_000, proxyEnv())
   if (!res.ok || !res.stdout) return null
   const sha = res.stdout.trim().split(/\s+/)[0]
   return sha && /^[a-f0-9]{7,40}$/i.test(sha) ? sha.slice(0, 7) : null
@@ -375,9 +381,9 @@ async function listRunningProfiles(): Promise<string[]> {
 
 async function gitFetchRef(remoteUrl: string, refspec: string) {
   const args = ['-C', BUNDLE_DIR, 'fetch', '--force', remoteUrl, refspec]
-  let res = await run('git', args, 60_000)
+  let res = await runBundle('git', args, 60_000)
   if (!res.ok) {
-    res = await run('git', args, 60_000, proxyEnv())
+    res = await runBundle('git', args, 60_000, proxyEnv())
   }
   return res
 }
@@ -388,6 +394,7 @@ export async function applySuperagentUpdate(requestedTag?: string): Promise<Supe
   }
   superagentOpInFlight = true
   try {
+    await ensureWritableBundle()
     return await doApplySuperagentRelease(requestedTag)
   } finally {
     superagentOpInFlight = false
@@ -400,6 +407,7 @@ export async function applySuperagentSourceUpdate(requestedBranch?: string): Pro
   }
   superagentOpInFlight = true
   try {
+    await ensureWritableBundle()
     return await doApplySuperagentSource(requestedBranch)
   } finally {
     superagentOpInFlight = false
@@ -410,8 +418,8 @@ async function applySuperagentCommit(
   opts: Omit<BundleDeploymentOptions, 'bundleDir' | 'stateFile'>,
 ): Promise<SuperagentApplyResult> {
   const result = await deployBundle(
-    { ...opts, bundleDir: BUNDLE_DIR, stateFile: UPDATE_STATE_FILE },
-    { exists: rtExists, run, pnpm: runPnpm, writeText: rtWriteText },
+    { currentState: rtReadJson<UpdateStateRecord>(UPDATE_STATE_FILE), ...opts, bundleDir: BUNDLE_DIR, stateFile: UPDATE_STATE_FILE },
+    { exists: rtExists, run: runBundle, pnpm: runPnpm, writeText: rtWriteText },
   )
   cachedResponse = null
   if (result.ok && result.needRestart) result.runningProfiles = await listRunningProfiles()
@@ -428,22 +436,27 @@ async function doApplySuperagentRelease(requestedTag?: string): Promise<Superage
   if (!TAG_RE.test(targetTag)) throw new Error(`非法的 Release 标签：${targetTag}`)
   const repo = status.superagent.repo
   if (!repo) throw new Error('未配置 DSH SuperAgent 插件更新源')
+  return applySuperagentCommit({
+    ...await prepareRelease(repo, targetTag),
+    targetLabel: targetTag,
+    dshVersion: status.superagent.dshVersion,
+  })
+}
 
+async function prepareRelease(repo: string, targetTag: string) {
+  const release = await fetchPrebuiltBundle(BUNDLE_DIR, repo, targetTag)
+  // 保留 tag 的源码与控制脚本，维持既有干净工作区及 Git 回滚契约；产物始终来自正式包。
   const remoteUrl = `https://github.com/${repo}.git`
   const fetchRes = await gitFetchRef(remoteUrl, `refs/tags/${targetTag}:refs/tags/${targetTag}`)
   if (!fetchRes.ok) {
     throw new Error(`拉取 Release ${targetTag} 失败：${fetchRes.stderr || fetchRes.stdout}`)
   }
 
-  const targetCommitRes = await run('git', ['-C', BUNDLE_DIR, 'rev-parse', `${targetTag}^{commit}`], 10_000)
+  const targetCommitRes = await runBundle('git', ['-C', BUNDLE_DIR, 'rev-parse', `${targetTag}^{commit}`], 10_000)
   if (!targetCommitRes.ok) {
     throw new Error(`无法解析标签 ${targetTag}：${targetCommitRes.stderr}`)
   }
-  return applySuperagentCommit({
-    targetCommit: targetCommitRes.stdout.trim(),
-    targetLabel: targetTag,
-    dshVersion: status.superagent.dshVersion,
-  })
+  return { targetCommit: targetCommitRes.stdout.trim(), release }
 }
 
 async function doApplySuperagentSource(requestedBranch?: string): Promise<SuperagentApplyResult> {
@@ -462,7 +475,7 @@ async function doApplySuperagentSource(requestedBranch?: string): Promise<Supera
     throw new Error(`拉取分支 ${branch} 失败：${fetchRes.stderr || fetchRes.stdout}`)
   }
 
-  const targetCommitRes = await run('git', ['-C', BUNDLE_DIR, 'rev-parse', 'FETCH_HEAD'], 10_000)
+  const targetCommitRes = await runBundle('git', ['-C', BUNDLE_DIR, 'rev-parse', 'FETCH_HEAD'], 10_000)
   if (!targetCommitRes.ok) {
     throw new Error(`无法解析分支 ${branch}：${targetCommitRes.stderr}`)
   }
@@ -480,6 +493,7 @@ export async function rollbackSuperagent(): Promise<SuperagentApplyResult> {
   }
   superagentOpInFlight = true
   try {
+    await ensureWritableBundle()
     return await doRollbackSuperagent()
   } finally {
     superagentOpInFlight = false
@@ -490,7 +504,16 @@ async function doRollbackSuperagent(): Promise<SuperagentApplyResult> {
   const record = rtReadJson<UpdateStateRecord>(UPDATE_STATE_FILE)
   if (!record?.previousCommit) throw new Error('没有可回滚的上一版本记录')
   const local = await detectSuperagentLocal()
+  if (record.currentCommit && local.commit !== record.currentCommit.slice(0, local.commit?.length ?? 0))
+    throw new Error('插件版本与更新记录不一致，请先重新检测并更新后再回滚')
+  let prepared: Awaited<ReturnType<typeof prepareRelease>> | undefined
+  if (record.previousRelease) {
+    prepared = await prepareRelease(record.previousRelease.repo, record.previousRelease.tag)
+    if (prepared.targetCommit !== record.previousCommit || prepared.release.sha256 !== record.previousRelease.sha256)
+      throw new Error('上一版本 Release 的提交或发布包摘要已变化，已停止回滚')
+  }
   const result = await applySuperagentCommit({
+    ...prepared,
     targetCommit: record.previousCommit,
     targetLabel: record.previousTag || record.previousCommit.slice(0, 7),
     targetStateTag: record.previousTag,

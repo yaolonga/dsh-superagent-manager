@@ -1,4 +1,6 @@
 const PATHS = {
+  menu: <path d="M3 5.5h18M3 12h18M3 18.5h18" />,
+  close: <path d="M5 5l14 14M19 5 5 19" />,
   overview: (
     <>
       <circle cx="12" cy="12" r="8" />

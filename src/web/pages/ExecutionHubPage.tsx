@@ -5,19 +5,20 @@ import type {
   ExecutionHubNode,
   ManagerServerSettingsResponse,
 } from '@shared/types'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { type ComponentProps, type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
 import { client, copyToClipboard } from '../api/client'
+import { type ExecutionPage, executionTabs } from '../app/navigation'
+import { agentName } from '../components/agent-icons'
+import { Dropdown } from '../components/Dropdown'
 import { Icon } from '../components/Icons'
+import { EnvLocalAgents } from './environment/EnvLocalAgents'
+import { AgentModelTestDialog } from './execution-hub/AgentModelTestDialog'
+import { AgentPreview, HubNode, nodeModelTestUnavailable } from './execution-hub/HubNode'
+import { RemoteAgentConfig } from './execution-hub/RemoteAgentConfig'
+import { LocalAgentAuthTerminalDialog } from './environment/LocalAgentAuthTerminalDialog'
 
-interface Props {
-  onToast(message: string, error?: boolean): void
-  onConfirm(options: {
-    title: string
-    message: string
-    confirmLabel?: string
-    danger?: boolean
-  }): Promise<boolean>
-}
+type Props = ComponentProps<typeof EnvLocalAgents> & { page: ExecutionPage }
+type HubProps = Pick<Props, 'onToast' | 'onConfirm'> & { page: Exclude<ExecutionPage, 'agents'> }
 type ClientType = ExecutionHubClient['type']
 function newToken() {
   // 局域网 HTTP 页面也支持 getRandomValues。
@@ -25,52 +26,79 @@ function newToken() {
   return `dsh_${Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')}`
 }
 const typeLabel = (type: ClientType) => (type === 'executor' ? '远程执行器' : 'SuperAgent')
-const providerTitleKeys = ['displayName', 'name', 'label', 'providerId', 'id', 'provider', 'slug', 'type']
 
-function providerText(value: unknown): string {
-  if (value == null) return ''
-  if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean')
-    return String(value)
-  if (Array.isArray(value)) return value.map(providerText).filter(Boolean).join('、')
-  if (typeof value === 'object') {
-    return Object.entries(value as Record<string, unknown>)
-      .map(([key, entry]) => `${key}: ${providerText(entry)}`)
-      .filter((entry) => !entry.endsWith(': '))
-      .join(' · ')
-  }
-  return ''
+function ExecutionHeader({ page, children }: { page: ExecutionPage; children?: ReactNode }) {
+  return (
+    <>
+      <div className="card-head">
+        <h2>执行器</h2>
+        <span className="spacer" />
+        {children}
+      </div>
+      <div className="seg hub-tabs" role="tablist" aria-label="执行器分类">
+        {executionTabs.map((tab) => (
+          <button
+            key={tab.page}
+            id={`tab-${tab.page}`}
+            type="button"
+            className={page === tab.page ? 'active' : ''}
+            role="tab"
+            aria-selected={page === tab.page}
+            aria-controls="execution-panel"
+            onClick={() => {
+              location.hash = `#/g/${tab.page}`
+            }}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+    </>
+  )
 }
 
-function providerCard(provider: unknown, index: number) {
-  if (typeof provider === 'string' || typeof provider === 'number') {
-    return { title: String(provider), details: [] as Array<[string, string]> }
+export function ExecutionHubPage({ page, ...actions }: Props) {
+  if (page !== 'agents') {
+    return <HubClients key={page} page={page} onToast={actions.onToast} onConfirm={actions.onConfirm} />
   }
-  if (!provider || typeof provider !== 'object' || Array.isArray(provider)) {
-    return { title: `执行 Agent ${index + 1}`, details: [['能力', providerText(provider) || '已上报']] }
-  }
-  const values = provider as Record<string, unknown>
-  const titleKey = providerTitleKeys.find((key) => typeof values[key] === 'string' && values[key].trim())
-  const details: Array<[string, string]> = []
-  for (const [key, value] of Object.entries(values)) {
-    if (key === titleKey || value == null) continue
-    const text = providerText(value)
-    if (text) details.push([key, text])
-  }
-  return { title: titleKey ? String(values[titleKey]) : `执行 Agent ${index + 1}`, details }
+  return (
+    <div className="page-stack">
+      <section className="card mgr-card hub-page-card">
+        <ExecutionHeader page={page} />
+        <div className="scroll-pane hub-local-list" id="execution-panel" role="tabpanel" aria-labelledby={`tab-${page}`}>
+          <EnvLocalAgents {...actions} />
+        </div>
+      </section>
+    </div>
+  )
 }
 
-export function ExecutionHubPage({ onToast, onConfirm }: Props) {
+function HubClients({ page, onToast, onConfirm }: HubProps) {
   const [nodes, setNodes] = useState<ExecutionHubNode[]>([])
   const [clients, setClients] = useState<ExecutionHubClient[]>([])
   const [connectionAddresses, setConnectionAddresses] = useState<ExecutionHubConnectionAddress[]>([])
   const [settings, setSettings] = useState<ManagerServerSettingsResponse | null>(null)
-  const [tab, setTab] = useState<ClientType>('executor')
+  const tab: ClientType = page === 'execution-hub' ? 'executor' : 'superagent'
   const [creating, setCreating] = useState(false)
   const [draft, setDraft] = useState({ name: '', type: 'executor' as ClientType, token: '' })
   const [viewing, setViewing] = useState<ExecutionHubClient | null>(null)
+  const [selectedAddress, setSelectedAddress] = useState('')
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
-  const [expandedProviders, setExpandedProviders] = useState<Record<string, boolean>>({})
   const [busy, setBusy] = useState(false)
+  const [agentConfig, setAgentConfig] = useState<{ node: ExecutionHubNode; providerId: string }>()
+  const [agentTest, setAgentTest] = useState<{ node: ExecutionHubNode; providerId: string }>()
+  const [agentLogin, setAgentLogin] = useState<{ node: ExecutionHubNode; providerId: string }>()
+  const configNode = agentConfig && (nodes.find(node => node.nodeId === agentConfig.node.nodeId
+    && node.executorClientId === agentConfig.node.executorClientId) ?? { ...agentConfig.node, nodeConnected: false })
+  const currentTestNode = agentTest && nodes.find(node => node.nodeId === agentTest.node.nodeId)
+  const testNodeReplaced = !!(agentTest && currentTestNode && (
+    currentTestNode.executorClientId !== agentTest.node.executorClientId
+    || currentTestNode.node.nodeIncarnation !== agentTest.node.node.nodeIncarnation
+  ))
+  const testNode = agentTest && (currentTestNode && !testNodeReplaced
+    ? currentTestNode : { ...agentTest.node, nodeConnected: false })
+  const testProvider = agentTest && testNode?.node.providers.find(provider => provider.providerId === agentTest.providerId)
+  const testCapability = agentTest && testNode?.node.agentModelTest?.providers.find(provider => provider.providerId === agentTest.providerId)
 
   const load = useCallback(async () => {
     try {
@@ -90,6 +118,10 @@ export function ExecutionHubPage({ onToast, onConfirm }: Props) {
   }, [load])
 
   const clientsByType = useMemo(() => clients.filter((item) => item.type === tab), [clients, tab])
+  const activeAddress = useMemo(
+    () => connectionAddresses.find((item) => item.url === selectedAddress) ?? connectionAddresses[0] ?? null,
+    [connectionAddresses, selectedAddress],
+  )
   const configOf = (item: ExecutionHubClient, address: string) =>
     item.type === 'executor'
       ? {
@@ -100,6 +132,8 @@ export function ExecutionHubPage({ onToast, onConfirm }: Props) {
       : {
           remoteServer: {
             enabled: true,
+            serverEnabled: false,
+            clientEnabled: false,
             hub: { enabled: true, endpointUrl: `${address}/ws/execution-hub/controller`, token: item.token },
           },
         }
@@ -171,13 +205,10 @@ export function ExecutionHubPage({ onToast, onConfirm }: Props) {
   return (
     <div className="page-stack">
       <section className="card mgr-card hub-page-card">
-        <div className="card-head">
-          <div>
-            <h2>执行器 Hub</h2>
-          </div>
-          <span className="spacer" />
+        <ExecutionHeader page={page}>
           <a className="btn" href="#/g/server-settings">服务器配置</a>
           <button
+            type="button"
             className="primary"
             onClick={() => {
               setDraft({ name: '', type: tab, token: newToken() })
@@ -186,17 +217,35 @@ export function ExecutionHubPage({ onToast, onConfirm }: Props) {
           >
             新增节点
           </button>
-        </div>
+        </ExecutionHeader>
         {settings && (
           <div className="hub-addresses" title={`监听 ${formatServerAddress(settings.active)}`}>
             <span className="hub-address-label">连接地址</span>
-            {connectionAddresses.length ? (
-              connectionAddresses.map((endpoint) => (
-                <span className="hub-interface-address" key={`${endpoint.interfaceName}-${endpoint.address}`}>
-                  <span>{endpoint.interfaceName}</span>
-                  <code>{endpoint.url}</code>
-                </span>
-              ))
+            {connectionAddresses.length && activeAddress ? (
+              <>
+                <Dropdown
+                  className="hub-address-select"
+                  value={activeAddress.url}
+                  searchable={connectionAddresses.length > 8}
+                  searchPlaceholder="搜索网卡或地址…"
+                  options={connectionAddresses.map((endpoint) => ({
+                    value: endpoint.url,
+                    label: endpoint.url,
+                    sub: endpoint.interfaceName,
+                  }))}
+                  onChange={setSelectedAddress}
+                />
+                {connectionAddresses.length > 1 && (
+                  <span className="tag">共 {connectionAddresses.length} 个网卡</span>
+                )}
+                <button
+                  type="button"
+                  className="sm"
+                  onClick={() => void copy(activeAddress.url)}
+                >
+                  复制地址
+                </button>
+              </>
             ) : (
               <span className="muted">未发现可用网卡 IP</span>
             )}
@@ -205,51 +254,35 @@ export function ExecutionHubPage({ onToast, onConfirm }: Props) {
             )}
           </div>
         )}
-        <div className="seg hub-tabs" role="tablist">
-          <button
-            className={tab === 'executor' ? 'active' : ''}
-            role="tab"
-            aria-selected={tab === 'executor'}
-            onClick={() => setTab('executor')}
-          >
-            执行器
-          </button>
-          <button
-            className={tab === 'superagent' ? 'active' : ''}
-            role="tab"
-            aria-selected={tab === 'superagent'}
-            onClick={() => setTab('superagent')}
-          >
-            SuperAgent
-          </button>
-        </div>
-        <div className="scroll-pane hub-client-list">
+        <div className="scroll-pane hub-client-list" id="execution-panel" role="tabpanel" aria-labelledby={`tab-${page}`}>
           {!clientsByType.length ? (
             <p className="muted hub-empty">暂无客户端</p>
           ) : (
             <>
               {clientsByType.map((item) => {
-                const displayedNodes = nodes.filter((node) => item.nodeIds?.includes(node.nodeId))
+                const displayedNodes = nodes.filter((node) => item.nodeIds.includes(node.nodeId))
                 return (
                   <article className="hub-client" key={item.id}>
                     <div className="hub-client-main">
                       <button
+                        type="button"
                         className="hub-expand"
                         onClick={() =>
                           setExpanded((current) => ({ ...current, [item.id]: !current[item.id] }))
                         }
                         aria-expanded={!!expanded[item.id]}
                       >
-                        <span>{expanded[item.id] ? '▾' : '▸'}</span>
+                        <Icon name="caret" />
                         <strong>{item.name}</strong>
+                        <span className={`tag ${item.connected && !item.revokedAt ? 'ok' : 'warn'}`}>
+                          {item.revokedAt ? '已撤销' : item.connected ? '已连接' : '未连接'}
+                        </span>
+                        <span className="hub-client-count">{displayedNodes.length} 个节点</span>
+                        {!expanded[item.id] && item.type === 'executor' && <AgentPreview nodes={displayedNodes} />}
                       </button>
-                      <span className={`tag ${item.revokedAt ? 'warn' : item.connected ? 'ok' : 'warn'}`}>
-                        {item.revokedAt ? '已撤销' : item.connected ? '已连接' : '未连接'}
-                      </span>
-                      <span className="hub-client-count">{displayedNodes.length} 个节点</span>
                       <div className="actions">
-                        <button onClick={() => setViewing(item)}>查看连接配置</button>
-                        <button disabled={busy || !!item.revokedAt} onClick={() => void revoke(item)}>
+                        <button type="button" onClick={() => setViewing(item)}>查看连接配置</button>
+                        <button type="button" disabled={busy || !!item.revokedAt} onClick={() => void revoke(item)}>
                           撤销
                         </button>
                       </div>
@@ -258,119 +291,13 @@ export function ExecutionHubPage({ onToast, onConfirm }: Props) {
                       <div className="hub-client-details">
                         {item.type === 'executor' ? (
                           displayedNodes.length ? (
-                            <div className="hub-node-grid">
-                              {displayedNodes.map((node) => (
-                                <section className="hub-node-card" key={node.nodeId}>
-                                  <header className="hub-node-card-head">
-                                    <div className="hub-node-identity">
-                                      <span
-                                        className={`hub-node-indicator ${node.nodeConnected ? 'online' : ''}`}
-                                      />
-                                      <div>
-                                        <strong>{node.node?.hostname ?? node.nodeId}</strong>
-                                        <code>{node.nodeId}</code>
-                                      </div>
-                                    </div>
-                                    <span className={`hub-node-status ${node.nodeConnected ? 'online' : ''}`}>
-                                      {node.nodeConnected ? '在线' : '离线'}
-                                    </span>
-                                  </header>
-                                  {node.node ? (
-                                    <div className="hub-node-meta">
-                                      {node.node.platform && (
-                                        <span>
-                                          <small>系统</small>
-                                          {node.node.platform}
-                                          {node.node.arch ? ` · ${node.node.arch}` : ''}
-                                        </span>
-                                      )}
-                                      {typeof node.node.activeAttemptCount === 'number' && (
-                                        <span>
-                                          <small>运行中任务</small>
-                                          {node.node.activeAttemptCount}
-                                        </span>
-                                      )}
-                                    </div>
-                                  ) : (
-                                    <p className="hub-node-empty">等待节点连接</p>
-                                  )}
-                                  <div className="hub-agent-section">
-                                    <div className="hub-agent-section-title">
-                                      能力 <span>{node.node?.providers?.length ?? 0}</span>
-                                    </div>
-                                    {node.node?.providers?.length ? (
-                                      <div className="hub-agent-grid">
-                                        {node.node.providers.map((provider, index) => {
-                                          const card = providerCard(provider, index)
-                                          const providerKey = `${node.nodeId}:${card.title}:${index}`
-                                          const providerExpanded = !!expandedProviders[providerKey]
-                                          return (
-                                              <article
-                                                className={`hub-agent-card${providerExpanded ? ' expanded' : ''}`}
-                                                key={providerKey}
-                                              >
-                                                <div className="hub-agent-row">
-                                                  <span className="hub-agent-icon" aria-hidden="true">
-                                                    <Icon name="server" size={15} />
-                                                  </span>
-                                                  <strong title={card.title}>{card.title}</strong>
-                                                  {card.details.length > 0 && (
-                                                    <button
-                                                      type="button"
-                                                      className="hub-agent-detail-toggle"
-                                                      aria-expanded={providerExpanded}
-                                                      onClick={() => setExpandedProviders((current) => ({
-                                                        ...current,
-                                                        [providerKey]: !current[providerKey],
-                                                      }))}
-                                                    >
-                                                      {providerExpanded ? '收起' : '详细'}
-                                                    </button>
-                                                  )}
-                                                </div>
-                                                {providerExpanded && card.details.length > 0 && (
-                                                  <dl className="hub-agent-details">
-                                                    {card.details.map(([key, value]) => (
-                                                      <div key={key}>
-                                                        <dt>{key}</dt>
-                                                        <dd>{value}</dd>
-                                                      </div>
-                                                    ))}
-                                                  </dl>
-                                                )}
-                                              </article>
-                                          )
-                                        })}
-                                      </div>
-                                    ) : (
-                                      <p className="hub-node-empty">尚未上报执行 Agent 能力</p>
-                                    )}
-                                  </div>
-                                  <footer className="hub-node-actions">
-                                    <button
-                                      disabled={busy || !node.nodeConnected}
-                                      onClick={() => void action(node, 'start')}
-                                    >
-                                      启动
-                                    </button>
-                                    <button
-                                      disabled={busy || !node.nodeConnected}
-                                      onClick={() => void action(node, 'restart')}
-                                    >
-                                      重启
-                                    </button>
-                                    <button
-                                      disabled={busy || !node.nodeConnected}
-                                      onClick={() => void action(node, 'stop')}
-                                    >
-                                      停止
-                                    </button>
-                                  </footer>
-                                </section>
-                              ))}
-                            </div>
+                            displayedNodes.map((node) => (
+                              <HubNode key={node.nodeId} node={node} busy={busy} onAction={action}
+                                onConfigure={(target, providerId) => setAgentConfig({ node: target, providerId })}
+                                onTest={(target, providerId) => setAgentTest({ node: target, providerId })} />
+                            ))
                           ) : (
-                              <p className="hub-node-empty">等待节点连接</p>
+                            <p className="hub-node-empty">等待节点连接</p>
                           )
                         ) : (
                           <div className="hub-linked-nodes">
@@ -378,7 +305,7 @@ export function ExecutionHubPage({ onToast, onConfirm }: Props) {
                               displayedNodes.map((node) => (
                                 <span className="hub-linked-node" key={node.nodeId}>
                                   <i className={`hub-node-indicator ${node.nodeConnected ? 'online' : ''}`} />
-                                  {node.node?.hostname ?? node.nodeId}
+                                  {node.node.hostname}
                                   <code>{node.nodeId}</code>
                                 </span>
                               ))
@@ -452,8 +379,8 @@ export function ExecutionHubPage({ onToast, onConfirm }: Props) {
               </div>
             </div>
             <div className="modal-foot">
-              <button onClick={() => setCreating(false)}>取消</button>
-              <button className="primary" disabled={busy || !draft.name.trim()} onClick={() => void submit()}>
+              <button type="button" onClick={() => setCreating(false)}>取消</button>
+              <button type="button" className="primary" disabled={busy || !draft.name.trim()} onClick={() => void submit()}>
                 创建
               </button>
             </div>
@@ -490,21 +417,42 @@ export function ExecutionHubPage({ onToast, onConfirm }: Props) {
                   <button type="button" onClick={() => void copy(viewing.id)}>复制 ID</button>
                 </div>
               )}
-              {configsOf(viewing).map(({ interfaceName, address, url, config }) => (
-                <section className="hub-address-config" key={`${interfaceName}-${address}`}>
-                  <div className="card-head">
-                    <strong>
-                      {interfaceName} · {address}
-                    </strong>
-                    <span className="spacer" />
-                    <button onClick={() => void copy(JSON.stringify(config, null, 2))}>复制此地址配置</button>
-                  </div>
-                  <p className="muted">{url}</p>
-                  <pre className="code-block">{JSON.stringify(config, null, 2)}</pre>
-                </section>
-              ))}
+              {(() => {
+                const allConfigs = configsOf(viewing)
+                const activeConfig =
+                  allConfigs.find((item) => item.url === activeAddress?.url) ?? allConfigs[0] ?? null
+                if (!activeConfig) {
+                  return <p className="muted">未发现可用连接地址</p>
+                }
+                return (
+                  <section className="hub-address-config">
+                    <div className="card-head hub-config-head">
+                      <Dropdown
+                        className="hub-address-select"
+                        value={activeConfig.url}
+                        searchable={allConfigs.length > 8}
+                        options={allConfigs.map((item) => ({
+                          value: item.url,
+                          label: `${item.interfaceName} · ${item.address}`,
+                          sub: item.url,
+                        }))}
+                        onChange={setSelectedAddress}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void copy(JSON.stringify(activeConfig.config, null, 2))}
+                      >
+                        复制此地址配置
+                      </button>
+                    </div>
+                    <p className="muted mono">{activeConfig.url}</p>
+                    <pre className="code-block">{JSON.stringify(activeConfig.config, null, 2)}</pre>
+                  </section>
+                )
+              })()}
               <div className="actions">
                 <button
+                  type="button"
                   onClick={() =>
                     void copy(
                       JSON.stringify(
@@ -522,12 +470,64 @@ export function ExecutionHubPage({ onToast, onConfirm }: Props) {
                 >
                   复制全部配置
                 </button>
-                <button onClick={() => void copy(viewing.token)}>复制 Token</button>
+                <button type="button" onClick={() => void copy(viewing.token)}>复制 Token</button>
               </div>
             </div>
           </div>
         </div>
       )}
+      {agentConfig && configNode && <RemoteAgentConfig node={configNode} providerId={agentConfig.providerId}
+        onClose={() => setAgentConfig(undefined)} onSaved={() => void load()} />}
+      {agentTest && testNode && (
+        (() => {
+          const authCapability = testNode.node.agentAuthTerminal?.providers.find(item => item.providerId === agentTest.providerId)
+          const openLogin = authCapability ? () => {
+            if (authCapability.credentialCompatibility === 'conflicts'
+              && !window.confirm('该智能体已知会把 CLI 登录凭据与 Provider 凭据保存在同一位置。继续后，CLI 可能替换现有 Provider 凭据。是否仍要继续？')) return
+            if (authCapability.credentialCompatibility === 'unknown'
+              && !window.confirm('Manager 尚未确认该智能体的 CLI 登录凭据与 Provider 凭据是否独立。继续登录可能改变当前 Provider 认证。是否仍要继续？')) return
+            setAgentLogin({ node: agentTest.node, providerId: agentTest.providerId })
+            setAgentTest(undefined)
+          } : undefined
+          return (
+        <AgentModelTestDialog
+          agentId={agentTest.providerId} agentName={agentName(agentTest.providerId)} location={testNode.node.hostname}
+          defaultLabel="沿用节点默认模型"
+          modelOverride={testCapability?.modelOverride === true}
+          models={[
+            ...(testProvider?.defaultModel ? [testProvider.defaultModel] : []),
+            ...(testProvider?.models?.map(model => model.slug) ?? []),
+          ]}
+          unavailableReason={testNodeReplaced ? '节点连接已更换，请关闭弹窗并重新选择智能体。'
+            : nodeModelTestUnavailable(testNode, agentTest.providerId)}
+          onRun={(input, signal) => client.testNodeAgentModel(
+            agentTest.node.nodeId, agentTest.node.executorClientId, agentTest.node.node.nodeIncarnation,
+            agentTest.providerId, input, signal,
+          )}
+          onLogin={openLogin}
+          onClose={() => setAgentTest(undefined)}
+        />
+          )
+        })()
+      )}
+      {agentLogin && (
+        <LocalAgentAuthTerminalDialog
+          agentId={agentLogin.providerId}
+          agentName={agentName(agentLogin.providerId)}
+          location={`远程执行器 · ${agentLogin.node.node.hostname}`}
+          credentialLocation="该 AgentHost 节点"
+          socketUrl={remoteAuthTerminalUrl(agentLogin.node, agentLogin.providerId)}
+          onClose={() => { setAgentLogin(undefined); void load() }}
+        />
+      )}
     </div>
   )
+}
+
+function remoteAuthTerminalUrl(node: ExecutionHubNode, providerId: string): string {
+  const scheme = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+  const url = new URL(`${scheme}//${window.location.host}/ws/remote-agent-auth/${encodeURIComponent(node.nodeId)}/${encodeURIComponent(providerId)}`)
+  url.searchParams.set('executorClientId', node.executorClientId)
+  url.searchParams.set('nodeIncarnation', node.node.nodeIncarnation)
+  return url.toString()
 }

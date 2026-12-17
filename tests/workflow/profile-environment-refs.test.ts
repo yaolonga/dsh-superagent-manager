@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { layout } from '../../src/server/infra/config.js'
 
 /** 只替换文件系统和服务进程边界，调用真实保存服务、绑定、变量合并及渲染。 */
 const disk = vi.hoisted(() => {
@@ -47,11 +48,14 @@ vi.mock('../../src/server/infra/dsh-client.js', () => ({
 vi.mock('../../src/server/infra/exec.js', () => ({
   PROJECTS: '/isolated/projects',
   PATHS: {
+    ...layout('/isolated'),
     skillsDir: '/isolated/skills',
     mcpsDir: '/isolated/mcps',
     bin: '/isolated/bin',
     dshHome: '/isolated/dsh-home',
   },
+  run: vi.fn(),
+  proxyEnv: () => ({}),
   isPortListening: () => false,
 }))
 vi.mock('../../src/server/infra/runtime.js', () => ({
@@ -61,6 +65,7 @@ vi.mock('../../src/server/infra/runtime.js', () => ({
   rtReadJson: (path: string) => (disk.files.has(path) ? JSON.parse(disk.files.get(path)!) : undefined),
   rtReadBuffer: (path: string) => Buffer.from(disk.files.get(path) || ''),
   rtWriteText: disk.write,
+  rtWriteTextAtomic: disk.write,
   rtMkdir: disk.mkdir,
   rtChmod: () => {},
   rtIsSymlink: (path: string) => disk.links.has(path),
@@ -81,6 +86,7 @@ vi.mock('../../src/server/infra/runtime.js', () => ({
   toHostPath: (path: string) => path,
   RUNTIME_HOME: '/isolated/home',
   IS_WIN_HOST: false,
+  USES_WSL: false,
 }))
 vi.mock('../../src/server/services/workflow-apply.js', () => ({
   syncExecutorPrepareRuntime: vi.fn(async () => true),
@@ -92,13 +98,13 @@ vi.mock('../../src/server/services/release/service.js', () => ({
 vi.mock('../../src/server/services/mcp-probe.js', () => ({ runMcpProbe: vi.fn() }))
 
 import { readProject } from '../../src/server/infra/dsh-client.js'
-import { getProfileMcpsState } from '../../src/server/services/mcps.js'
+import { getProfileMcpsState } from '../../src/server/services/mcps/bindings.js'
 import {
   saveProfileMcpsConfig,
   saveProfileSharedEnv,
   saveProfileSkillsConfig,
 } from '../../src/server/services/profile/environment.js'
-import { getProfileSkillsState } from '../../src/server/services/skills.js'
+import { getProfileSkillsState } from '../../src/server/services/skills/bindings.js'
 
 const projectDir = '/isolated/projects/demo'
 const deps = {
@@ -115,8 +121,7 @@ beforeEach(() => {
   disk.write(
     `${projectDir}/project.json`,
     JSON.stringify({
-      repo: 'org/app',
-      branch: 'dev',
+      repository: { provider: 'github', baseUrl: 'https://github.com', repo: 'org/app', branch: 'dev' },
       executorType: 'claude-code',
       skills: ['example'],
       mcps: ['example-mcp'],

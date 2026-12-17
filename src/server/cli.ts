@@ -42,7 +42,6 @@ const HELP = `dsh-superagent-manager — 管理 DeepSeek Harness profile 的本�
       --wsl-distro <d> Windows 下指定 WSL 发行版（默认自动检测）
       --open           启动后自动打开系统浏览器
       --print-token    只打印当前 token 和 URL，不启动
-      --update <tag>   兼容旧版 Release 升级命令
   -v, --version        打印已安装 CLI 的版本
   -h, --help           显示这份帮助
 
@@ -74,6 +73,8 @@ if (options.command === 'version') {
 }
 
 const wslDistroArg = options.wslDistro
+const explicitWslDistro = Boolean(wslDistroArg || process.env.DSH_SAM_WSL_DISTRO?.trim())
+if (explicitWslDistro) process.env.DSH_SAM_WSL_DISTRO_EXPLICIT = '1'
 if (wslDistroArg) process.env.DSH_SAM_WSL_DISTRO = wslDistroArg
 // RuntimeAdapter 在加载时选择发行版；必须先应用 CLI 参数再加载。
 const { layout, resolveRuntimeRoot } = await import('./infra/config.js')

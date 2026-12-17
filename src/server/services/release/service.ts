@@ -35,7 +35,7 @@ export async function withProfileWorkflowMutation<T>(profile: string, action: ()
 }
 
 export function resolveReleaseWorkflow(project: ProjectMeta, templateId = project.templateId ?? null) {
-  const branch = project.repository?.branch || project.branch
+  const branch = project.repository?.branch
   const fallbackBranch = branch && branch !== 'HEAD' ? branch : undefined
   let template: ReturnType<typeof getTemplate> | null = null
   let templateError: string | undefined

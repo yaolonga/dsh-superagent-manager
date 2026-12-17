@@ -1,5 +1,5 @@
 import type { McpServerDefinition, SkillEnvField } from '../../../shared/types.js'
-import { mcpEnvVarName } from '../profile-env.js'
+import { mcpEnvVarName } from '../profile-env/values.js'
 
 const MCP_OVERLAY_START = '# BEGIN dsh-sam:mcp'
 const MCP_OVERLAY_END = '# END dsh-sam:mcp'

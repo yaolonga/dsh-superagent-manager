@@ -21,14 +21,10 @@ export interface RepositoryMigrationSelection {
 export interface RepositoryMigrationInput extends RepositoryMigrationSelection {
   name: string
   port: number
-  provider?: 'github' | 'gitea'
-  repositoryProvider?: 'github' | 'gitea'
-  baseUrl?: string
   repo: string
   branch?: string
-  identityRef?: string | null
-  repository?: {
-    provider?: 'github' | 'gitea'
+  repository: {
+    provider: 'github' | 'gitea'
     baseUrl?: string
     identityRef?: string | null
   }
@@ -39,11 +35,11 @@ export function previewRepositoryMigration(sourceName: string, input: Repository
   const sourceRepository = readRepositoryRef(sourceProject)
   if (!sourceRepository) throw new Error(`${sourceName} 没有可迁移的代码库元数据`)
   const target = normalizeRepositoryRef({
-    provider: input.repository?.provider ?? input.repositoryProvider ?? input.provider ?? 'github',
-    baseUrl: input.repository?.baseUrl ?? input.baseUrl,
+    provider: input.repository?.provider,
+    baseUrl: input.repository?.baseUrl,
     repo: input.repo,
     branch: input.branch,
-    identityRef: input.repository?.identityRef ?? input.identityRef,
+    identityRef: input.repository?.identityRef,
   })
   const strategy = requireRepositoryStrategy(target.provider)
   const targetKey = repositoryKey(target.provider, target.baseUrl, target.repo)

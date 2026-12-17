@@ -26,7 +26,7 @@
 
 `dsh-superagent-manager` 正是为了解决这一痛点而生：通过统一的可视化界面**一键创建和管理多个项目对应的 profile**，大幅**简化 GitHub 与飞书配置**（机器人授权、仓库/飞书群绑定、允许名单、作用域防冲突），并支持**插件库与模型 Provider 一次维护、多 profile 共享同步**，配合环境体检与基于 GitHub Releases 的插件更新。
 
-> **定位说明**：`dsh-superagent-manager` 是单用户本地运维控制台，只监听 `127.0.0.1`。它负责编排、隔离与可视化配置，不重造 DSH / SuperAgent 自身概念，底层运行语义仍完全由 DSH 与 SuperAgent 原型承担。
+> `dsh-superagent-manager` 是单用户运维控制台，与执行器 Hub 共用监听地址和端口，默认为 `127.0.0.1:3090`。它负责编排、隔离与可视化配置，底层运行语义由 DSH 与 SuperAgent 原型承担。
 
 ---
 
@@ -38,11 +38,14 @@
   - 自动检测并拦截跨 profile 的资源冲突（仓库、飞书群、clone 目录、端口与宽泛 `@` 策略），确保每个项目边界清晰。
 - **大幅简化 SuperAgent 配置（GitHub / 飞书）**
   - **GitHub 一键接入**：可视化完成机器人账号登录（浏览器 Device Flow 授权或 PAT，独立隔离在 `gh-agent` 配置目录中），自动校验目标仓库写权限，表单式配置仓库、分支与允许名单。
-  - **飞书快速配置**：统一维护全局飞书机器人身份（写入前自动预校验凭据有效性，并在初始化前备份/回滚 `.enc` 密钥文件）；单 profile 表单勾选启用飞书来源、选择/填写群 `chat_id`、接收策略（仅 `@` / 全部）与名单同步群（`syncChat`），免去手写复杂 YAML 补丁。
+  - **飞书快速配置**支持统一维护全局飞书机器人身份（写入前自动预校验凭据有效性，并在初始化前备份/回滚 `.enc` 密钥文件）。可在各 profile 表单启用飞书来源，选择群聊、接收策略（仅 `@` / 全部）与名单同步群（`syncChat`），免去手写复杂 YAML 补丁。
 - **公共插件库（多 Profile 同步）**
   - 支持接入 DSH 插件市场索引检索下载（默认内置索引涵盖 7,000+ 插件）。
   - 支持 `npm` 包名、本地 `link:` 目录以及直接上传 `.zip` / `.tar.gz` 压缩包（纯 Node 解压，内置路径穿越拦截与体积上限保护）。
   - 公共库一次下载维护，创建 profile 时可直接勾选预装，也可随时**同步到多个已有 profile**（不静默重启服务，按需重启生效）。
+- **执行器与本机智能体目录**
+  - 在「执行器」页面管理内置 DSH Worker、Codex、Claude Code 与 24 个 ACP CLI。未安装的 CLI 展示官方安装来源，用户可逐项安装到当前运行根的 `toolchain/agents/`。
+  - 初次初始化内置 Node.js 24.24.0 LTS。已有运行根可在「环境与更新 → 安装引导」单独升级。
 - **共享模型与 Provider 管理（多 Profile 同步）**
   - 在 `models.patch.yml` 统一维护 `openai-completions`、`openai-responses`、`anthropic-messages` 三类 provider，API Key 独立保存在 `env.local`（`0600` 权限）。
   - 支持携带密钥拉取远端 `/models` 模型列表；**一次配置即在多 profile 间共享同步**，同时也支持为单个 profile 单独覆盖指定模型。
@@ -125,10 +128,12 @@
 |---|---|---|
 | `python3` | 必需 | 直接共用系统 `PATH`（profile 服务启停脚本依赖） |
 | `git`（`>= 2.32`） | 必需 | 直接共用系统 `PATH` |
-| `node`（`22.20.0`） | 必需 | 独立内置于 `<运行根>/toolchain/node`（由 `scripts/init.sh` 自动安装） |
+| `node`（`24.24.0` LTS） | 必需 | 独立内置于 `<运行根>/toolchain/node`，首次初始化时安装 |
 | `dsh`（`0.2.1-rc.3`） | 必需 | 独立内置于 `<运行根>/toolchain/dsh`（锁定版本以满足 `engines.dsh` 版本墙） |
 | `gh`（GitHub CLI） | 使用 GitHub 来源时必需 | 置于或软链至 `<运行根>/toolchain/gh/bin/gh`，登录态隔离于 `state/gh-agent-config` |
 | `@larksuite/cli` | 可选（启用飞书时需要） | 安装于 `<运行根>/toolchain/lark`，配置隔离于 `~/.lark-cli-dsh-superagent` |
+
+已有环境会保留当前的内置 Node。可在「环境与更新 → 安装引导」点击「升级内置 Node」，或在 Linux、WSL2、macOS 终端运行 `bash scripts/init.sh --upgrade-node`。自定义运行根时追加 `--root <目录>`。升级会校验安装包并备份旧版到 `<运行根>/_archive/`，只更新内置 Node 和 npm。已运行的服务下次启动时使用新版本。
 
 ---
 
@@ -154,6 +159,18 @@ npm start
 dsh-superagent-manager: http://127.0.0.1:3090/?token=<你的 token>
 ```
 
+开发时可在宿主机一键构建并后台启动，Windows 仍由 Manager 自动检测 WSL。
+
+```bash
+npm run build:start
+npm run build:start -- --wsl-distro Ubuntu-22.04 --open
+npm run manager:stop
+```
+
+每个用户在同一仓库只托管一个后台实例。重复执行 `build:start` 会先构建，成功后再停止旧实例，等新实例的登录页响应后返回。构建失败不会停止旧进程。重启期间 Hub 会短暂断开。`manager:stop` 只停止此脚本托管的实例。若端口由前台 `npm start` 占用，请先在原终端按 `Ctrl+C`。
+
+后台启动不保存 CLI 输出，只显示不含令牌的地址。可用 `--open` 自动登录，也可在 `--` 后指定 `--root`、`--host`、`--port`、`--wsl-distro`。每次启动请传入所需参数。
+
 ### 2. 在 Web 界面一键初始化环境
 
 打开浏览器链接，进入 **「环境 → 安装引导」**，点击 **「一键初始化运行环境」**（可勾选同时安装飞书 CLI）：
@@ -171,6 +188,10 @@ dsh-superagent-manager: http://127.0.0.1:3090/?token=<你的 token>
 1. 在 **「共享模型」** 添加 Provider 并填写 API Key；
 2. 在 **「机器人身份」** 授权登录 GitHub 机器人（如需飞书再配置飞书机器人）；
 3. 点击左侧 **「+ 新建 profile」** 为你的项目一键创建并启动 SuperAgent。
+
+新建 Profile 默认使用内置 DSH。选择本机 Codex 或 Claude Code 时，Manager 会在创建时将其设为 `executor.routing` 的默认目标。本机指插件运行所在的环境，例如 WSL。创建后，在插件的「工单执行智能体」中配置远程节点、默认目标和路由规则。Manager 中的技能与 MCP 挂载方式、工作流模板和服务重启都不会改写派工路由。
+
+沿用已有 Profile 时，请检查 `data/projects/<profile>/project.json`。仓库信息保存在 `repository` 对象中，包含 `provider`、`baseUrl`、`repo`（`owner/name`）和 `branch`。飞书和钉钉的指定群分别保存在 `feishu.chats` 和 `dingtalk.chats` 数组中，每项包含 `chatId`，可选填 `name` 和 `listen`。Manager 不会自动迁移旧版顶层 `repo`、`branch` 或来源下的 `chatId`、`chatIds`。
 
 ### CLI 参数
 
@@ -242,7 +263,7 @@ npm run build
 
 ## 安全模型
 
-- **仅限本机访问**：HTTP 服务严格绑定在 `127.0.0.1`。
+- **监听范围**默认仅限本机。局域网访问可在「系统 → 服务器配置」中选择网卡 IP 或 `0.0.0.0`，保存后重启 Manager。地址和端口分别按命令行参数、环境变量、`config/server.json`、默认值的顺序取值。客户端连接时使用实际网卡 IP。
 - **鉴权机制**：使用常量时间比对（`timingSafeEqual`）校验 token，并签发 `HttpOnly; SameSite=Strict` Cookie。
 - **敏感文件隔离**：API 密钥（`config/env.local`）与访问 token（`state/token`）均以 `0600` 权限落盘（Windows 下同步在 WSL2 内执行 `chmod 600`）。
 - **命令注入防护**：所有外部命令与 `wsl.exe` 桥接均采用参数数组调用，禁止 shell 字符串拼接。

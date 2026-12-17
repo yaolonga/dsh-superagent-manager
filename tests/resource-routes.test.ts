@@ -16,28 +16,31 @@ const service = vi.hoisted(() => ({
   getProfileSharedEnvState: vi.fn(),
 }))
 
-vi.mock('../src/server/services/skills.js', () => ({
-  ...service,
-  batchDeleteSkills: vi.fn(),
-  checkSkillConflicts: vi.fn(),
+vi.mock('../src/server/services/skills/catalog.js', () => ({
+  listSkills: service.listSkills,
   createSkillDir: vi.fn(),
   createSkillScaffold: vi.fn(),
   createSkillWithFiles: vi.fn(),
-  deleteSkill: vi.fn(),
   deleteSkillEntry: vi.fn(),
   getSkillDetail: vi.fn(),
   readSkillFile: vi.fn(),
   saveSkillFile: vi.fn(),
 }))
-vi.mock('../src/server/services/mcps.js', () => ({
-  ...service,
+vi.mock('../src/server/services/skills/bindings.js', () => ({
+  checkSkillConflicts: vi.fn(),
+  getProfileSkillsState: service.getProfileSkillsState,
+}))
+vi.mock('../src/server/services/skills/archives.js', () => ({ importSkillArchive: service.importSkillArchive }))
+vi.mock('../src/server/services/skills/mutations.js', () => ({ batchDeleteSkills: vi.fn(), deleteSkill: vi.fn() }))
+vi.mock('../src/server/services/mcps/definitions.js', () => ({ listMcps: service.listMcps, getMcp: vi.fn() }))
+vi.mock('../src/server/services/mcps/bindings.js', () => ({ getProfileMcpsState: service.getProfileMcpsState }))
+vi.mock('../src/server/services/mcps/mutations.js', () => ({
   batchDeleteMcps: vi.fn(),
   deleteMcp: vi.fn(),
-  getMcp: vi.fn(),
   importMcpsJson: vi.fn(),
   saveMcp: vi.fn(),
-  testMcpConnection: vi.fn(),
 }))
+vi.mock('../src/server/services/mcps/probe.js', () => ({ testMcpConnection: vi.fn() }))
 vi.mock('../src/server/services/templates.js', () => ({
   ...service,
   batchDeleteTemplates: vi.fn(),

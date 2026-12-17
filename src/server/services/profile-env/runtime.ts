@@ -3,6 +3,7 @@ import type { ProfileSharedVar, SkillEnvField } from '../../../shared/types.js'
 import { readProject, resolveProfileSkillEnvPaths } from '../../infra/dsh-client.js'
 import { PATHS, PROJECTS } from '../../infra/exec.js'
 import { rtChmod, rtExecSync, rtExists, rtMkdir, rtReadText, rtWriteText } from '../../infra/runtime.js'
+import { getAgentRuntimeRegistry } from '../local-agents/index.js'
 import { buildProfileSkillEnvManifest, isReservedSkillEnvKey } from './manifest.js'
 import { ENV_KEY_RE, mcpEnvVarName, resolveEffectiveGroupValues, shellEscape } from './values.js'
 
@@ -93,7 +94,7 @@ export function writeProfileRuntimeEnv(
   const rawBaseBranch =
     state?.baseBranch !== undefined
       ? state.baseBranch.trim()
-      : String(project.repository?.branch ?? project.branch ?? '').trim()
+      : String(project.repository?.branch ?? '').trim()
   const resolvedBaseBranch = !rawBaseBranch || rawBaseBranch === 'HEAD' ? '' : rawBaseBranch
 
   const envFile = posix.join(PROJECTS, profileName, 'skills.env')
@@ -102,13 +103,8 @@ export function writeProfileRuntimeEnv(
   if (resolvedBaseBranch) {
     envLines.push(`export DSH_SUPERAGENT_BASE_BRANCH=${shellEscape(resolvedBaseBranch)}`)
   }
-  const codexHome = typeof project.codexHome === 'string' ? project.codexHome.trim() : ''
-  if (codexHome?.startsWith('/')) {
-    envLines.push(`export DSH_SUPERAGENT_CODEX_HOME=${shellEscape(codexHome)}`)
-  }
-  const claudeHome = typeof project.claudeHome === 'string' ? project.claudeHome.trim() : ''
-  if (claudeHome?.startsWith('/')) {
-    envLines.push(`export DSH_SUPERAGENT_CLAUDE_HOME=${shellEscape(claudeHome)}`)
+  for (const [key, value] of Object.entries(getAgentRuntimeRegistry().profileEnvOverrides({ ...project }))) {
+    envLines.push(`export ${key}=${shellEscape(value)}`)
   }
   for (const id of skills) {
     const vars = skillEnv[id]

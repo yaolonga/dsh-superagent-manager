@@ -1,11 +1,6 @@
 import { isIP } from 'node:net'
 import { networkInterfaces } from 'node:os'
-
-export interface HubConnectionAddress {
-  interfaceName: string
-  address: string
-  url: string
-}
+import type { ExecutionHubConnectionAddress } from '../../../shared/types.js'
 
 /** Returns connectable local interface addresses for the configured listener. */
 export function listHubConnectionAddresses(
@@ -13,13 +8,13 @@ export function listHubConnectionAddresses(
   port: number,
   protocol: 'ws' | 'wss',
   interfaces: ReturnType<typeof networkInterfaces> = networkInterfaces(),
-): HubConnectionAddress[] {
-  const result = new Map<string, HubConnectionAddress>()
-  const add = (interfaceName: string, address: string, explicit = false) => {
+): ExecutionHubConnectionAddress[] {
+  const result = new Map<string, ExecutionHubConnectionAddress>()
+  const add = (name: string, address: string, explicit = false) => {
     const version = isIP(address)
-    if (explicit && (address === 'localhost' || address === '::1' || (version === 4 && address.startsWith('127.')))) {
-      interfaceName = '本机'
-    } else if (version ? isUnusableAddress(address, version) : !explicit || !isHostname(address)) return
+    const local = explicit && (address === 'localhost' || address === '::1' || (version === 4 && address.startsWith('127.')))
+    if (!local && (version ? isUnusableAddress(address, version) : !explicit || !isHostname(address))) return
+    const interfaceName = local ? '本机' : name
     const authority = version === 6 ? `[${address}]` : address
     const url = `${protocol}://${authority}:${port}`
     result.set(`${interfaceName}\0${address}`, { interfaceName, address, url })

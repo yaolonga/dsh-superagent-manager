@@ -9,15 +9,17 @@ import type {
 } from '@shared/types'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { client } from './api/client'
-import { globalPageTitles, parseHash, resolvePanelUrl } from './app/navigation'
+import { MenuButton, NavigationDrawer, useNavigationDrawer } from './app/NavigationDrawer'
+import { PanelControls } from './app/PanelControls'
+import { type RouteState, globalPageTitles, isExecutionPage, parseHash } from './app/navigation'
 import { DialogModal, type DialogRequest } from './components/Dialog'
-import { type RouteState, Sidebar, type ThemeMode, profileLabel } from './components/Sidebar'
+import { Sidebar, type ThemeMode, profileLabel } from './components/Sidebar'
 import { ManagerUpdateNotice } from './components/manager-updates/ManagerUpdateNotice'
 import { EnvPage } from './pages/EnvPage'
 import { ExecutionHubPage } from './pages/ExecutionHubPage'
 import { FaqPage } from './pages/FaqPage'
 import { IdentityPage } from './pages/IdentityPage'
-import { McpsPage } from './pages/McpsPage'
+import { McpsPage } from './pages/mcps/McpsPage'
 import { ModelsPage } from './pages/ModelsPage'
 import { NewProfilePage } from './pages/NewProfilePage'
 import { OverviewPage } from './pages/OverviewPage'
@@ -26,10 +28,11 @@ import { ProfileConfigPage } from './pages/ProfileConfigPage'
 import { ProfileLogsPage } from './pages/ProfileLogsPage'
 import { ProfileOverviewPage } from './pages/ProfileOverviewPage'
 import { ServerSettingsPage } from './pages/ServerSettingsPage'
-import { SkillsPage } from './pages/SkillsPage'
+import { SkillsPage } from './pages/skills/SkillsPage'
 import { TemplatesPage } from './pages/TemplatesPage'
 
 export function App() {
+  const drawer = useNavigationDrawer()
   const [route, setRoute] = useState<RouteState>(parseHash)
   const [overview, setOverview] = useState<OverviewResponse | null>(null)
   const [catalog, setCatalog] = useState<CatalogResponse | null>(null)
@@ -333,19 +336,7 @@ export function App() {
   const activeBusy = route.kind === 'p' ? busyProfiles.get(route.name) : undefined
   const isPanel = route.kind === 'p' && route.page === 'panel'
   const panelProxyEnabled = overview?.panelProxyEnabled !== false
-  const proxiedPanelHref = activeProfile?.panelUrl ?? null
-  const directPanelHref =
-    activeProfile?.directPanelUrl ??
-    (activeProfile?.port && activeProfile?.panelUrl
-      ? `http://127.0.0.1:${activeProfile.port}/${activeProfile.panelUrl.includes('?') ? `?${activeProfile.panelUrl.split('?')[1]}` : ''}`
-      : null)
-  const activePanelHref = panelProxyEnabled ? proxiedPanelHref : directPanelHref
-  const proxiedDisplayUrl = proxiedPanelHref
-    ? `${window.location.origin}${proxiedPanelHref.split('?')[0]}`
-    : activeProfile
-      ? `${window.location.origin}/panel/${encodeURIComponent(activeProfile.name)}/`
-      : ''
-  const directDisplayUrl = activeProfile?.port ? `http://127.0.0.1:${activeProfile.port}/` : ''
+  const activePanelHref = panelProxyEnabled ? activeProfile?.panelUrl : activeProfile?.directPanelUrl
 
   const handleTogglePanelProxy = async () => {
     if (togglingPanelProxy) return
@@ -362,10 +353,11 @@ export function App() {
     }
   }
 
+  const instanceName = route.kind === 'p' ? profileLabel(activeProfile) || route.name : ''
   const pageTitle =
     route.kind === 'g'
       ? (globalPageTitles[route.page] ?? '总览')
-      : `${profileLabel(activeProfile) || route.name} · ${{ overview: '概览', manage: '概览', source: '配置', config: '配置', panel: '面板', logs: '日志' }[route.page] ?? ''}`
+      : ({ source: '配置', config: '配置', panel: '面板', logs: '日志' }[route.page] ?? '概览')
 
   const pageSubtitle =
     route.kind === 'p'
@@ -383,104 +375,42 @@ export function App() {
 
   return (
     <div className="app">
-      <Sidebar
-        route={route}
-        overview={overview}
-        catalog={catalog}
-        doctor={doctor}
-        identities={identities}
-        expanded={expanded}
-        busyProfiles={busyProfiles}
-        theme={theme}
-        onToggleExpand={toggleExpand}
-        onNavigate={navigate}
-        onRefresh={() => load()}
-        onRemoveProfile={handleRemoveProfile}
-        onThemeChange={applyTheme}
-      />
+      <NavigationDrawer drawer={drawer}>
+        <Sidebar
+          route={route}
+          overview={overview}
+          doctor={doctor}
+          identities={identities}
+          expanded={expanded}
+          busyProfiles={busyProfiles}
+          theme={theme}
+          onDismiss={drawer.mobile ? drawer.close : undefined}
+          onToggleExpand={toggleExpand}
+          onNavigate={navigate}
+          onRefresh={() => load()}
+          onRemoveProfile={handleRemoveProfile}
+          onThemeChange={applyTheme}
+        />
+      </NavigationDrawer>
 
       <main className="main">
         <div className="main-head">
-          <h1>{pageTitle}</h1>
+          <MenuButton drawer={drawer} />
+          <h1>
+            {instanceName && <span title={instanceName}>{instanceName}</span>}
+            {instanceName ? ` · ${pageTitle}` : pageTitle}
+          </h1>
           {pageSubtitle ? <span className="sub">{pageSubtitle}</span> : null}
           {isPanel && activeProfile ? (
-            <div className="panel-head-meta">
-              <div className={`panel-addr${panelProxyEnabled ? ' active' : ' dim'}`}>
-                <span className="panel-addr-tag">代理</span>
-                {proxiedPanelHref && panelProxyEnabled ? (
-                  <a
-                    href={proxiedPanelHref}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    title={proxiedDisplayUrl}
-                  >
-                    <code>{proxiedDisplayUrl}</code>
-                  </a>
-                ) : (
-                  <code title={proxiedDisplayUrl}>
-                    {proxiedDisplayUrl}
-                    {!panelProxyEnabled ? '（已关）' : ''}
-                  </code>
-                )}
-              </div>
-              <div className={`panel-addr${!panelProxyEnabled ? ' active' : ''}`}>
-                <span className="panel-addr-tag">原始</span>
-                {directPanelHref ? (
-                  <a
-                    href={directPanelHref}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    title={directDisplayUrl}
-                  >
-                    <code>{directDisplayUrl}</code>
-                  </a>
-                ) : (
-                  <code>{directDisplayUrl || '未分配端口'}</code>
-                )}
-              </div>
-            </div>
-          ) : null}
-          <span className="spacer" />
-          {isPanel && activeProfile ? (
-            <span className="head-actions">
-              <button
-                type="button"
-                role="switch"
-                aria-checked={panelProxyEnabled}
-                disabled={togglingPanelProxy}
-                className={`panel-switch${panelProxyEnabled ? ' on' : ''}`}
-                onClick={handleTogglePanelProxy}
-                title={
-                  panelProxyEnabled
-                    ? '点击关闭反代，改为直连 127.0.0.1'
-                    : '点击开启反代，统一经由入口端口转发'
-                }
-              >
-                <span className="panel-switch-track">
-                  <span className="panel-switch-thumb" />
-                </span>
-                <span className="panel-switch-label">反代</span>
-              </button>
-              {activePanelHref ? (
-                <a
-                  className="btn primary"
-                  href={resolvePanelUrl(activePanelHref) ?? activePanelHref}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  style={activeBusy ? { pointerEvents: 'none', opacity: 0.45 } : undefined}
-                >
-                  新标签打开
-                </a>
-              ) : null}
-              <button
-                type="button"
-                disabled={Boolean(activeBusy)}
-                onClick={() => handleServiceAction(activeProfile.name, 'restart')}
-              >
-                {activeBusy || '重启服务'}
-              </button>
-            </span>
-          ) : null}
+            <PanelControls
+              profile={activeProfile}
+              proxyEnabled={panelProxyEnabled}
+              toggling={togglingPanelProxy}
+              busy={activeBusy}
+              onToggleProxy={handleTogglePanelProxy}
+              onRestart={() => handleServiceAction(activeProfile.name, 'restart')}
+            />
+          ) : <span className="spacer" />}
           <button type="button" title="重新读取状态" onClick={() => load()}>
             刷新
           </button>
@@ -555,24 +485,22 @@ export function App() {
                   onIdentityUpdated={handleIdentityUpdated}
                   onMarkPendingRestart={markPendingRestart}
                 />
-              ) : route.page === 'execution-hub' ? (
-                <ExecutionHubPage onToast={showToast} onConfirm={askConfirm} />
+              ) : isExecutionPage(route.page) ? (
+                <ExecutionHubPage
+                  page={route.page}
+                  onToast={showToast}
+                  onConfirm={askConfirm}
+                  onMarkPendingRestart={markPendingRestart}
+                  onReloadOverview={() => void load(true)}
+                  onRefreshDoctor={() => {
+                    client.doctor().then(setDoctor).catch(() => {})
+                  }}
+                />
               ) : route.page === 'server-settings' ? (
                 <ServerSettingsPage onToast={showToast} />
-              ) : route.page === 'doctor' ||
-                route.page === 'bootstrap' ||
-                route.page === 'updates' ||
-                route.page === 'agents' ? (
+              ) : route.page === 'doctor' || route.page === 'bootstrap' || route.page === 'updates' ? (
                 <EnvPage
-                  initialTab={
-                    route.page === 'bootstrap'
-                      ? 'bootstrap'
-                      : route.page === 'updates'
-                        ? 'updates'
-                        : route.page === 'agents'
-                          ? 'agents'
-                          : 'doctor'
-                  }
+                  initialTab={route.page}
                   doctor={doctor}
                   platform={platform}
                   overview={overview}
@@ -585,7 +513,6 @@ export function App() {
                   onUpdatesLoaded={setUpdates}
                   onMarkPendingRestart={markPendingRestart}
                   onRemoveProfile={handleRemoveProfile}
-                  onReloadOverview={() => void load(true)}
                   onToast={showToast}
                   onConfirm={askConfirm}
                 />
@@ -655,7 +582,7 @@ export function App() {
       </div>
       <DialogModal dialog={dialog} onClose={closeDialog} />
       <ManagerUpdateNotice
-        suspended={Boolean(dialog) || busyProfiles.size > 0 || !overview}
+        suspended={drawer.open || Boolean(dialog) || busyProfiles.size > 0 || !overview}
         onOpen={() => navigate('#/g/updates')}
       />
     </div>
