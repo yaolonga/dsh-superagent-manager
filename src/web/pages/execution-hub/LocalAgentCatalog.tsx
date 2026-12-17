@@ -16,6 +16,7 @@ interface Props {
   selectedId?: string
   onSelect: (agent?: Agent) => void
   onTest: (agent: Agent) => void
+  onLogin?: (agent: Agent) => void
   children: ReactNode
   defaults?: ReactNode
 }
@@ -134,6 +135,7 @@ export function LocalAgentCatalog({
   selectedId,
   onSelect,
   onTest,
+  onLogin,
   children,
   defaults,
 }: Props) {
@@ -229,6 +231,12 @@ export function LocalAgentCatalog({
       {selected && (
         <AgentManagementDialog key={selected.id} agent={selected} onClose={() => onSelect()}>
           <div className="local-agent-management-actions">
+            {selected.available && selected.capabilities.authentication?.managerTerminal && onLogin
+              && !selected.capabilities.supportedAuthModes?.length && (
+                <button type="button" className="sm" disabled={locked} aria-haspopup="dialog" onClick={() => onLogin(selected)}>
+                  CLI 登录
+                </button>
+              )}
             {installed(selected) && (
               <button type="button" className="sm" aria-haspopup="dialog" disabled={locked || !selected.agentModelTest}
                 aria-describedby={selected.agentModelTest ? undefined : 'local-agent-model-test-unavailable'}

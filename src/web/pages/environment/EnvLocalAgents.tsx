@@ -475,6 +475,7 @@ export function EnvLocalAgents({
         selectedId={selectedAgentId}
         onSelect={(agent) => setSelectedAgentId(agent?.id)}
         onTest={(agent) => setTestAgentId(agent.id)}
+        onLogin={(agent) => void openManagerLogin(agent)}
         defaults={selectedAgent?.supportsExecutionDefaults
           ? <AgentExecutionDefaults key={selectedAgent.id} agent={selectedAgent} disabled={isBusy} onToast={onToast} /> : null}
       >

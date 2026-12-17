@@ -32,7 +32,7 @@ vi.mock('../../src/server/infra/dsh-client.js', () => ({
   readProfilePackage: () => ({ dependencies: {}, bundles: [] }),
 }))
 vi.mock('../../src/server/infra/exec.js', () => ({
-  PATHS: { root: '/isolated', bin: '/isolated/bin', dshHome: '/isolated/dsh-home' },
+  PATHS: { root: '/isolated', node: '/isolated/toolchain/node', bin: '/isolated/bin', dshHome: '/isolated/dsh-home' },
   PROJECTS: '/isolated/projects',
   PROFILES: '/isolated/profiles',
   LOGS: '/isolated/logs',

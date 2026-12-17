@@ -1,16 +1,21 @@
 import type { CliDefinition } from '../distributions/cli.js'
 import { createCodeBuddyAgentAdapter } from './codebuddy/adapter.js'
 import { createGeminiAgentAdapter } from './gemini/adapter.js'
+import { sessionModel } from './session-model.js'
 import { antigravity, cursor, devin, goose, junie, kiro, trae, vibe } from './releases.js'
 
 export const cliCatalog: readonly CliDefinition[] = [
   { id: 'gemini', name: 'Gemini CLI', command: 'gemini', npm: '@google/gemini-cli', probe: {}, extend: createGeminiAgentAdapter },
   { id: 'antigravity', name: 'Google Antigravity CLI', command: 'antigravity', explicitOnly: true, binary: antigravity },
-  { id: 'qwen', name: 'Qwen Code', command: 'qwen', npm: '@qwen-code/qwen-code' },
-  { id: 'opencode', name: 'OpenCode', command: 'opencode', npm: '@opencode/cli', homeBin: '.opencode/bin' },
-  { id: 'kimi', name: 'Kimi Code', command: 'kimi', npm: '@moonshot-ai/kimi-code', minNode: [24, 15] },
-  { id: 'copilot', name: 'GitHub Copilot CLI', command: 'copilot', npm: '@github/copilot' },
-  { id: 'cursor', name: 'Cursor CLI', command: 'cursor-agent', homeBin: '.cursor/bin', binary: cursor },
+  { id: 'qwen', name: 'Qwen Code', command: 'qwen', npm: '@qwen-code/qwen-code',
+    extend: sessionModel({ args: [], instructions: '在 Qwen Code 终端输入 /auth，按提示选择认证方式。' }) },
+  { id: 'opencode', name: 'OpenCode', command: 'opencode', npm: '@opencode/cli', homeBin: '.opencode/bin',
+    extend: sessionModel({ args: ['auth', 'login'], instructions: '在 OpenCode 终端选择供应商并完成认证。' }) },
+  { id: 'kimi', name: 'Kimi Code', command: 'kimi', npm: '@moonshot-ai/kimi-code', minNode: [24, 15],
+    extend: sessionModel({ args: ['login'], instructions: '打开 Kimi Code 输出的授权网址，按提示输入设备码。' }) },
+  { id: 'copilot', name: 'GitHub Copilot CLI', command: 'copilot', npm: '@github/copilot',
+    extend: sessionModel({ args: ['login', '--device-code'], instructions: '在浏览器打开 GitHub 授权网址并输入终端中的设备码。' }) },
+  { id: 'cursor', name: 'Cursor CLI', command: 'cursor-agent', homeBin: '.cursor/bin', binary: cursor, extend: sessionModel() },
   {
     id: 'qoder', name: 'Qoder CLI', command: 'qodercli', npm: '@qoder-ai/qodercli',
     probe: { help: { pattern: /(?:^|[\s,])--acp(?=[\s=,]|$)/, label: 'ACP 入口' } },

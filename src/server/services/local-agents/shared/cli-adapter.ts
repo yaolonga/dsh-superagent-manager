@@ -142,6 +142,20 @@ export function createCliAgentAdapters(deps: LocalAgentRuntimeDeps, catalog: rea
   const inspect = createInventory(deps, catalog)
   return catalog.map((entry) => {
     const base = createAdapter(deps, entry, inspect)
-    return entry.extend ? entry.extend(deps, base) : base
+    if (!entry.extend) return base
+    const adapter = entry.extend(deps, base)
+    // Base lifecycle methods close over the unextended metadata. Keep adapted features after install and upgrade.
+    const decorate = async (result: Promise<LocalAgentProbeOutcome>) => {
+      const outcome = await result
+      return { ...outcome, description: adapter.description, capabilities: { ...adapter.capabilities,
+        ...(outcome.capabilities === base.capabilities ? {} : outcome.capabilities) } }
+    }
+    return {
+      ...adapter,
+      probe: options => decorate(adapter.probe(options)),
+      install: options => decorate(adapter.install(options)),
+      upgrade: options => decorate(adapter.upgrade(options)),
+      uninstall: () => decorate(adapter.uninstall()),
+    } satisfies LocalAgentStrategy
   })
 }

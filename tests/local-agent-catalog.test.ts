@@ -60,6 +60,25 @@ afterEach(() => {
 })
 
 describe('本机智能体目录适配器', () => {
+  it.each([
+    ['qwen', []], ['opencode', ['auth', 'login']], ['kimi', ['login']], ['copilot', ['login', '--device-code']], ['cursor', null],
+  ] as const)('为 %s 独立注册执行默认值和已核实的登录入口', async (id, args) => {
+    const deps = makeDeps()
+    setEntry(id, { system: `/opt/${id}` })
+    const strategies = createCliAgentAdapters(deps).filter(item => item.id === id)
+    const registry = createAgentRuntimeRegistry(deps, strategies)
+    const { snapshot, schema } = registry.executionDefaults(id)
+    expect(schema).toMatchObject({ agentId: id, schemaVersion: 1, fields: [{ key: 'model' }] })
+    expect(registry.saveExecutionDefaults(id, snapshot.revision, { model: 'account/test' })).toMatchObject({ values: { model: 'account/test' } })
+    const agent = await strategies[0]!.probe()
+    if (args) {
+      expect(agent.capabilities.authentication?.managerTerminal).toBe(true)
+      await expect(registry.authenticationSession(id)).resolves.toMatchObject({ command: `/opt/${id}`, args, cwd: deps.runtimeHome })
+    } else {
+      expect(agent.capabilities.authentication?.managerTerminal).toBeFalsy()
+      await expect(registry.authenticationSession(id)).rejects.toThrow()
+    }
+  })
   it('新增策略同时参与扫描、版本探测、配置和环境导出', async () => {
     const deps = makeDeps()
     const run = deps.run

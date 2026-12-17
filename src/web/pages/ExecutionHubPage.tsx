@@ -99,6 +99,16 @@ function HubClients({ page, onToast, onConfirm }: HubProps) {
     ? currentTestNode : { ...agentTest.node, nodeConnected: false })
   const testProvider = agentTest && testNode?.node.providers.find(provider => provider.providerId === agentTest.providerId)
   const testCapability = agentTest && testNode?.node.agentModelTest?.providers.find(provider => provider.providerId === agentTest.providerId)
+  const openLogin = (node: ExecutionHubNode, providerId: string) => {
+    const capability = node.node.agentAuthTerminal?.providers.find(item => item.providerId === providerId)
+    if (!node.nodeConnected || !capability) return
+    if (capability.credentialCompatibility === 'conflicts'
+      && !window.confirm('该智能体已知会把 CLI 登录凭据与 Provider 凭据保存在同一位置。继续后，CLI 可能替换现有 Provider 凭据。是否仍要继续？')) return
+    if (capability.credentialCompatibility === 'unknown'
+      && !window.confirm('Manager 尚未确认该智能体的 CLI 登录凭据与 Provider 凭据是否独立。继续登录可能改变当前 Provider 认证。是否仍要继续？')) return
+    setAgentLogin({ node, providerId })
+    setAgentTest(undefined)
+  }
 
   const load = useCallback(async () => {
     try {
@@ -293,6 +303,7 @@ function HubClients({ page, onToast, onConfirm }: HubProps) {
                           displayedNodes.length ? (
                             displayedNodes.map((node) => (
                               <HubNode key={node.nodeId} node={node} busy={busy} onAction={action}
+                                onLogin={openLogin}
                                 onConfigure={(target, providerId) => setAgentConfig({ node: target, providerId })}
                                 onTest={(target, providerId) => setAgentTest({ node: target, providerId })} />
                             ))
@@ -479,17 +490,6 @@ function HubClients({ page, onToast, onConfirm }: HubProps) {
       {agentConfig && configNode && <RemoteAgentConfig node={configNode} providerId={agentConfig.providerId}
         onClose={() => setAgentConfig(undefined)} onSaved={() => void load()} />}
       {agentTest && testNode && (
-        (() => {
-          const authCapability = testNode.node.agentAuthTerminal?.providers.find(item => item.providerId === agentTest.providerId)
-          const openLogin = authCapability ? () => {
-            if (authCapability.credentialCompatibility === 'conflicts'
-              && !window.confirm('该智能体已知会把 CLI 登录凭据与 Provider 凭据保存在同一位置。继续后，CLI 可能替换现有 Provider 凭据。是否仍要继续？')) return
-            if (authCapability.credentialCompatibility === 'unknown'
-              && !window.confirm('Manager 尚未确认该智能体的 CLI 登录凭据与 Provider 凭据是否独立。继续登录可能改变当前 Provider 认证。是否仍要继续？')) return
-            setAgentLogin({ node: agentTest.node, providerId: agentTest.providerId })
-            setAgentTest(undefined)
-          } : undefined
-          return (
         <AgentModelTestDialog
           agentId={agentTest.providerId} agentName={agentName(agentTest.providerId)} location={testNode.node.hostname}
           defaultLabel="沿用节点默认模型"
@@ -504,11 +504,10 @@ function HubClients({ page, onToast, onConfirm }: HubProps) {
             agentTest.node.nodeId, agentTest.node.executorClientId, agentTest.node.node.nodeIncarnation,
             agentTest.providerId, input, signal,
           )}
-          onLogin={openLogin}
+          onLogin={testNode.nodeConnected && testNode.node.agentAuthTerminal?.providers.some(item => item.providerId === agentTest.providerId)
+            ? () => openLogin(testNode, agentTest.providerId) : undefined}
           onClose={() => setAgentTest(undefined)}
         />
-          )
-        })()
       )}
       {agentLogin && (
         <LocalAgentAuthTerminalDialog

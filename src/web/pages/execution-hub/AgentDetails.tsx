@@ -27,10 +27,11 @@ function capabilityLabels(caps: ExecutionHubCapabilities) {
   ].filter((label): label is string => !!label)
 }
 
-export function AgentDetails({ id, agent, onConfigure, onTest, testUnavailable }: {
+export function AgentDetails({ id, agent, onConfigure, onTest, onLogin, testUnavailable }: {
   id: string
   agent: ExecutionHubProvider
   onConfigure?: () => void
+  onLogin?: () => void
   onTest(): void
   testUnavailable?: string
 }) {
@@ -82,6 +83,7 @@ export function AgentDetails({ id, agent, onConfigure, onTest, testUnavailable }
           : onConfigure && <span>新建会话时使用此节点的默认参数</span>}
         <div className="actions">
           {onConfigure && <button type="button" className="sm" onClick={onConfigure}>配置执行默认值</button>}
+          {onLogin && <button type="button" className="sm" aria-haspopup="dialog" onClick={onLogin}>CLI 登录</button>}
           <button type="button" className="sm" aria-haspopup="dialog" disabled={!!testUnavailable}
             aria-describedby={testUnavailable ? `${id}-test-unavailable` : undefined} onClick={onTest}>模型测试</button>
         </div>

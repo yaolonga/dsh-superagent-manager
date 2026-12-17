@@ -34,8 +34,9 @@ export function nodeModelTestUnavailable(node: ExecutionHubNode, providerId: str
   }
 }
 
-function AgentList({ node, onConfigure, onTest }: {
+function AgentList({ node, onConfigure, onTest, onLogin }: {
   node: ExecutionHubNode
+  onLogin?: (providerId: string) => void
   onConfigure(providerId: string): void
   onTest(providerId: string): void
 }) {
@@ -67,6 +68,8 @@ function AgentList({ node, onConfigure, onTest }: {
               <Icon name="caret" />
             </button>
             {expanded && <AgentDetails id={detailsId} agent={agent}
+              onLogin={ready && node.nodeConnected && onLogin && node.node.agentAuthTerminal?.providers.some(item => item.providerId === providerId)
+                ? () => onLogin(providerId) : undefined}
               onConfigure={agentConfig?.providers.includes(providerId) ? () => onConfigure(providerId) : undefined}
               onTest={() => onTest(providerId)} testUnavailable={nodeModelTestUnavailable(node, providerId)} />}
           </Fragment>
@@ -81,10 +84,11 @@ interface NodeProps {
   busy: boolean
   onAction(node: ExecutionHubNode, operation: (typeof actions)[number][0]): void
   onConfigure(node: ExecutionHubNode, providerId: string): void
+  onLogin?(node: ExecutionHubNode, providerId: string): void
   onTest(node: ExecutionHubNode, providerId: string): void
 }
 
-export function HubNode({ node, busy, onAction, onConfigure, onTest }: NodeProps) {
+export function HubNode({ node, busy, onAction, onConfigure, onTest, onLogin }: NodeProps) {
   const { hostname, platform, arch, agentHostVersion, providers } = node.node
   return (
     <section className="hub-node-card" aria-label={hostname}>
@@ -109,6 +113,7 @@ export function HubNode({ node, busy, onAction, onConfigure, onTest }: NodeProps
         </div>
       </header>
       <AgentList node={node} onConfigure={providerId => onConfigure(node, providerId)}
+        onLogin={onLogin && (providerId => onLogin(node, providerId))}
         onTest={providerId => onTest(node, providerId)} />
     </section>
   )
