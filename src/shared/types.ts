@@ -869,6 +869,7 @@ export interface ExecutionHubNode {
   node: {
     nodeIncarnation: string
     hostname: string
+    ip?: string
     platform: string
     arch: string
     agentHostVersion: string

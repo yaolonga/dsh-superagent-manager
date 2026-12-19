@@ -1062,14 +1062,14 @@ export function ProfileConfigPage({
       </div>
 
       <ProfileReleaseWorkflow
-        key={profile.name}
+        key={`release:${profile.name}`}
         profileName={profile.name}
         developmentBranch={profile.repository?.branch}
         refreshKey={releaseRefreshKey}
         onToast={onToast}
       />
 
-      <ProfileAgentDefaults key={profile.name} name={profile.name} onToast={onToast} />
+      <ProfileAgentDefaults key={`agent-defaults:${profile.name}`} name={profile.name} onToast={onToast} />
       <ProfileEnvironmentSettings
         key={`environment:${profile.name}`}
         profileName={profile.name}

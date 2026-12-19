@@ -1,5 +1,6 @@
 import type { CliDefinition } from '../distributions/cli.js'
 import { createCodeBuddyAgentAdapter } from './codebuddy/adapter.js'
+import { createDoubaoAgentAdapter } from './doubao/adapter.js'
 import { createGeminiAgentAdapter } from './gemini/adapter.js'
 import { sessionModel } from './session-model.js'
 import { antigravity, cursor, devin, goose, junie, kiro, trae, vibe } from './releases.js'
@@ -35,6 +36,14 @@ export const cliCatalog: readonly CliDefinition[] = [
     aliases: ['codebuddy-code'],
     npm: '@tencent-ai/codebuddy-code',
     extend: createCodeBuddyAgentAdapter,
+  },
+  {
+    id: 'doubao',
+    name: 'Doubao CLI',
+    command: 'doubao',
+    npm: '@bytedance/doubao-cli',
+    probe: { help: { pattern: /(?:^|[\s,])--acp(?=[\s=,]|$)/, label: 'ACP 入口' } },
+    extend: createDoubaoAgentAdapter,
   },
   { id: 'cline', name: 'Cline CLI', command: 'cline', npm: 'cline' },
   {

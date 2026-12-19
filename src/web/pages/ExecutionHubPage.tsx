@@ -316,7 +316,7 @@ function HubClients({ page, onToast, onConfirm }: HubProps) {
                               displayedNodes.map((node) => (
                                 <span className="hub-linked-node" key={node.nodeId}>
                                   <i className={`hub-node-indicator ${node.nodeConnected ? 'online' : ''}`} />
-                                  {node.node.hostname}
+                                  {node.node.ip || node.node.hostname}
                                   <code>{node.nodeId}</code>
                                 </span>
                               ))
@@ -491,7 +491,7 @@ function HubClients({ page, onToast, onConfirm }: HubProps) {
         onClose={() => setAgentConfig(undefined)} onSaved={() => void load()} />}
       {agentTest && testNode && (
         <AgentModelTestDialog
-          agentId={agentTest.providerId} agentName={agentName(agentTest.providerId)} location={testNode.node.hostname}
+          agentId={agentTest.providerId} agentName={agentName(agentTest.providerId)} location={testNode.node.ip || testNode.node.hostname}
           defaultLabel="沿用节点默认模型"
           modelOverride={testCapability?.modelOverride === true}
           models={[
@@ -513,7 +513,7 @@ function HubClients({ page, onToast, onConfirm }: HubProps) {
         <LocalAgentAuthTerminalDialog
           agentId={agentLogin.providerId}
           agentName={agentName(agentLogin.providerId)}
-          location={`远程执行器 · ${agentLogin.node.node.hostname}`}
+          location={`远程执行器 · ${agentLogin.node.node.ip || agentLogin.node.node.hostname}`}
           credentialLocation="该 AgentHost 节点"
           socketUrl={remoteAuthTerminalUrl(agentLogin.node, agentLogin.providerId)}
           onClose={() => { setAgentLogin(undefined); void load() }}

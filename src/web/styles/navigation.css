@@ -138,7 +138,8 @@
   }
 }
 @media (max-width: 720px) {
-  .app {
+  .app,
+  .app.sidebar-collapsed {
     grid-template-columns: minmax(0, 1fr);
   }
   .main-head {

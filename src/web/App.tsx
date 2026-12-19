@@ -53,6 +53,13 @@ export function App() {
   const [theme, setTheme] = useState<ThemeMode>(
     () => (localStorage.getItem('pm-theme') as ThemeMode) || 'system',
   )
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('pm-sidebar-collapsed') === '1'
+    } catch {
+      return false
+    }
+  })
   const [busyProfiles, setBusyProfiles] = useState<Map<string, string>>(new Map())
   const [pendingRestart, setPendingRestart] = useState<Map<string, string>>(new Map())
   const [readyRevision, setReadyRevision] = useState<Record<string, number>>({})
@@ -62,6 +69,7 @@ export function App() {
   })
   const [dialog, setDialog] = useState<DialogRequest | null>(null)
   const toastTimer = useRef<number | null>(null)
+  const mainBodyRef = useRef<HTMLDivElement>(null)
   const fullIdentityLoaded = useRef(false)
 
   const handleIdentityUpdated = useCallback((next: IdentityResponse) => {
@@ -163,6 +171,11 @@ export function App() {
     }
   }, [applyTheme, load])
 
+  const routeKey = route.kind === 'p' ? `p:${route.name}:${route.page}` : `g:${route.page}`
+  useEffect(() => {
+    if (routeKey && mainBodyRef.current) mainBodyRef.current.scrollTop = 0
+  }, [routeKey])
+
   useEffect(() => {
     const needFull = route.kind === 'g' && route.page === 'identity'
     const needSummary =
@@ -188,6 +201,15 @@ export function App() {
   const navigate = (hash: string) => {
     location.hash = hash
   }
+
+  const toggleSidebarCollapsed = useCallback((collapsed: boolean) => {
+    setSidebarCollapsed(collapsed)
+    try {
+      localStorage.setItem('pm-sidebar-collapsed', collapsed ? '1' : '0')
+    } catch {
+      /* ignore storage errors */
+    }
+  }, [])
 
   const toggleExpand = (name: string) => {
     setExpanded((prev) => {
@@ -373,18 +395,22 @@ export function App() {
             .join(' · ')
       : ''
 
+  const desktopCollapsed = !drawer.mobile && sidebarCollapsed
+
   return (
-    <div className="app">
+    <div className={`app${desktopCollapsed ? ' sidebar-collapsed' : ''}`}>
       <NavigationDrawer drawer={drawer}>
         <Sidebar
           route={route}
           overview={overview}
+          collapsed={desktopCollapsed}
           doctor={doctor}
           identities={identities}
           expanded={expanded}
           busyProfiles={busyProfiles}
           theme={theme}
           onDismiss={drawer.mobile ? drawer.close : undefined}
+          onToggleCollapse={!drawer.mobile ? () => toggleSidebarCollapsed(!sidebarCollapsed) : undefined}
           onToggleExpand={toggleExpand}
           onNavigate={navigate}
           onRefresh={() => load()}
@@ -416,7 +442,7 @@ export function App() {
           </button>
         </div>
 
-        <div className={`main-body${isPanel ? ' plain' : ''}`}>
+        <div ref={mainBodyRef} className={`main-body${isPanel ? ' plain' : ''}`}>
           {!isPanel && pendingRestart.size ? (
             <div className="banner">
               <span>

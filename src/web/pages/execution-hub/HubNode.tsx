@@ -89,12 +89,13 @@ interface NodeProps {
 }
 
 export function HubNode({ node, busy, onAction, onConfigure, onTest, onLogin }: NodeProps) {
-  const { hostname, platform, arch, agentHostVersion, providers } = node.node
+  const { hostname, ip, platform, arch, agentHostVersion, providers } = node.node
+  const displayName = ip || hostname
   return (
-    <section className="hub-node-card" aria-label={hostname}>
+    <section className="hub-node-card" aria-label={displayName}>
       <header className="hub-node-head">
         <Icon name="server" size={19} />
-        <strong>{hostname}</strong>
+        <strong title={ip && hostname && ip !== hostname ? `${ip} (${hostname})` : displayName}>{displayName}</strong>
         <code>{node.nodeId}</code>
         <span className="hub-node-state">
           <i className={`hub-node-indicator ${node.nodeConnected ? 'online' : ''}`} />

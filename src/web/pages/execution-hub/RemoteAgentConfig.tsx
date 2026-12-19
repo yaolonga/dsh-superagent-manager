@@ -190,7 +190,7 @@ export function RemoteAgentConfig({ node, providerId, onClose, onSaved }: {
         <button type="button" className="icon-btn" aria-label="关闭" onClick={onClose}>✕</button>
       </div>
       <div className="modal-body-scroll remote-agent-config-body">
-        <p className="muted">{node.node.hostname} · 新建会话时，支持节点默认值的插件会使用这里的配置。</p>
+        <p className="muted">{node.node.ip || node.node.hostname} · 新建会话时，支持节点默认值的插件会使用这里的配置。</p>
         {!online && <p className="hint" role="status">{nodeConnected ? '此连接未开放该智能体的配置。' : `节点离线 · 最后在线 ${new Date(nodeSeenAt).toLocaleString('zh-CN')}`}</p>}
         {online && !writable && <p className="hint">此节点只允许 Manager 查看配置。</p>}
         {pending && <p className="hint" role="status">有一笔保存待确认。</p>}

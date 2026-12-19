@@ -67,6 +67,12 @@ const PATHS = {
   ),
   trash: <path d="M5 7h14M10 7V5h4v2M8 7l1 12h6l1-12" />,
   plus: <path d="M12 5v14M5 12h14" />,
+  newInstance: (
+    <>
+      <path d="M5.2 16A7.8 7.8 0 1 1 8.2 18.9C6.8 19.3 5 19.5 4 19.2c.6-.8 1-1.9 1.2-3.2Z" />
+      <path d="M12 9v6M9 12h6" />
+    </>
+  ),
   file: (
     <>
       <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" />
@@ -113,6 +119,25 @@ const PATHS = {
       <circle cx="12" cy="12" r="9" />
       <path d="M9.5 9.2a2.6 2.6 0 0 1 5 .8c0 1.7-2.5 2.1-2.5 3.6" />
       <circle cx="12" cy="17.2" r="0.6" fill="currentColor" stroke="none" />
+    </>
+  ),
+  sidebar: (
+    <>
+      <rect x="3" y="3" width="18" height="18" rx="3" />
+      <path d="M9 3v18" />
+    </>
+  ),
+  sun: (
+    <>
+      <circle cx="12" cy="12" r="4" />
+      <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+    </>
+  ),
+  moon: <path d="M20.35 15.35A8.5 8.5 0 0 1 8.65 3.65a8.5 8.5 0 1 0 11.7 11.7Z" />,
+  monitor: (
+    <>
+      <rect x="3" y="4" width="18" height="12" rx="2" />
+      <path d="M8 20h8M12 16v4" />
     </>
   ),
 } as const

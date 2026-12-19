@@ -1,4 +1,5 @@
 import type { ExecutionHubCapabilities, ExecutionHubModel, ExecutionHubNode, ExecutionHubProvider } from '../../../shared/types.js'
+import { isIP } from 'node:net'
 import type { AgentAuthTerminalCapability, AgentCredentialCompatibility } from '../../../shared/agent-auth-terminal.js'
 
 function record(value: unknown): Record<string, unknown> {
@@ -114,9 +115,12 @@ export function registrationInfo(value: unknown): ExecutionHubNode['node'] {
   const data = record(value)
   const providers = list(data.providers).map(provider)
   if (new Set(providers.map(item => item.providerId)).size !== providers.length) throw new Error('Duplicate provider')
+  const rawIp = optionalText(data.ip)
+  const ip = rawIp && isIP(rawIp) !== 0 ? rawIp : undefined
   return {
     nodeIncarnation: text(data.nodeIncarnation),
     hostname: text(data.hostname),
+    ...(ip ? { ip } : {}),
     platform: text(data.platform),
     arch: text(data.arch),
     agentHostVersion: text(data.agentHostVersion),
